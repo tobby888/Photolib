@@ -3,6 +3,8 @@
  * 不依赖 React 和请求层，node 单测直接测（tests/smtpAccounts.test.ts）。
  */
 
+export const MAX_CC_ADDRESSES = 20
+
 export type SmtpSecurity = 'SSL' | 'STARTTLS' | 'NONE'
 
 export interface SmtpAccount {
@@ -16,6 +18,10 @@ export interface SmtpAccount {
   /** 实际写入 From 头和 SMTP MAIL FROM 的发件地址。 */
   sender: string
   fromName?: string | null
+  /** 回信地址（Reply-To）；为空时不额外设置。 */
+  replyTo?: string | null
+  /** 默认抄送地址列表（Cc）。 */
+  ccAddresses?: string[] | null
   security: SmtpSecurity
   enabled: boolean
   sortOrder: number
@@ -48,6 +54,8 @@ export interface SmtpAccountPayload {
   password?: string
   fromAddress?: string
   fromName?: string
+  replyTo?: string
+  ccAddresses?: string[]
   security: SmtpSecurity
   enabled: boolean
 }
@@ -100,6 +108,33 @@ export function needsSeparateFromAddress(username?: string | null, fromAddress?:
   const user = (username ?? '').trim()
   const from = (fromAddress ?? '').trim()
   return user.length > 0 && !looksLikeEmail(user) && from.length === 0
+}
+
+/** 拆分粘贴进来的多邮箱文本、去空白并按大小写不敏感去重，保留首次出现的顺序。 */
+export function normalizeCcAddresses(values?: readonly string[] | null): string[] {
+  if (!values || values.length === 0) return []
+  const result: string[] = []
+  const seen = new Set<string>()
+  for (const item of values) {
+    for (const part of item.split(/[,，;；\s]+/)) {
+      const email = part.trim()
+      if (!email) continue
+      const key = email.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      result.push(email)
+    }
+  }
+  return result
+}
+
+/** 校验多个抄送地址；通过返回 null，否则返回提示文案。 */
+export function validateCcAddresses(values?: readonly string[] | null): string | null {
+  const normalized = normalizeCcAddresses(values)
+  const invalid = normalized.find(email => email.length > 255 || !looksLikeEmail(email))
+  if (invalid) return `抄送地址格式不正确：${invalid}`
+  if (normalized.length > MAX_CC_ADDRESSES) return `最多配置 ${MAX_CC_ADDRESSES} 个抄送地址`
+  return null
 }
 
 export type SmtpHealthKind = 'disabled' | 'healthy' | 'failed' | 'idle'

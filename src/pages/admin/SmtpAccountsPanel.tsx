@@ -13,8 +13,8 @@ import { DataState } from '../../components'
 import { ContentFitTable } from '../../ContentFitTable'
 import { useLoad } from '../../hooks'
 import {
-  accountHealth, defaultPortForSecurity, moveAccountIds, needsSeparateFromAddress,
-  portAfterSecurityChange, SECURITY_LABELS, SECURITY_SHORT_LABELS,
+  accountHealth, defaultPortForSecurity, looksLikeEmail, moveAccountIds, needsSeparateFromAddress,
+  normalizeCcAddresses, portAfterSecurityChange, SECURITY_LABELS, SECURITY_SHORT_LABELS, validateCcAddresses,
 } from '../../smtpAccounts'
 import type { SmtpAccount, SmtpAccountPayload, SmtpOverview, SmtpSecurity } from '../../smtpAccounts'
 
@@ -26,6 +26,8 @@ interface FormValues {
   password?: string
   fromAddress?: string
   fromName?: string
+  replyTo?: string
+  ccAddresses?: string[]
   security: SmtpSecurity
   enabled: boolean
 }
@@ -62,6 +64,8 @@ export default function SmtpAccountsPanel({ onChanged }: { onChanged?: () => voi
       password: '',
       fromAddress: '',
       fromName: '',
+      replyTo: '',
+      ccAddresses: [],
       security: 'SSL',
       enabled: true,
     })
@@ -79,6 +83,8 @@ export default function SmtpAccountsPanel({ onChanged }: { onChanged?: () => voi
       password: '',
       fromAddress: account.fromAddress ?? '',
       fromName: account.fromName ?? '',
+      replyTo: account.replyTo ?? '',
+      ccAddresses: account.ccAddresses ?? [],
       security: account.security,
       enabled: account.enabled,
     })
@@ -102,6 +108,8 @@ export default function SmtpAccountsPanel({ onChanged }: { onChanged?: () => voi
         password: values.password?.trim() ? values.password : undefined,
         fromAddress: values.fromAddress?.trim() || undefined,
         fromName: values.fromName?.trim() || undefined,
+        replyTo: values.replyTo?.trim() || undefined,
+        ccAddresses: normalizeCcAddresses(values.ccAddresses),
         security: values.security,
         enabled: values.enabled,
       }
@@ -131,6 +139,8 @@ export default function SmtpAccountsPanel({ onChanged }: { onChanged?: () => voi
         username: account.username,
         fromAddress: account.fromAddress ?? undefined,
         fromName: account.fromName ?? undefined,
+        replyTo: account.replyTo ?? undefined,
+        ccAddresses: account.ccAddresses ?? [],
         security: account.security,
         enabled,
       }
@@ -246,6 +256,29 @@ export default function SmtpAccountsPanel({ onChanged }: { onChanged?: () => voi
           {separate && <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {`登录：${record.username}`}
           </Typography.Text>}
+        </Space>
+      },
+    },
+    {
+      title: '回信 / 抄送',
+      key: 'replyAndCc',
+      render: (_, record) => {
+        const cc = record.ccAddresses ?? []
+        if (!record.replyTo && cc.length === 0) {
+          return <Typography.Text type="secondary">未设置</Typography.Text>
+        }
+        const ccSummary = cc.length <= 2
+          ? `抄送：${cc.join('、')}`
+          : `抄送（${cc.length}）：${cc.slice(0, 2).join('、')} 等`
+        return <Space orientation="vertical" size={2}>
+          {record.replyTo && <Typography.Text style={{ fontSize: 12 }}>
+            {`回信：${record.replyTo}`}
+          </Typography.Text>}
+          {cc.length > 0 && (cc.length <= 2
+            ? <Typography.Text type="secondary" style={{ fontSize: 12 }}>{ccSummary}</Typography.Text>
+            : <Tooltip title={<span style={{ whiteSpace: 'pre-line' }}>{cc.join('\n')}</span>}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>{ccSummary}</Typography.Text>
+            </Tooltip>)}
         </Space>
       },
     },
@@ -376,6 +409,31 @@ export default function SmtpAccountsPanel({ onChanged }: { onChanged?: () => voi
           extra="留空则使用站点外观里设置的品牌名称。">
           <Input maxLength={100} placeholder="例如：校园摄影部" />
         </Form.Item>
+        <Form.Item name="replyTo" label="回信地址（Reply-To，可选）"
+          rules={[{
+            validator: async (_, value?: string) => {
+              const trimmed = value?.trim() ?? ''
+              if (trimmed && !looksLikeEmail(trimmed)) {
+                throw new Error('请输入有效的回信邮箱地址')
+              }
+            },
+          }]}
+          extra="收件人点击“回复”时默认回复到此邮箱；留空则回复到发件地址。">
+          <Input maxLength={255} placeholder="例如：reply@example.com（留空则回复到发件地址）" />
+        </Form.Item>
+        <Form.Item name="ccAddresses" label="抄送地址（Cc，可选，支持多个）"
+          rules={[{
+            validator: async (_, value?: string[]) => {
+              const error = validateCcAddresses(value)
+              if (error) throw new Error(error)
+            },
+          }]}
+          extra="每封由此发信服务发出的邮件都会自动抄送给以上邮箱（与主收件人相同时自动去重）。输入后按回车添加，也可直接粘贴逗号、分号或换行分隔的多个邮箱，最多 20 个。">
+          <Select mode="tags" open={false} suffixIcon={null}
+            tokenSeparators={[',', '，', ';', '；', '\n', ' ']}
+            placeholder="输入抄送邮箱后按回车，例如：archive@example.com"
+            onChange={(next: string[]) => form.setFieldValue('ccAddresses', normalizeCcAddresses(next))} />
+        </Form.Item>
         <Form.Item name="enabled" label="启用该邮箱" valuePropName="checked">
           <Switch />
         </Form.Item>
@@ -389,6 +447,14 @@ export default function SmtpAccountsPanel({ onChanged }: { onChanged?: () => voi
         <Typography.Text type="secondary">
           将直接使用「{testing?.name}」（发件地址：{testing?.sender}）发送一封测试邮件，不会顺延到其他邮箱；即使当前停用也可测试。
         </Typography.Text>
+        {(testing?.replyTo || (testing?.ccAddresses?.length ?? 0) > 0) && <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          {[
+            testing?.replyTo ? `回信地址：${testing.replyTo}` : null,
+            testing?.ccAddresses && testing.ccAddresses.length > 0
+              ? `同时抄送：${testing.ccAddresses.join('、')}`
+              : null,
+          ].filter(Boolean).join('；')}
+        </Typography.Text>}
         <Input value={testTo} onChange={event => setTestTo(event.target.value)}
           placeholder="收件邮箱（留空则发送到你当前账号绑定的邮箱）" />
       </Space>

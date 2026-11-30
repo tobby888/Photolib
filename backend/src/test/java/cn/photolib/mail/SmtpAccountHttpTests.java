@@ -87,23 +87,65 @@ class SmtpAccountHttpTests {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message", containsString("发件地址")));
 
-        // 补上独立发件地址后创建成功，且响应不含密码。
+        // 非法回信地址 / 非法抄送地址 / 抄送超限时拒绝。
+        mvc.perform(as("admin", post("/api/v1/smtp-accounts").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"SendGrid","host":"smtp.sendgrid.net","port":587,
+                                 "username":"apikey","password":"SG.secret-password",
+                                 "fromAddress":"noreply@studio.cn","replyTo":"bad-reply",
+                                 "security":"STARTTLS","enabled":true}
+                                """)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("回信地址")));
+
+        mvc.perform(as("admin", post("/api/v1/smtp-accounts").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"SendGrid","host":"smtp.sendgrid.net","port":587,
+                                 "username":"apikey","password":"SG.secret-password",
+                                 "fromAddress":"noreply@studio.cn","ccAddresses":["ok@studio.cn","bad-cc"],
+                                 "security":"STARTTLS","enabled":true}
+                                """)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("bad-cc")));
+
+        StringBuilder tooManyCc = new StringBuilder("[");
+        for (int i = 0; i < 21; i++) {
+            if (i > 0) tooManyCc.append(',');
+            tooManyCc.append("\"cc").append(i).append("@studio.cn\"");
+        }
+        tooManyCc.append(']');
+        mvc.perform(as("admin", post("/api/v1/smtp-accounts").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"SendGrid\",\"host\":\"smtp.sendgrid.net\",\"port\":587,"
+                                + "\"username\":\"apikey\",\"password\":\"SG.secret-password\","
+                                + "\"fromAddress\":\"noreply@studio.cn\",\"ccAddresses\":" + tooManyCc
+                                + ",\"security\":\"STARTTLS\",\"enabled\":true}")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("最多配置 20 个抄送地址")));
+
+        // 补上独立发件地址、回信地址和多个抄送（含重复大小写）后创建成功，且响应不含密码。
         String created1 = mvc.perform(as("admin", post("/api/v1/smtp-accounts").contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"name":"SendGrid","host":"smtp.sendgrid.net","port":587,
                                  "username":"apikey","password":"SG.secret-password",
-                                 "fromAddress":"noreply@studio.cn","fromName":"摄影部","security":"STARTTLS","enabled":true}
+                                 "fromAddress":"noreply@studio.cn","fromName":"摄影部",
+                                 "replyTo":" reply@studio.cn ",
+                                 "ccAddresses":[" cc1@studio.cn ","CC1@studio.cn","cc2@studio.cn"],
+                                 "security":"STARTTLS","enabled":true}
                                 """)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.name").value("SendGrid"))
                 .andExpect(jsonPath("$.data.username").value("apikey"))
                 .andExpect(jsonPath("$.data.fromAddress").value("noreply@studio.cn"))
                 .andExpect(jsonPath("$.data.sender").value("noreply@studio.cn"))
+                .andExpect(jsonPath("$.data.replyTo").value("reply@studio.cn"))
+                .andExpect(jsonPath("$.data.ccAddresses.length()").value(2))
+                .andExpect(jsonPath("$.data.ccAddresses[0]").value("cc1@studio.cn"))
+                .andExpect(jsonPath("$.data.ccAddresses[1]").value("cc2@studio.cn"))
                 .andReturn().getResponse().getContentAsString();
         assertThat(created1).doesNotContain("SG.secret-password");
         long id1 = JSON.readTree(created1).path("data").path("id").asLong();
 
-        // 创建第二个常规邮箱（登录名即发件地址）。
+        // 创建第二个常规邮箱（登录名即发件地址，未配置回信和抄送）。
         String created2 = mvc.perform(as("admin", post("/api/v1/smtp-accounts").contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"name":"QQ 备用","host":"smtp.qq.com","port":465,
@@ -111,17 +153,24 @@ class SmtpAccountHttpTests {
                                 """)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.sender").value("backup@qq.com"))
+                .andExpect(jsonPath("$.data.replyTo").doesNotExist())
+                .andExpect(jsonPath("$.data.ccAddresses.length()").value(0))
                 .andReturn().getResponse().getContentAsString();
         long id2 = JSON.readTree(created2).path("data").path("id").asLong();
 
-        // 修改时不传 password 保留原密码。
+        // 修改时不传 password 保留原密码，并支持更新/清空回信地址与抄送。
         mvc.perform(as("admin", put("/api/v1/smtp-accounts/" + id1).contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"name":"SendGrid 主通道","host":"smtp.sendgrid.net","port":587,
-                                 "username":"apikey","fromAddress":"noreply@studio.cn","security":"STARTTLS","enabled":true}
+                                 "username":"apikey","fromAddress":"noreply@studio.cn",
+                                 "replyTo":"","ccAddresses":["finance@studio.cn"],
+                                 "security":"STARTTLS","enabled":true}
                                 """)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.name").value("SendGrid 主通道"));
+                .andExpect(jsonPath("$.data.name").value("SendGrid 主通道"))
+                .andExpect(jsonPath("$.data.replyTo").doesNotExist())
+                .andExpect(jsonPath("$.data.ccAddresses.length()").value(1))
+                .andExpect(jsonPath("$.data.ccAddresses[0]").value("finance@studio.cn"));
         String storedSecret = jdbc.sql("SELECT password_secret FROM smtp_account WHERE id=:id")
                 .param("id", id1).query(String.class).single();
         assertThat(storedSecret).contains("SG.secret-password");
@@ -141,12 +190,15 @@ class SmtpAccountHttpTests {
                 .andReturn().getResponse().getContentAsString();
         assertThat(listJson).doesNotContain("SG.secret-password").doesNotContain("auth-code");
 
-        // 使用本地假 SMTP 服务端验证 /test 接口。
+        // 使用本地假 SMTP 服务端验证 /test 接口（含回信地址与多个抄送，且自动剔除与收件人重复的抄送）。
         try (SmtpMailSenderTests.FakeSmtpServer smtp = SmtpMailSenderTests.FakeSmtpServer.start(
                 SmtpMailSenderTests.FakeSmtpServer.Mode.ACCEPT)) {
             mvc.perform(as("admin", put("/api/v1/smtp-accounts/" + id2).contentType(MediaType.APPLICATION_JSON)
                             .content("{\"name\":\"本地测试\",\"host\":\"127.0.0.1\",\"port\":" + smtp.port()
-                                    + ",\"username\":\"relay-id\",\"fromAddress\":\"test-sender@studio.cn\",\"security\":\"NONE\",\"enabled\":false}")))
+                                    + ",\"username\":\"relay-id\",\"fromAddress\":\"test-sender@studio.cn\","
+                                    + "\"replyTo\":\"service-reply@studio.cn\","
+                                    + "\"ccAddresses\":[\"admin@studio.cn\",\"audit1@studio.cn\",\"audit2@studio.cn\"],"
+                                    + "\"security\":\"NONE\",\"enabled\":false}")))
                     .andExpect(status().isOk());
 
             mvc.perform(as("admin", post("/api/v1/smtp-accounts/" + id2 + "/test")
@@ -156,8 +208,15 @@ class SmtpAccountHttpTests {
                     .andExpect(jsonPath("$.data.fromAddress").value("test-sender@studio.cn"));
 
             assertThat(smtp.received()).hasSize(1);
-            assertThat(smtp.received().getFirst().authUsername()).isEqualTo("relay-id");
-            assertThat(smtp.received().getFirst().mailFrom()).contains("test-sender@studio.cn");
+            var captured = smtp.received().getFirst();
+            assertThat(captured.authUsername()).isEqualTo("relay-id");
+            assertThat(captured.mailFrom()).contains("test-sender@studio.cn");
+            assertThat(captured.rcptTos()).hasSize(3);
+            assertThat(captured.rcptTos()).anyMatch(r -> r.contains("admin@studio.cn"))
+                    .anyMatch(r -> r.contains("audit1@studio.cn"))
+                    .anyMatch(r -> r.contains("audit2@studio.cn"));
+            assertThat(captured.rawData()).contains("Reply-To: service-reply@studio.cn");
+            assertThat(captured.rawData()).contains("audit1@studio.cn").contains("audit2@studio.cn");
         }
 
         // 删除后只剩 1 个。

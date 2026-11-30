@@ -15,8 +15,10 @@ import org.springframework.transaction.annotation.Transactional;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -30,10 +32,11 @@ import java.util.Set;
 @Service
 public class SmtpAccountService {
     static final int MAX_ACCOUNTS = 20;
+    static final int MAX_CC_ADDRESSES = 20;
     private static final Set<String> SECURITY = Set.of(SmtpServer.SSL, SmtpServer.STARTTLS, SmtpServer.NONE);
     private static final String COLUMNS = """
-            id, name, host, port, username, password_secret, from_address, from_name, security, enabled,
-            sort_order, last_success_at, last_failure_at, last_error, updated_at""";
+            id, name, host, port, username, password_secret, from_address, from_name, reply_to, cc_addresses,
+            security, enabled, sort_order, last_success_at, last_failure_at, last_error, updated_at""";
 
     private final JdbcClient jdbc;
     private final SmtpProperties properties;
@@ -47,9 +50,14 @@ public class SmtpAccountService {
 
     /** 管理端看到的一行。密码永远不出库，只告诉前端「填过没有、是不是加密存的」。 */
     public record AccountView(long id, String name, String host, int port, String username, String fromAddress,
-                              String sender, String fromName, String security, boolean enabled, int sortOrder,
+                              String sender, String fromName, String replyTo, List<String> ccAddresses,
+                              String security, boolean enabled, int sortOrder,
                               boolean passwordEncrypted, LocalDateTime lastSuccessAt, LocalDateTime lastFailureAt,
-                              String lastError, LocalDateTime updatedAt) {}
+                              String lastError, LocalDateTime updatedAt) {
+        public AccountView {
+            ccAddresses = ccAddresses == null ? List.of() : List.copyOf(ccAddresses);
+        }
+    }
 
     /** {@code .env} 里的兜底邮箱，只读展示。 */
     public record EnvView(String host, int port, String username, String sender, String security) {}
@@ -58,7 +66,7 @@ public class SmtpAccountService {
 
     /** {@code password} 为空表示保持原密码（只在修改时允许）。 */
     public record Input(String name, String host, Integer port, String username, String password, String fromAddress,
-                        String fromName, String security, Boolean enabled) {}
+                        String fromName, String replyTo, List<String> ccAddresses, String security, Boolean enabled) {}
 
     private record Row(AccountView view, String secret) {}
 
@@ -81,13 +89,14 @@ public class SmtpAccountService {
         KeyHolder keys = new GeneratedKeyHolder();
         jdbc.sql("""
                 INSERT INTO smtp_account(name, host, port, username, password_secret, from_address, from_name,
-                    security, enabled, sort_order, created_at, updated_at)
-                VALUES (:name, :host, :port, :username, :secret, :fromAddress, :fromName, :security, :enabled,
-                    :sortOrder, :now, :now)
+                    reply_to, cc_addresses, security, enabled, sort_order, created_at, updated_at)
+                VALUES (:name, :host, :port, :username, :secret, :fromAddress, :fromName, :replyTo, :ccAddresses,
+                    :security, :enabled, :sortOrder, :now, :now)
                 """)
                 .param("name", value.name).param("host", value.host).param("port", value.port)
                 .param("username", value.username).param("secret", cipher.seal(value.password))
                 .param("fromAddress", value.fromAddress).param("fromName", value.fromName)
+                .param("replyTo", value.replyTo).param("ccAddresses", serializeCcAddresses(value.ccAddresses))
                 .param("security", value.security).param("enabled", value.enabled)
                 .param("sortOrder", order).param("now", now)
                 .update(keys, "id");
@@ -101,13 +110,15 @@ public class SmtpAccountService {
         jdbc.sql("""
                 UPDATE smtp_account SET name=:name, host=:host, port=:port, username=:username,
                     password_secret=COALESCE(:secret, password_secret), from_address=:fromAddress,
-                    from_name=:fromName, security=:security, enabled=:enabled, updated_at=:now
+                    from_name=:fromName, reply_to=:replyTo, cc_addresses=:ccAddresses,
+                    security=:security, enabled=:enabled, updated_at=:now
                 WHERE id=:id
                 """)
                 .param("name", value.name).param("host", value.host).param("port", value.port)
                 .param("username", value.username)
                 .param("secret", value.password == null ? null : cipher.seal(value.password))
                 .param("fromAddress", value.fromAddress).param("fromName", value.fromName)
+                .param("replyTo", value.replyTo).param("ccAddresses", serializeCcAddresses(value.ccAddresses))
                 .param("security", value.security).param("enabled", value.enabled)
                 .param("now", LocalDateTime.now()).param("id", id)
                 .update();
@@ -196,7 +207,7 @@ public class SmtpAccountService {
             problem = ex.getMessage();
         }
         return new SmtpServer(v.id(), v.name(), v.host(), v.port(), v.username(), password,
-                v.fromAddress(), v.fromName(), v.security(), problem);
+                v.fromAddress(), v.fromName(), v.replyTo(), v.ccAddresses(), v.security(), problem);
     }
 
     private List<Row> rows() {
@@ -222,6 +233,7 @@ public class SmtpAccountService {
         String sender = fromAddress != null && !fromAddress.isBlank() ? fromAddress : username;
         return new Row(new AccountView(rs.getLong("id"), rs.getString("name"), rs.getString("host"),
                 rs.getInt("port"), username, fromAddress, sender, rs.getString("from_name"),
+                rs.getString("reply_to"), parseCcAddresses(rs.getString("cc_addresses")),
                 rs.getString("security"), rs.getBoolean("enabled"), rs.getInt("sort_order"),
                 SmtpPasswordCipher.isEncrypted(secret),
                 rs.getObject("last_success_at", LocalDateTime.class),
@@ -230,7 +242,8 @@ public class SmtpAccountService {
     }
 
     record Normalized(String name, String host, int port, String username, String password,
-                              String fromAddress, String fromName, String security, boolean enabled) {}
+                      String fromAddress, String fromName, String replyTo, List<String> ccAddresses,
+                      String security, boolean enabled) {}
 
     static Normalized normalize(Input input, boolean creating) {
         String name = strip(input.name());
@@ -258,10 +271,51 @@ public class SmtpAccountService {
         }
         String fromName = strip(input.fromName() == null ? null : input.fromName().replaceAll("[\\r\\n]+", " "));
         if (fromName != null && fromName.length() > 100) throw invalid("发件人显示名不能超过 100 个字");
+        String replyTo = strip(input.replyTo());
+        if (replyTo != null && (replyTo.length() > 255 || !isMailbox(replyTo))) {
+            throw invalid("回信地址不是有效的邮箱地址");
+        }
+        List<String> ccAddresses = normalizeCcAddresses(input.ccAddresses());
         String security = strip(input.security());
         if (security == null || !SECURITY.contains(security)) throw invalid("加密方式只能是 SSL、STARTTLS 或 NONE");
-        return new Normalized(name, host, input.port(), username, password, fromAddress, fromName, security,
-                input.enabled() == null || input.enabled());
+        return new Normalized(name, host, input.port(), username, password, fromAddress, fromName,
+                replyTo, ccAddresses, security, input.enabled() == null || input.enabled());
+    }
+
+    static List<String> normalizeCcAddresses(List<String> raw) {
+        if (raw == null || raw.isEmpty()) return List.of();
+        List<String> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String item : raw) {
+            String email = strip(item);
+            if (email == null) continue;
+            if (email.length() > 255 || !isMailbox(email)) {
+                throw invalid("抄送地址「" + clip(email.replaceAll("[\\r\\n]+", " "), 100) + "」不是有效的邮箱地址");
+            }
+            String key = email.toLowerCase(Locale.ROOT);
+            if (seen.add(key)) {
+                if (result.size() >= MAX_CC_ADDRESSES) {
+                    throw invalid("最多配置 " + MAX_CC_ADDRESSES + " 个抄送地址");
+                }
+                result.add(email);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    static String serializeCcAddresses(List<String> ccAddresses) {
+        if (ccAddresses == null || ccAddresses.isEmpty()) return null;
+        return String.join("\n", ccAddresses);
+    }
+
+    static List<String> parseCcAddresses(String stored) {
+        if (stored == null || stored.isBlank()) return List.of();
+        List<String> result = new ArrayList<>();
+        for (String line : stored.split("\\R")) {
+            String email = strip(line);
+            if (email != null) result.add(email);
+        }
+        return List.copyOf(result);
     }
 
     static boolean isMailbox(String value) {
