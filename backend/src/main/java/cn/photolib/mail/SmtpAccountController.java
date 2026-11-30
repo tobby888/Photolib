@@ -118,9 +118,11 @@ public class SmtpAccountController {
     }
 
     public record AccountRequest(String name, String host, Integer port, String username, String password,
-                                 String fromAddress, String fromName, String security, Boolean enabled) {
+                                 String fromAddress, String fromName, String replyTo, List<String> ccAddresses,
+                                 String security, Boolean enabled) {
         Input toInput() {
-            return new Input(name, host, port, username, password, fromAddress, fromName, security, enabled);
+            return new Input(name, host, port, username, password, fromAddress, fromName,
+                    replyTo, ccAddresses, security, enabled);
         }
     }
 

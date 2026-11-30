@@ -3,6 +3,7 @@ package cn.photolib.mail;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
+import java.util.List;
 
 /**
  * 发信设置，读自 {@code .env} 的 {@code SMTP_*}（见 application.yml 的 {@code photolib.smtp}）。
@@ -41,7 +42,7 @@ public record SmtpProperties(String host, Integer port, String username, String 
         String security = ssl ? SmtpServer.SSL : starttls ? SmtpServer.STARTTLS : SmtpServer.NONE;
         return new SmtpServer(null, SmtpServer.ENV_NAME, host.trim(), port, username.trim(), password,
                 notBlank(fromAddress) ? fromAddress.trim() : null,
-                notBlank(fromName) ? fromName.trim() : null, security, null);
+                notBlank(fromName) ? fromName.trim() : null, null, List.of(), security, null);
     }
 
     public String siteUrl() {

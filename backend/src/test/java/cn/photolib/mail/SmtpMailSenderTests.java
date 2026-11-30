@@ -54,7 +54,8 @@ class SmtpMailSenderTests {
         try (FakeSmtpServer smtp = FakeSmtpServer.start(FakeSmtpServer.Mode.ACCEPT)) {
             accounts.create(new SmtpAccountService.Input(
                     "SendGrid 通道", "127.0.0.1", smtp.port(),
-                    "apikey", "SG.fake-secret", "noreply@studio.cn", "摄影部通知", SmtpServer.NONE, true));
+                    "apikey", "SG.fake-secret", "noreply@studio.cn", "摄影部通知",
+                    null, List.of(), SmtpServer.NONE, true));
 
             assertThat(sender.configured()).isTrue();
             assertThat(sender.fromAddress()).isEqualTo("noreply@studio.cn");
@@ -66,8 +67,46 @@ class SmtpMailSenderTests {
             assertThat(captured.authUsername()).isEqualTo("apikey");
             assertThat(captured.mailFrom()).contains("noreply@studio.cn");
             assertThat(captured.rcptTo()).contains("member@example.cn");
+            assertThat(captured.rcptTos()).hasSize(1);
             assertThat(captured.rawData()).contains("noreply@studio.cn");
             assertThat(captured.rawData()).contains("cid:brand-logo");
+            assertThat(captured.rawData()).doesNotContain("Reply-To:").doesNotContain("\nCc:");
+        }
+    }
+
+    @Test
+    void appliesPerServiceReplyToAndMultipleCcAddressesAndDeduplicatesPrimaryRecipient() throws Exception {
+        try (FakeSmtpServer smtp = FakeSmtpServer.start(FakeSmtpServer.Mode.ACCEPT)) {
+            accounts.create(new SmtpAccountService.Input(
+                    "财务通知通道", "127.0.0.1", smtp.port(),
+                    "mailer@studio.cn", "secret", null, "摄影部",
+                    "reply@studio.cn",
+                    List.of("cc1@studio.cn", "cc2@studio.cn", "member@example.cn"),
+                    SmtpServer.NONE, true));
+
+            // 1) 主收件人不在抄送列表中：应向主收件人 + 全部 3 个抄送投递，并写入 Reply-To 和 Cc 头。
+            sender.send(sampleMail("other@example.cn"));
+            assertThat(smtp.received()).hasSize(1);
+            FakeSmtpServer.Captured first = smtp.received().getFirst();
+            assertThat(first.rcptTos()).hasSize(4);
+            assertThat(first.rcptTos()).anyMatch(r -> r.contains("other@example.cn"))
+                    .anyMatch(r -> r.contains("cc1@studio.cn"))
+                    .anyMatch(r -> r.contains("cc2@studio.cn"))
+                    .anyMatch(r -> r.contains("member@example.cn"));
+            assertThat(first.rawData()).contains("Reply-To: reply@studio.cn");
+            assertThat(first.rawData()).contains("Cc: cc1@studio.cn, cc2@studio.cn, member@example.cn");
+
+            // 2) 主收件人与抄送列表中的地址相同（忽略大小写）：自动剔除重复抄送，避免重复投递。
+            sender.send(sampleMail("MEMBER@example.cn"));
+            assertThat(smtp.received()).hasSize(2);
+            FakeSmtpServer.Captured second = smtp.received().get(1);
+            assertThat(second.rcptTos()).hasSize(3);
+            assertThat(second.rcptTos()).anyMatch(r -> r.contains("MEMBER@example.cn"))
+                    .anyMatch(r -> r.contains("cc1@studio.cn"))
+                    .anyMatch(r -> r.contains("cc2@studio.cn"));
+            assertThat(second.rawData()).contains("Reply-To: reply@studio.cn");
+            assertThat(second.rawData()).contains("Cc: cc1@studio.cn, cc2@studio.cn");
+            assertThat(second.rawData()).doesNotContain("Cc: cc1@studio.cn, cc2@studio.cn, member@example.cn");
         }
     }
 
@@ -79,16 +118,16 @@ class SmtpMailSenderTests {
 
             var first = accounts.create(new SmtpAccountService.Input(
                     "主邮箱", "127.0.0.1", authFail.port(),
-                    "first@studio.cn", "bad-pass", null, null, SmtpServer.NONE, true));
+                    "first@studio.cn", "bad-pass", null, null, null, List.of(), SmtpServer.NONE, true));
             var disabled = accounts.create(new SmtpAccountService.Input(
                     "停用邮箱", "127.0.0.1", healthy.port(),
-                    "disabled@studio.cn", "pass", null, null, SmtpServer.NONE, false));
+                    "disabled@studio.cn", "pass", null, null, null, List.of(), SmtpServer.NONE, false));
             var second = accounts.create(new SmtpAccountService.Input(
                     "备用一", "127.0.0.1", rateLimited.port(),
-                    "second@studio.cn", "pass", null, null, SmtpServer.NONE, true));
+                    "second@studio.cn", "pass", null, null, null, List.of(), SmtpServer.NONE, true));
             var third = accounts.create(new SmtpAccountService.Input(
                     "备用二", "127.0.0.1", healthy.port(),
-                    "third@studio.cn", "pass", null, null, SmtpServer.NONE, true));
+                    "third@studio.cn", "pass", null, null, null, List.of(), SmtpServer.NONE, true));
 
             sender.send(sampleMail("member@example.cn"));
 
@@ -126,10 +165,10 @@ class SmtpMailSenderTests {
             // 1) MAIL FROM 被拒时，投递失败，顺延到下一个邮箱。
             var senderRejectedAcc = accounts.create(new SmtpAccountService.Input(
                     "未验证发件域", "127.0.0.1", rejectSender.port(),
-                    "relay-user", "pass", "unverified@studio.cn", null, SmtpServer.NONE, true));
+                    "relay-user", "pass", "unverified@studio.cn", null, null, List.of(), SmtpServer.NONE, true));
             var backupAcc = accounts.create(new SmtpAccountService.Input(
                     "正常备用", "127.0.0.1", healthy.port(),
-                    "ok@studio.cn", "pass", null, null, SmtpServer.NONE, true));
+                    "ok@studio.cn", "pass", null, null, null, List.of(), SmtpServer.NONE, true));
 
             sender.send(sampleMail("member@example.cn"));
             assertThat(healthy.received()).hasSize(1);
@@ -139,7 +178,7 @@ class SmtpMailSenderTests {
             accounts.delete(senderRejectedAcc.id());
             var rcptRejectedAcc = accounts.create(new SmtpAccountService.Input(
                     "先试邮箱", "127.0.0.1", rejectRecipient.port(),
-                    "primary@studio.cn", "pass", null, null, SmtpServer.NONE, true));
+                    "primary@studio.cn", "pass", null, null, null, List.of(), SmtpServer.NONE, true));
             accounts.reorder(List.of(rcptRejectedAcc.id(), backupAcc.id()));
 
             sender.send(sampleMail("member@example.cn"));
@@ -161,10 +200,10 @@ class SmtpMailSenderTests {
 
             accounts.create(new SmtpAccountService.Input(
                     "邮箱A", "127.0.0.1", fail1.port(),
-                    "a@studio.cn", "bad", null, null, SmtpServer.NONE, true));
+                    "a@studio.cn", "bad", null, null, null, List.of(), SmtpServer.NONE, true));
             accounts.create(new SmtpAccountService.Input(
                     "邮箱B", "127.0.0.1", fail2.port(),
-                    "b@studio.cn", "bad", null, null, SmtpServer.NONE, true));
+                    "b@studio.cn", "bad", null, null, null, List.of(), SmtpServer.NONE, true));
 
             // 无 .env 兜底时全部失败并合并每个邮箱的原因。
             assertThatThrownBy(() -> sender.send(sampleMail("member@example.cn")))
@@ -196,14 +235,14 @@ class SmtpMailSenderTests {
                     false, false, Duration.ofSeconds(3), Duration.ofSeconds(5), 2, Duration.ZERO, null, oldKey);
             new SmtpAccountService(jdbc, oldProps).create(new SmtpAccountService.Input(
                     "旧密钥邮箱", "127.0.0.1", healthy.port(),
-                    "old@studio.cn", "secret", null, null, SmtpServer.NONE, true));
+                    "old@studio.cn", "secret", null, null, null, List.of(), SmtpServer.NONE, true));
 
             SmtpProperties newProps = new SmtpProperties(null, 465, null, null, null, null,
                     false, false, Duration.ofSeconds(3), Duration.ofSeconds(5), 2, Duration.ZERO, null, newKey);
             SmtpAccountService rotatedAccounts = new SmtpAccountService(jdbc, newProps);
             rotatedAccounts.create(new SmtpAccountService.Input(
                     "新密钥邮箱", "127.0.0.1", healthy.port(),
-                    "new@studio.cn", "secret", null, null, SmtpServer.NONE, true));
+                    "new@studio.cn", "secret", null, null, null, List.of(), SmtpServer.NONE, true));
             SmtpMailSender rotatedSender = new SmtpMailSender(newProps, rotatedAccounts);
 
             rotatedSender.send(sampleMail("member@example.cn"));
@@ -222,7 +261,11 @@ class SmtpMailSenderTests {
     static final class FakeSmtpServer implements AutoCloseable {
         enum Mode { ACCEPT, REJECT_AUTH, REJECT_MAIL_FROM, REJECT_RCPT_550, REJECT_DATA_451 }
 
-        record Captured(String authUsername, String mailFrom, String rcptTo, String rawData) {}
+        record Captured(String authUsername, String mailFrom, List<String> rcptTos, String rawData) {
+            String rcptTo() {
+                return rcptTos.isEmpty() ? null : rcptTos.getFirst();
+            }
+        }
 
         private final ServerSocket socket;
         private final Mode mode;
@@ -268,7 +311,7 @@ class SmtpMailSenderTests {
             send(out, "220 fake.smtp ESMTP");
             String authUser = null;
             String mailFrom = null;
-            String rcptTo = null;
+            List<String> rcptTos = new ArrayList<>();
             String line;
             while ((line = in.readLine()) != null) {
                 String upper = line.toUpperCase();
@@ -308,7 +351,7 @@ class SmtpMailSenderTests {
                         send(out, "250 2.1.0 Ok");
                     }
                 } else if (upper.startsWith("RCPT TO:")) {
-                    rcptTo = line.substring(8).trim();
+                    rcptTos.add(line.substring(8).trim());
                     if (mode == Mode.REJECT_RCPT_550) {
                         send(out, "550 5.1.1 No such user");
                     } else {
@@ -324,12 +367,12 @@ class SmtpMailSenderTests {
                     if (mode == Mode.REJECT_DATA_451) {
                         send(out, "451 4.7.0 Rate limit exceeded");
                     } else {
-                        received.add(new Captured(authUser, mailFrom, rcptTo, body.toString()));
+                        received.add(new Captured(authUser, mailFrom, List.copyOf(rcptTos), body.toString()));
                         send(out, "250 2.0.0 Ok");
                     }
                 } else if (upper.equals("RSET")) {
                     mailFrom = null;
-                    rcptTo = null;
+                    rcptTos.clear();
                     send(out, "250 Ok");
                 } else if (upper.equals("QUIT")) {
                     send(out, "221 Bye");

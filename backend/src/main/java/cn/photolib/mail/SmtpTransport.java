@@ -17,7 +17,12 @@ import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
+import java.util.Set;
 
 /**
  * 用<b>一个</b>邮箱发一封信。顺延到下一个邮箱的逻辑在 {@link SmtpMailSender}。
@@ -57,8 +62,15 @@ final class SmtpTransport {
             String fromName = notBlank(server.fromName()) ? server.fromName().trim() : mail.fromName();
             if (notBlank(fromName)) helper.setFrom(server.sender(), fromName);
             else helper.setFrom(server.sender());
+            if (notBlank(server.replyTo())) {
+                helper.setReplyTo(server.replyTo().trim());
+            }
+            List<String> cc = effectiveCc(server.ccAddresses(), mail.to());
+            if (!cc.isEmpty()) {
+                helper.setCc(cc.toArray(String[]::new));
+            }
         } catch (MessagingException | UnsupportedEncodingException ex) {
-            throw new MailDeliveryException("发件地址无效：" + server.sender(), ex, true);
+            throw new MailDeliveryException("发件配置无效：" + ex.getMessage(), ex, true);
         }
         try {
             delegate.send(message);
@@ -196,6 +208,22 @@ final class SmtpTransport {
         }
         sender.setJavaMailProperties(javaMail);
         return sender;
+    }
+
+    /** 去除与主收件人重复及重复项后的实际抄送列表，保留配置顺序。 */
+    static List<String> effectiveCc(List<String> ccAddresses, String to) {
+        if (ccAddresses == null || ccAddresses.isEmpty()) return List.of();
+        String normalizedTo = notBlank(to) ? to.trim().toLowerCase(Locale.ROOT) : null;
+        List<String> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String item : ccAddresses) {
+            if (!notBlank(item)) continue;
+            String email = item.trim();
+            String key = email.toLowerCase(Locale.ROOT);
+            if (key.equals(normalizedTo) || !seen.add(key)) continue;
+            result.add(email);
+        }
+        return List.copyOf(result);
     }
 
     private static boolean notBlank(String value) {

@@ -4,9 +4,12 @@ import {
   accountHealth,
   defaultPortForSecurity,
   looksLikeEmail,
+  MAX_CC_ADDRESSES,
   moveAccountIds,
   needsSeparateFromAddress,
+  normalizeCcAddresses,
   portAfterSecurityChange,
+  validateCcAddresses,
 } from '../src/smtpAccounts.ts'
 
 test('default ports match SMTP security modes and only auto-switch untouched defaults', () => {
@@ -56,4 +59,28 @@ test('accountHealth reflects enabled state and latest success vs failure timesta
     enabled: true,
     lastFailureAt: '2026-11-25T11:00:00',
   }), 'failed')
+})
+
+test('normalizeCcAddresses splits pasted separators, trims whitespace, and deduplicates case-insensitively', () => {
+  assert.deepEqual(normalizeCcAddresses(null), [])
+  assert.deepEqual(normalizeCcAddresses([]), [])
+  assert.deepEqual(normalizeCcAddresses([
+    '  Alice@Studio.cn , bob@studio.cn；carol@studio.cn ',
+    'alice@studio.cn\ndave@studio.cn; BOB@STUDIO.CN',
+    '   ',
+  ]), [
+    'Alice@Studio.cn',
+    'bob@studio.cn',
+    'carol@studio.cn',
+    'dave@studio.cn',
+  ])
+})
+
+test('validateCcAddresses rejects malformed addresses and enforces max count', () => {
+  assert.equal(validateCcAddresses([]), null)
+  assert.equal(validateCcAddresses(['a@studio.cn', 'b@studio.cn']), null)
+  assert.match(validateCcAddresses(['a@studio.cn', 'not-an-email']) ?? '', /not-an-email/)
+
+  const tooMany = Array.from({ length: MAX_CC_ADDRESSES + 1 }, (_, i) => `cc${i}@studio.cn`)
+  assert.match(validateCcAddresses(tooMany) ?? '', /最多配置 20 个抄送地址/)
 })
