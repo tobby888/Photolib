@@ -11,12 +11,20 @@ export type FormulaStatus = 'checking' | 'valid' | 'invalid'
 /**
  * 工资公式编辑框：点字段、函数按钮插到光标处，边写边让后端检查（SalaryFormula 只在后端解析，
  * 前端不另写一套），写对了就用示例值试算一遍给人看。
+ *
+ * `blankFormula` / `blankLabel`：留空时实际按哪条公式算、怎么称呼它。统一公式留空是系统默认公式；
+ * 给选题单独设置时留空是「恢复统一公式」。
  */
-export default function SalaryFormulaEditor({ reference, value, onChange, onStatusChange }: {
+export default function SalaryFormulaEditor({
+  reference, value, onChange, onStatusChange, blankFormula, blankLabel = '默认公式', ariaLabel = '工资公式',
+}: {
   reference: SalaryFormulaReference | null
   value: string
   onChange: (value: string) => void
   onStatusChange: (status: FormulaStatus) => void
+  blankFormula?: string
+  blankLabel?: string
+  ariaLabel?: string
 }) {
   const inputRef = useRef<GetRef<typeof Input.TextArea>>(null)
   const [check, setCheck] = useState<SalaryFormulaCheck | null>(null)
@@ -24,6 +32,7 @@ export default function SalaryFormulaEditor({ reference, value, onChange, onStat
   const [requestError, setRequestError] = useState('')
   const sequence = useRef(0)
   const defaultFormula = reference?.defaultFormula || DEFAULT_SALARY_FORMULA
+  const fallback = blankFormula?.trim() || defaultFormula
 
   // 停笔 350ms 再检查；只认最后一次请求的结果，免得慢的旧结果盖掉新的。
   useEffect(() => {
@@ -67,8 +76,8 @@ export default function SalaryFormulaEditor({ reference, value, onChange, onStat
   const blank = !value.trim()
   return <div className="salary-formula-editor">
     <Input.TextArea ref={inputRef} value={value} maxLength={SALARY_FORMULA_MAX_LENGTH} showCount
-      autoSize={{ minRows: 2, maxRows: 5 }} spellCheck={false} aria-label="工资公式"
-      placeholder={`留空则用默认公式：${defaultFormula}`} style={{ fontFamily: 'var(--ant-font-family-code, monospace)' }}
+      autoSize={{ minRows: 2, maxRows: 5 }} spellCheck={false} aria-label={ariaLabel}
+      placeholder={`留空则用${blankLabel}：${fallback}`} style={{ fontFamily: 'var(--ant-font-family-code, monospace)' }}
       onChange={event => onChange(event.target.value)} />
     <div className="salary-formula-palette">
       <Typography.Text type="secondary">字段</Typography.Text>
@@ -99,7 +108,7 @@ export default function SalaryFormulaEditor({ reference, value, onChange, onStat
               {check.position != null && `（第 ${check.position + 1} 个字符）`}</Typography.Text>
             : check && <Space direction="vertical" size={0}>
               <Typography.Text type="success"><CheckCircleFilled /> 公式可以用
-                {blank && `（留空，按默认公式 ${defaultFormula} 算）`}
+                {blank && `（留空，按${blankLabel} ${fallback} 算）`}
                 {check.variables.length > 0 && `，用到了 ${check.variables.join('、')}`}</Typography.Text>
               {check.sampleProcess && <Typography.Text type="secondary">
                 试算（字段取示例值）：{check.sampleProcess} 元</Typography.Text>}

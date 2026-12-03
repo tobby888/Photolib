@@ -27,7 +27,9 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -186,6 +188,82 @@ class SalaryCalculationServiceTests {
                         MemberTotal::salaryAmount)
                 .containsExactly(tuple("甲", 2, money("50.00")));
         assertThat(SalaryWorkbook.write(detail)).isNotEmpty();
+    }
+
+    @Test
+    void eachProjectCanUseItsOwnFormula() throws Exception {
+        long sports = project("运动会", "COMPLETED", LocalDateTime.of(2026, 10, 10, 18, 0));
+        long paper = project("校报", "COMPLETED", LocalDateTime.of(2026, 10, 20, 9, 0));
+        long sportsRequest = request(sports);
+        String title = "例会" + base;
+        // 运动会：甲 1 小时、被引 2 张；乙 0.5 小时。校报：甲 0.5 小时。自定义选题：甲 1 小时。
+        worklog(sportsRequest, null, "甲", "S-JIA", 60, 0, "CONFIRMED");
+        adoptions(sports, "甲", "S-JIA", 2);
+        worklog(sportsRequest, null, "乙", "S-YI", 30, 0, "CONFIRMED");
+        worklog(request(paper), null, "甲", "S-JIA", 30, 0, "CONFIRMED");
+        customWorklog(sportsRequest, null, 60, title, LocalDate.of(2026, 10, 8));
+        isolateRange();
+
+        // 计算前挑公式用的选题清单：和计算同一口径、同一顺序，分组键就是 projectFormulas 的 key。
+        assertThat(salaries.projectOptions(FROM, TO, minister)).extracting(
+                        SalaryCalculationService.ProjectOption::key, SalaryCalculationService.ProjectOption::projectTitle,
+                        SalaryCalculationService.ProjectOption::memberCount,
+                        SalaryCalculationService.ProjectOption::confirmedMinutes,
+                        SalaryCalculationService.ProjectOption::adoptedPhotos)
+                .containsExactly(tuple("p:" + sports, "运动会", 2, 90, 2), tuple("p:" + paper, "校报", 1, 30, 0),
+                        tuple("c:" + title, title, 1, 60, 0));
+
+        Map<String, String> overrides = new LinkedHashMap<>();
+        // 运动会按被引算；校报写的和统一公式一样（不算单独设置）；自定义选题半价；不在本期的键、留空的忽略。
+        overrides.put("p:" + sports, " 被引张数 * 100 ");
+        overrides.put("p:" + paper, "工时 * 20");
+        overrides.put("c:" + title, "工时 * 10");
+        overrides.put("p:" + (base + 999), "这不是公式");
+        overrides.put("c:不存在的选题", "");
+        CalculationSummary summary = salaries.calculate(FROM, TO, "工时 * 20", overrides, minister);
+
+        // 运动会 甲 200 + 乙 0；校报 甲 10；自定义 甲 10。
+        assertThat(summary.formula()).isEqualTo("工时 * 20");
+        assertThat(summary.totalAmount()).isEqualByComparingTo("220.00");
+        assertThat(summary.customFormulaProjectCount()).isEqualTo(2);
+        assertThat(salaries.list(10, minister)).filteredOn(item -> item.id() == summary.id())
+                .extracting(CalculationSummary::customFormulaProjectCount).containsExactly(2);
+
+        Detail detail = salaries.detail(summary.id(), minister);
+        assertThat(detail.projects()).extracting(ProjectGroup::projectTitle, ProjectGroup::formula,
+                        ProjectGroup::customFormula, ProjectGroup::salaryAmount)
+                .containsExactly(
+                        tuple("运动会", "被引张数 * 100", true, money("200.00")),
+                        tuple("校报", "工时 * 20", false, money("10.00")),
+                        tuple(title, "工时 * 10", true, money("10.00")));
+        // 计算过程用这个选题自己的公式渲染。
+        assertThat(detail.projects().get(0).lines()).extracting(Line::memberName, Line::process)
+                .containsExactly(tuple("甲", "2 × 100 = 200.00"), tuple("乙", "0 × 100 = 0.00"));
+        assertThat(detail.projects().get(1).lines()).extracting(Line::formula).containsOnlyNulls();
+        assertThat(detail.members()).extracting(MemberTotal::memberName, MemberTotal::salaryAmount)
+                .containsExactly(tuple("甲", money("220.00")), tuple("乙", money("0.00")));
+
+        // 下次打开编辑器时把这次的单独公式填回去。
+        assertThat(salaries.formulaReference(minister).lastProjectFormulas())
+                .extracting(SalaryCalculationService.ProjectFormula::key, SalaryCalculationService.ProjectFormula::formula)
+                .containsExactlyInAnyOrder(tuple("p:" + sports, "被引张数 * 100"), tuple("c:" + title, "工时 * 10"));
+
+        // 导出：单独设置公式的选题 sheet 写它自己的公式，汇总注明有几个选题另设了公式。
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(SalaryWorkbook.write(detail)))) {
+            assertThat(workbook.getSheet("汇总").getRow(1).getCell(1).getStringCellValue())
+                    .contains("工时 * 20").contains("其中 2 个选题单独设置了公式");
+            assertThat(workbook.getSheet("01 运动会").getRow(1).getCell(1).getStringCellValue())
+                    .contains("本选题单独设置的公式").contains("被引张数 * 100");
+            assertThat(workbook.getSheet("02 校报").getRow(1).getCell(1).getStringCellValue())
+                    .contains("本选题按统一公式计算").contains("工时 * 20").doesNotContain("单独设置");
+        }
+
+        // 单独设置的公式写错：400，指出是哪个选题。
+        assertThatThrownBy(() -> salaries.calculate(FROM, TO, null, Map.of("p:" + paper, "工资 * 2"), minister))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("选题「校报」的工资公式有误");
+        // 单独设置的公式在某一行算不下去：指出选题和成员。
+        assertThatThrownBy(() -> salaries.calculate(FROM, TO, null, Map.of("p:" + paper, "工时 / 被引张数"), minister))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("单独设置的工资公式在「校报」的 甲");
     }
 
     @Test

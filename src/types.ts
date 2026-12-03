@@ -1356,6 +1356,8 @@ export interface SalaryCalculationSummary {
   pendingWorklogCount: number
   createdByName: string
   createdAt: string
+  /** 单独设置了公式的选题数；`formula` 是其余选题用的统一公式。旧计算为 0。 */
+  customFormulaProjectCount?: number
 }
 
 /** 一个选题里一位成员的工资，按这次计算的公式算出来。 */
@@ -1377,6 +1379,8 @@ export interface SalaryLine {
   adoptedPhotos: number
   uploadedPhotos: number
   salaryAmount: number
+  /** 这个选题单独设置的公式；沿用统一公式时为空。 */
+  formula?: string | null
   /** 计算过程：公式代入这一行的数值，例如 `max(4.5 × 20, 5 × 10) = 90.00`。 */
   process?: string | null
 }
@@ -1394,7 +1398,32 @@ export interface SalaryProjectGroup {
   uploadedPhotos: number
   salaryAmount: number
   pendingWorklogCount: number
+  /** 这个选题实际用的公式。 */
+  formula?: string | null
+  /** 为真表示公式是这个选题单独设置的，不是这次计算的统一公式。 */
+  customFormula?: boolean
   lines: SalaryLine[]
+}
+
+/** 计算前按选题设置公式用：这一期会结算的选题（和计算同一口径）。 */
+export interface SalaryProjectOption {
+  /** 分组键：真实选题 `p:<id>`，自定义选题 `c:<名字>`；按选题设置公式时用它。 */
+  key: string
+  /** 自定义选题为空。 */
+  projectId?: EntityId | null
+  projectTitle: string
+  /** 自定义选题为空。 */
+  completedAt?: string | null
+  memberCount: number
+  confirmedMinutes: number
+  adoptedPhotos: number
+  pendingWorklogCount: number
+}
+
+/** 一个选题单独设置的公式，`key` 是选题分组键。 */
+export interface SalaryProjectFormula {
+  key: string
+  formula: string
 }
 
 export interface SalaryMemberTotal {
@@ -1414,8 +1443,10 @@ export interface SalaryMemberTotal {
 /** 公式编辑器的参考：能用的字段（中文名 + 英文别名）和函数。 */
 export interface SalaryFormulaReference {
   defaultFormula: string
-  /** 最近一次计算用的公式，没算过时为空。 */
+  /** 最近一次计算用的统一公式，没算过时为空。 */
   lastFormula?: string | null
+  /** 最近一次计算里各选题单独设置的公式。 */
+  lastProjectFormulas?: SalaryProjectFormula[]
   variables: { name: string; alias: string; description: string; sample: number }[]
   functions: { name: string; chineseName: string; signature: string; description: string }[]
 }

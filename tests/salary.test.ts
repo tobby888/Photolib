@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  DEFAULT_SALARY_FORMULA, filterProjects, formatYuan, insertSnippet, linesOfMember, minutesToHours, salaryRule,
+  DEFAULT_SALARY_FORMULA, clearProjectFormulas, countOwnFormulas, effectiveFormula, filterProjectOptions,
+  filterProjects, formatYuan, insertSnippet, linesOfMember, minutesToHours, ownFormula, projectFormulaMap,
+  projectFormulaPayload, salaryRule, setProjectFormulas, toggleKeys,
 } from '../src/salary.ts'
-import type { SalaryCalculationDetail, SalaryLine, SalaryProjectGroup } from '../src/types.ts'
+import type {
+  SalaryCalculationDetail, SalaryLine, SalaryProjectGroup, SalaryProjectOption,
+} from '../src/types.ts'
 
 const line = (projectId: string, memberKey: string, memberName: string, studentId: string | null,
   salaryAmount: number): SalaryLine => ({
@@ -65,6 +69,83 @@ test('keeps whole projects whose title matches and only matching members elsewhe
   assert.deepEqual(byMember.map(item => item.lines.map(entry => entry.memberName)), [['张三'], ['张三']])
   assert.deepEqual(filterProjects(projects, 's2').map(item => item.lines.map(entry => entry.memberName)), [['李四']])
   assert.deepEqual(filterProjects(projects, '没有这个人'), [])
+})
+
+const option = (key: string, projectTitle: string, completedAt: string | null): SalaryProjectOption => ({
+  key, projectId: key.startsWith('p:') ? key.slice(2) : null, projectTitle, completedAt, memberCount: 1,
+  confirmedMinutes: 60, adoptedPhotos: 0, pendingWorklogCount: 0,
+})
+
+const options = [
+  option('p:1', '运动会开幕式', '2026-10-10T18:00:00'),
+  option('p:2', '运动会闭幕式', '2026-10-12T18:00:00'),
+  option('p:3', '校报十月刊', '2026-11-02T09:00:00'),
+  option('c:迎新晚会', '迎新晚会', null),
+]
+const UNIFIED = '工时 * 20'
+
+test('a project uses its own formula only when it differs from the unified one', () => {
+  const overrides = { 'p:1': '被引张数 * 10', 'p:2': ' 工时 * 20 ', 'p:3': '  ' }
+  assert.equal(ownFormula('p:1', overrides, UNIFIED), '被引张数 * 10')
+  assert.equal(ownFormula('p:2', overrides, UNIFIED), null)
+  assert.equal(ownFormula('p:3', overrides, UNIFIED), null)
+  assert.equal(ownFormula('c:迎新晚会', overrides, UNIFIED), null)
+  assert.equal(effectiveFormula('p:1', overrides, UNIFIED), '被引张数 * 10')
+  assert.equal(effectiveFormula('p:2', overrides, UNIFIED), UNIFIED)
+  assert.equal(countOwnFormulas(options, overrides, UNIFIED), 1)
+  // 只提交和统一公式不同的，去掉首尾空白。
+  assert.deepEqual(projectFormulaPayload(overrides, UNIFIED), [{ key: 'p:1', formula: '被引张数 * 10' }])
+  // 统一公式改成和某个单独公式一样时，那个选题不再算「单独设置」。
+  assert.equal(ownFormula('p:1', overrides, '被引张数 * 10'), null)
+})
+
+test('batch and single edits change only the given projects', () => {
+  const before = { 'p:3': 'max(工时 * 30, 50)' }
+  const batch = setProjectFormulas(before, ['p:1', 'p:2'], ' 被引张数 * 15 ', UNIFIED)
+  assert.deepEqual(batch, { 'p:3': 'max(工时 * 30, 50)', 'p:1': '被引张数 * 15', 'p:2': '被引张数 * 15' })
+  // 原对象不被改动。
+  assert.deepEqual(before, { 'p:3': 'max(工时 * 30, 50)' })
+  // 设成和统一公式一样、或留空，等于恢复统一公式。
+  assert.deepEqual(setProjectFormulas(batch, ['p:1'], UNIFIED, UNIFIED), { 'p:3': 'max(工时 * 30, 50)', 'p:2': '被引张数 * 15' })
+  assert.deepEqual(setProjectFormulas(batch, ['p:2', 'p:3'], '', UNIFIED), { 'p:1': '被引张数 * 15' })
+  assert.deepEqual(clearProjectFormulas(batch, ['p:3']), { 'p:1': '被引张数 * 15', 'p:2': '被引张数 * 15' })
+})
+
+test('searching projects by title, date and tags', () => {
+  const overrides = { 'p:3': '被引张数 * 10' }
+  const titles = (keyword: string) => filterProjectOptions(options, keyword, overrides, UNIFIED).map(item => item.projectTitle)
+  assert.equal(filterProjectOptions(options, '  '), options)
+  assert.deepEqual(titles('运动会'), ['运动会开幕式', '运动会闭幕式'])
+  assert.deepEqual(titles('2026-11'), ['校报十月刊'])
+  assert.deepEqual(titles('自定义'), ['迎新晚会'])
+  assert.deepEqual(titles('单独'), ['校报十月刊'])
+  // 一个字不按标签匹配，只按名称。
+  assert.deepEqual(titles('自'), [])
+  assert.deepEqual(titles('没有这个选题'), [])
+})
+
+test('search, select the filtered projects, then batch edit leaves the rest untouched', () => {
+  // 先搜「运动会」全选筛选结果，再搜「校报」勾上，前面的勾选还在。
+  let selected = toggleKeys([], filterProjectOptions(options, '运动会').map(item => item.key), true)
+  selected = toggleKeys(selected, filterProjectOptions(options, '校报').map(item => item.key), true)
+  assert.deepEqual(selected, ['p:1', 'p:2', 'p:3'])
+  // 重复勾选不重复计入；取消勾选只去掉这一批。
+  assert.deepEqual(toggleKeys(selected, ['p:1'], true), ['p:1', 'p:2', 'p:3'])
+  selected = toggleKeys(selected, filterProjectOptions(options, '闭幕').map(item => item.key), false)
+  assert.deepEqual(selected, ['p:1', 'p:3'])
+
+  const overrides = setProjectFormulas({ 'c:迎新晚会': '工时 * 5' }, selected, '被引张数 * 12', UNIFIED)
+  assert.equal(effectiveFormula('p:1', overrides, UNIFIED), '被引张数 * 12')
+  assert.equal(effectiveFormula('p:3', overrides, UNIFIED), '被引张数 * 12')
+  // 没勾的（被筛掉的、取消勾选的）不受影响。
+  assert.equal(effectiveFormula('p:2', overrides, UNIFIED), UNIFIED)
+  assert.equal(effectiveFormula('c:迎新晚会', overrides, UNIFIED), '工时 * 5')
+})
+
+test('reads saved project formulas, ignoring blanks', () => {
+  assert.deepEqual(projectFormulaMap([{ key: 'p:1', formula: ' 工时 * 9 ' }, { key: 'p:2', formula: ' ' }]),
+    { 'p:1': '工时 * 9' })
+  assert.deepEqual(projectFormulaMap(undefined), {})
 })
 
 test('collects one member across projects in project order', () => {

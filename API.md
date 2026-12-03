@@ -1821,6 +1821,8 @@ max(工时 * 20, 被引张数 * 10)
 
 计算结果是**快照**（`salary_calculation` / `salary_calculation_line`），连同公式；之后工时再审核、被引再取消都不改它，要新结果就再算一次。明细里每行的 `process`（计算过程，例如 `max(4.5 × 20, 5 × 10) = 90.00`）是查看时用快照里的公式和数值现渲染的，不落库。V73 的老计算回填了等价公式。
 
+**按选题设置公式**（V84）：一次计算有一条**统一公式**（`formula`），另可给个别选题单独设置公式（`projectFormulas`，按选题分组键 `p:<id>` / `c:<自定义选题名>`）。没有单独设置的选题按统一公式算；单独公式留空或与统一公式相同视为沿用统一公式；不在本期的分组键忽略；单独公式写错返回 400 并指出是哪个选题。单独公式存在该选题各行的 `salary_calculation_line.formula`（NULL = 统一公式，V84 之前的计算全为 NULL，照旧显示）。前端「各选题的工资公式」支持搜索、勾选（含「全选筛选结果」，勾选跨搜索保留）、批量修改所选选题、单独修改、一键应用到全部选题（统一公式改为该公式并清除所有单独设置）。
+
 全部接口要 `SALARY_CALCULATE`（V73 默认给管理员组、部长组），校区范围的账号即使有这条权限也返回 403。范围最长三年。
 
 | 方法 | 路径 | 说明 |
@@ -1828,7 +1830,8 @@ max(工时 * 20, 被引张数 * 10)
 | GET | `/salary-calculations?limit=50` | 计算记录（新的在前，不含已删除）：`id, from, to, formula, projectCount, memberCount, lineCount, totalAmount, pendingWorklogCount, createdByName, createdAt` |
 | GET | `/salary-calculations/formula` | 公式编辑器参考：`{ defaultFormula, lastFormula, variables: [{ name, alias, description, sample }], functions: [{ name, chineseName, signature, description }] }`；`lastFormula` 是最近一次计算用的公式 |
 | POST | `/salary-calculations/formula/check` | `{ formula }` → `{ valid, error, position, formula, variables, sampleSalary, sampleProcess }`。只读、不审计。写错时 `valid=false`，`position` 是出错字符下标（从 0 数）；写对时用各字段的示例值试算一次（试算除以 0 时 `valid` 仍为 true，原因在 `error`） |
-| POST | `/salary-calculations` | `{ from, to, formula? }` 计算并保存（`formula` 为空用默认公式，写错返回 400），返回同上的概况；审计「计算工资」 |
+| GET | `/salary-calculations/projects?from=&to=` | 计算前挑公式用：本期会结算的选题（与计算同一口径、同一顺序），每项 `key, projectId, projectTitle, completedAt, memberCount, confirmedMinutes, adoptedPhotos, pendingWorklogCount`；自定义选题 `projectId` / `completedAt` 为空。只读 |
+| POST | `/salary-calculations` | `{ from, to, formula?, projectFormulas?: [{ key, formula }] }`（V84：`projectFormulas` 最多 2000 项，`key` 不能为空）。计算并保存（`formula` 为空用默认公式，写错返回 400），返回同上的概况；审计「计算工资」 |
 | GET | `/salary-calculations/{id}` | 明细 `{ calculation, projects, members }`。`projects` 按选题结束时间排，每组 `projectId, projectTitle, completedAt, confirmedMinutes, adoptedPhotos, uploadedPhotos, salaryAmount, pendingWorklogCount, lines`；`lines` 每行 `memberKey, studentId, memberName, campus, shootingMinutes, retouchingMinutes, confirmedWorklogCount, pendingWorklogCount, pendingMinutes, adoptedPhotos, uploadedPhotos, salaryAmount, process`（组内应发高的在前）。`members` 是按成员跨选题的合计 `shootingMinutes, retouchingMinutes, adoptedPhotos, uploadedPhotos, salaryAmount, …`（应发高的在前） |
 | GET | `/salary-calculations/{id}/export` | 下载 XLSX（审计「导出工资明细」）：第一张 sheet「汇总」按成员合计，之后每个选题一张 sheet（名为「序号 选题标题」，去掉 Excel 不认的字符、截到 31 个字符），列出参与的摄影师的拍摄 / 修图 / 已确认工时、被引张数、上传张数、待审核条数、计算过程和应发工资，末行合计；表头写着这次用的公式。数值写数值不写公式 |
 | DELETE | `/salary-calculations/{id}` | 软删除，之后列表、明细、导出都看不到；审计「删除工资计算」 |

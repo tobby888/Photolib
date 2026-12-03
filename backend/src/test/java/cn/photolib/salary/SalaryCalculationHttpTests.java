@@ -101,6 +101,21 @@ class SalaryCalculationHttpTests {
         mvc.perform(as("minister", post("/api/v1/salary-calculations").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"from\":\"2026-10-01\",\"to\":\"2026-10-31\",\"formula\":\"工资 * 2\"}")))
                 .andExpect(status().isBadRequest());
+        // 按选题设置公式：选题清单要权限；projectFormulas 里不在本期的键忽略，键为空 400。
+        mvc.perform(as("member", get("/api/v1/salary-calculations/projects?from=2026-10-01&to=2026-10-31")))
+                .andExpect(status().isForbidden());
+        mvc.perform(as("minister", get("/api/v1/salary-calculations/projects?from=2026-10-01&to=2026-10-31")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isArray());
+        mvc.perform(as("minister", post("/api/v1/salary-calculations").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"from\":\"2026-10-01\",\"to\":\"2026-10-31\",\"projectFormulas\":"
+                                + "[{\"key\":\"p:-1\",\"formula\":\"工时 * 99\"}]}")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.customFormulaProjectCount").value(0));
+        mvc.perform(as("minister", post("/api/v1/salary-calculations").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"from\":\"2026-10-01\",\"to\":\"2026-10-31\",\"projectFormulas\":"
+                                + "[{\"key\":\"\",\"formula\":\"工时 * 99\"}]}")))
+                .andExpect(status().isBadRequest());
         mvc.perform(as("member", get("/api/v1/salary-calculations/" + id + "/export"))).andExpect(status().isForbidden());
         mvc.perform(as("minister", get("/api/v1/salary-calculations/" + id)))
                 .andExpect(status().isOk())

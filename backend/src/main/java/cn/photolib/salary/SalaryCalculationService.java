@@ -21,8 +21,10 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -44,6 +46,11 @@ import java.util.TreeSet;
  *       （{@link SettlementStatementService#projectPhotos}：来源选题 + 后来添加进相册的，只算传完的）。</li>
  *   <li>「有记录」= 这个选题里有他的已确认或待审核工时，或者有他被引的图片。只有上传、没有工时也没被引的不算。</li>
  * </ul>
+ * <p><b>按选题设置公式</b>（Flyway V84）：一次计算有一条「统一公式」（{@code salary_calculation.formula}），
+ * 另外可以给个别选题单独设置公式（请求里的 {@code projectFormulas}，按选题分组键 {@link #groupKey}）。
+ * 单独设置的公式存在这个选题每一行的 {@code salary_calculation_line.formula} 上，NULL 表示沿用统一公式，
+ * 所以 V84 之前的老计算不需要回填。和统一公式一模一样的单独公式不算「单独设置」，存 NULL。
+ * 不在这一期里的分组键直接忽略（用户挑完选题后又有选题结束或被删，不至于整次计算失败）。</p>
  * <p><b>自定义选题</b>（管理员给工时手写的选题名，Flyway V78）同样一组一组地算：同名的工时合并成一个「选题」，
  * 工作日期落在清算期里就算（它没有结束时间），没有选题 id，被引和上传张数都是 0。见 {@link WorklogProjectSql}。</p>
  * <p>公式结果小于 0 按 0 计，四舍五入到分。</p>
@@ -86,27 +93,53 @@ public class SalaryCalculationService {
         }
     }
 
-    /** 解析公式，写错时转成 400，消息里带位置。 */
+    /** 解析统一公式，写错时转成 400，消息里带位置。 */
     static SalaryFormula compile(String formula) {
+        return compile(formula, "工资公式有误：");
+    }
+
+    /** 解析某个选题单独设置的公式，写错时 400 并指出是哪个选题。 */
+    static SalaryFormula compileForProject(String formula, String projectTitle) {
+        return compile(formula, "选题「" + projectTitle + "」的工资公式有误：");
+    }
+
+    private static SalaryFormula compile(String formula, String prefix) {
         try {
             return SalaryFormula.compile(formula);
         } catch (FormulaException e) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "工资公式有误：" + e.getMessage()
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, prefix + e.getMessage()
                     + (e.position() >= 0 ? "（第 " + (e.position() + 1) + " 个字符）" : ""));
         }
     }
 
-    /** 公式编辑器用：字段、函数、默认公式和最近一次计算用的公式。 */
+    /** 公式编辑器用：字段、函数、默认公式，最近一次计算用的统一公式和各选题单独设置的公式。 */
     public FormulaReference formulaReference(AuthenticatedUser principal) {
         requireGlobal(principal);
-        String last = jdbc.sql("""
-                SELECT formula FROM salary_calculation WHERE deleted=FALSE ORDER BY created_at DESC, id DESC LIMIT 1
-                """).query(String.class).optional().orElse(null);
-        return new FormulaReference(SalaryFormula.DEFAULT, last,
+        record Last(long id, String formula) {}
+        Last last = jdbc.sql("""
+                SELECT id, formula FROM salary_calculation WHERE deleted=FALSE ORDER BY created_at DESC, id DESC LIMIT 1
+                """).query((rs, n) -> new Last(rs.getLong(1), rs.getString(2))).optional().orElse(null);
+        List<ProjectFormula> lastProjectFormulas = last == null ? List.of() : projectFormulasOf(last.id());
+        return new FormulaReference(SalaryFormula.DEFAULT, last == null ? null : last.formula(), lastProjectFormulas,
                 Arrays.stream(Variable.values()).map(v -> new VariableInfo(v.label(), v.alias(), v.description(),
                         v.sample())).toList(),
                 Arrays.stream(SalaryFormula.Function.values()).map(f -> new FunctionInfo(f.functionName(),
                         f.chineseName(), f.signature(), f.description())).toList());
+    }
+
+    /** 某次计算里单独设置了公式的选题（分组键 → 公式），按选题分组键去重。 */
+    private List<ProjectFormula> projectFormulasOf(long calculationId) {
+        Map<String, ProjectFormula> result = new LinkedHashMap<>();
+        jdbc.sql("""
+                SELECT DISTINCT project_id, project_title, formula FROM salary_calculation_line
+                WHERE calculation_id=:id AND formula IS NOT NULL
+                """).param("id", calculationId)
+                .query((rs, n) -> {
+                    String key = groupKey(rs.getObject(1, Long.class), rs.getString(2));
+                    result.putIfAbsent(key, new ProjectFormula(key, rs.getString(3)));
+                    return 0;
+                }).list();
+        return List.copyOf(result.values());
     }
 
     /** 检查公式；写对了再用示例值试算一次。不抛异常，错误放在结果里给编辑器显示。 */
@@ -130,13 +163,50 @@ public class SalaryCalculationService {
         }
     }
 
-    /** 算一次并存成快照，返回这次计算的概况。{@code formula} 为空时用默认公式。 */
+    /**
+     * 计算前挑公式用：这一期会结算的选题（和 {@link #calculate} 同一口径，只读、不落库），
+     * 顺序与明细一致（按结束时间，自定义选题在后）。
+     */
+    public List<ProjectOption> projectOptions(LocalDate from, LocalDate to, AuthenticatedUser principal) {
+        requireGlobal(principal);
+        validateRange(from, to);
+        Collected data = collect(from, to);
+        Map<String, List<Accumulator>> grouped = new LinkedHashMap<>();
+        data.rows().forEach(acc -> grouped.computeIfAbsent(acc.groupKey, key -> new ArrayList<>()).add(acc));
+        List<ProjectOption> options = new ArrayList<>();
+        grouped.forEach((key, rows) -> {
+            SettledProject project = data.projects().get(key);
+            options.add(new ProjectOption(key, project.id(), project.title(), project.completedAt(), rows.size(),
+                    rows.stream().mapToInt(acc -> acc.shooting + acc.retouching).sum(),
+                    rows.stream().mapToInt(acc -> acc.adopted).sum(),
+                    rows.stream().mapToInt(acc -> acc.pendingCount).sum()));
+        });
+        options.sort(Comparator.comparing(ProjectOption::completedAt, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(ProjectOption::projectId, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(ProjectOption::projectTitle));
+        return options;
+    }
+
+    /** 算一次并存成快照，所有选题都用 {@code formula}（为空时用默认公式）。 */
     @Transactional
     public CalculationSummary calculate(LocalDate from, LocalDate to, String formula, AuthenticatedUser principal) {
+        return calculate(from, to, formula, Map.of(), principal);
+    }
+
+    /**
+     * 算一次并存成快照，返回这次计算的概况。{@code formula} 是统一公式（为空时用默认公式）；
+     * {@code projectFormulas} 是个别选题单独设置的公式（选题分组键 → 公式），公式留空或和统一公式相同的视为沿用统一公式，
+     * 不在这一期里的分组键忽略。
+     */
+    @Transactional
+    public CalculationSummary calculate(LocalDate from, LocalDate to, String formula,
+                                        Map<String, String> projectFormulas, AuthenticatedUser principal) {
         requireGlobal(principal);
         validateRange(from, to);
         SalaryFormula compiled = compile(formula);
-        List<Line> lines = compute(from, to, compiled);
+        Collected data = collect(from, to);
+        FormulaPlan plan = plan(compiled, projectFormulas, data.projects());
+        List<Line> lines = lines(data, plan);
         BigDecimal total = lines.stream().map(Line::salaryAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
         long projects = lines.stream().map(Line::groupKey).distinct().count();
         long members = lines.stream().map(Line::memberKey).distinct().count();
@@ -160,10 +230,10 @@ public class SalaryCalculationService {
                     INSERT INTO salary_calculation_line(calculation_id, project_id, project_title, project_completed_at,
                         member_key, student_id, member_name, campus, shooting_minutes, retouching_minutes,
                         confirmed_worklog_count, pending_worklog_count, pending_minutes, adopted_photos,
-                        uploaded_photos, salary_amount)
+                        uploaded_photos, salary_amount, formula)
                     VALUES (:calculationId, :projectId, :projectTitle, :completedAt, :memberKey, :studentId,
                         :memberName, :campus, :shooting, :retouching, :confirmedCount, :pendingCount, :pendingMinutes,
-                        :adopted, :uploaded, :salary)
+                        :adopted, :uploaded, :salary, :formula)
                     """).param("calculationId", id).param("projectId", line.projectId())
                     .param("projectTitle", line.projectTitle()).param("completedAt", line.projectCompletedAt())
                     .param("memberKey", line.memberKey()).param("studentId", line.studentId())
@@ -172,10 +242,27 @@ public class SalaryCalculationService {
                     .param("confirmedCount", line.confirmedWorklogCount())
                     .param("pendingCount", line.pendingWorklogCount()).param("pendingMinutes", line.pendingMinutes())
                     .param("adopted", line.adoptedPhotos()).param("uploaded", line.uploadedPhotos())
-                    .param("salary", line.salaryAmount())
+                    .param("salary", line.salaryAmount()).param("formula", line.formula())
                     .update();
         }
         return summary(id);
+    }
+
+    /**
+     * 每个选题用哪条公式。单独设置的公式按选题标题报错；留空、不在这一期里、和统一公式相同的都不算单独设置。
+     */
+    static FormulaPlan plan(SalaryFormula defaults, Map<String, String> requested,
+                            Map<String, SettledProject> projects) {
+        Map<String, SalaryFormula> overrides = new LinkedHashMap<>();
+        if (requested != null) {
+            requested.forEach((key, source) -> {
+                SettledProject project = key == null ? null : projects.get(key);
+                if (project == null || source == null || source.isBlank()) return;
+                SalaryFormula compiled = compileForProject(source, project.title());
+                if (!compiled.source().equals(defaults.source())) overrides.put(key, compiled);
+            });
+        }
+        return new FormulaPlan(defaults, overrides);
     }
 
     /** 公式里各字段在这一行的值。工时按分钟 ÷ 60 精确算，不先取整。 */
@@ -197,14 +284,23 @@ public class SalaryCalculationService {
         return BigDecimal.valueOf(minutes).divide(SIXTY, MathContext.DECIMAL128);
     }
 
+    /** 现算，不落库，所有选题用同一条公式。 */
+    List<Line> compute(LocalDate from, LocalDate to, SalaryFormula formula) {
+        return compute(from, to, FormulaPlan.uniform(formula));
+    }
+
+    /** 现算，不落库，每个选题按 {@code plan} 取公式。 */
+    List<Line> compute(LocalDate from, LocalDate to, FormulaPlan plan) {
+        return lines(collect(from, to), plan);
+    }
+
     /**
-     * 现算，不落库。三条查询分别取工时、被引、上传张数（各自按「选题 + 成员」聚合），在内存里按 {@code member_key}
+     * 取数。三条查询分别取工时、被引、上传张数（各自按「选题 + 成员」聚合），在内存里按 {@code member_key}
      * 合并——一期结束的选题是几十到几百个、每个几个到几十人的量级。
      */
-    List<Line> compute(LocalDate from, LocalDate to, SalaryFormula formula) {
-        record Project(Long id, String title, LocalDateTime completedAt) {}
+    private Collected collect(LocalDate from, LocalDate to) {
         // key = 选题分组键（groupKey），真实选题 p:<id>，自定义选题 c:<名字>
-        Map<String, Project> projects = new LinkedHashMap<>();
+        Map<String, SettledProject> projects = new LinkedHashMap<>();
         // key = 选题分组键 + 成员键
         Map<String, Accumulator> byKey = new LinkedHashMap<>();
 
@@ -234,7 +330,8 @@ public class SalaryCalculationService {
                     Long projectId = rs.getObject(1, Long.class);
                     String title = rs.getString(2);
                     String groupKey = groupKey(projectId, title);
-                    projects.putIfAbsent(groupKey, new Project(projectId, title, rs.getObject(3, LocalDateTime.class)));
+                    projects.putIfAbsent(groupKey,
+                            new SettledProject(projectId, title, rs.getObject(3, LocalDateTime.class)));
                     String memberKey = rs.getString(4);
                     Accumulator acc = byKey.computeIfAbsent(groupKey + "\u0000" + memberKey,
                             k -> new Accumulator(groupKey, memberKey));
@@ -269,7 +366,7 @@ public class SalaryCalculationService {
                     long projectId = rs.getLong(1);
                     String groupKey = groupKey(projectId, null);
                     projects.putIfAbsent(groupKey,
-                            new Project(projectId, rs.getString(2), rs.getObject(3, LocalDateTime.class)));
+                            new SettledProject(projectId, rs.getString(2), rs.getObject(3, LocalDateTime.class)));
                     String memberKey = rs.getString(4);
                     Accumulator acc = byKey.computeIfAbsent(groupKey + "\u0000" + memberKey,
                             k -> new Accumulator(groupKey, memberKey));
@@ -298,22 +395,29 @@ public class SalaryCalculationService {
                     return 0;
                 }).list();
 
+        return new Collected(projects, byKey.values());
+    }
+
+    /** 按公式算出每一行，排好序。 */
+    private static List<Line> lines(Collected data, FormulaPlan plan) {
         List<Line> lines = new ArrayList<>();
-        for (Accumulator acc : byKey.values()) {
+        for (Accumulator acc : data.rows()) {
             // 只有待审核工时、没有已确认工时也没有被引的人也列出来，提醒先审核。
-            Project project = projects.get(acc.groupKey);
+            SettledProject project = data.projects().get(acc.groupKey);
             String name = acc.name == null ? "" : acc.name;
+            SalaryFormula formula = plan.forProject(acc.groupKey);
+            String override = plan.overrideSource(acc.groupKey);
             BigDecimal salary;
             try {
                 salary = formula.salary(values(acc.shooting, acc.retouching, acc.confirmedCount, acc.pendingCount,
                         acc.pendingMinutes, acc.adopted, acc.uploaded));
             } catch (FormulaException e) {
-                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "工资公式在「" + project.title() + "」的 "
-                        + name + " 这一行算不下去：" + e.getMessage());
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR, (override == null ? "工资公式" : "单独设置的工资公式")
+                        + "在「" + project.title() + "」的 " + name + " 这一行算不下去：" + e.getMessage());
             }
             lines.add(new Line(project.id(), project.title(), project.completedAt(), acc.memberKey, acc.studentId,
                     name, acc.campusText(), acc.shooting, acc.retouching, acc.confirmedCount, acc.pendingCount,
-                    acc.pendingMinutes, acc.adopted, acc.uploaded, salary, null));
+                    acc.pendingMinutes, acc.adopted, acc.uploaded, salary, override, null));
         }
         lines.sort(LINE_ORDER);
         return lines;
@@ -335,7 +439,7 @@ public class SalaryCalculationService {
 
     public List<CalculationSummary> list(int limit, AuthenticatedUser principal) {
         requireGlobal(principal);
-        return jdbc.sql(SUMMARY_SQL + " WHERE deleted=FALSE ORDER BY created_at DESC, id DESC LIMIT :limit")
+        return jdbc.sql(SUMMARY_SQL + " WHERE s.deleted=FALSE ORDER BY s.created_at DESC, s.id DESC LIMIT :limit")
                 .param("limit", Math.max(1, Math.min(limit, 200)))
                 .query((rs, n) -> summaryRow(rs)).list();
     }
@@ -343,19 +447,24 @@ public class SalaryCalculationService {
     public Detail detail(long id, AuthenticatedUser principal) {
         requireGlobal(principal);
         CalculationSummary summary = summary(id);
-        SalaryFormula formula = SalaryFormula.compile(summary.formula());
+        SalaryFormula defaults = SalaryFormula.compile(summary.formula());
+        // 单独设置的公式按原文缓存，一个选题的几十行只解析一次。
+        Map<String, SalaryFormula> compiled = new HashMap<>();
         List<Line> lines = jdbc.sql("""
                 SELECT project_id, project_title, project_completed_at, member_key, student_id, member_name, campus,
                        shooting_minutes, retouching_minutes, confirmed_worklog_count, pending_worklog_count,
-                       pending_minutes, adopted_photos, uploaded_photos, salary_amount
+                       pending_minutes, adopted_photos, uploaded_photos, salary_amount, formula
                 FROM salary_calculation_line WHERE calculation_id=:id
                 """).param("id", id)
                 .query((rs, n) -> {
                     int shooting = rs.getInt(8), retouching = rs.getInt(9), confirmed = rs.getInt(10);
                     int pending = rs.getInt(11), pendingMinutes = rs.getInt(12), adopted = rs.getInt(13);
                     int uploaded = rs.getInt(14);
+                    String override = rs.getString(16);
                     String process;
                     try {
+                        SalaryFormula formula = override == null ? defaults
+                                : compiled.computeIfAbsent(override, SalaryFormula::compile);
                         process = formula.explain(values(shooting, retouching, confirmed, pending, pendingMinutes,
                                 adopted, uploaded));
                     } catch (FormulaException e) {
@@ -363,12 +472,13 @@ public class SalaryCalculationService {
                     }
                     return new Line(rs.getObject(1, Long.class), rs.getString(2), rs.getObject(3, LocalDateTime.class),
                             rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), shooting, retouching,
-                            confirmed, pending, pendingMinutes, adopted, uploaded, rs.getBigDecimal(15), process);
+                            confirmed, pending, pendingMinutes, adopted, uploaded, rs.getBigDecimal(15), override,
+                            process);
                 })
                 .list();
         List<Line> sorted = new ArrayList<>(lines);
         sorted.sort(LINE_ORDER);
-        return new Detail(summary, projects(sorted), members(sorted));
+        return new Detail(summary, projects(sorted, summary.formula()), members(sorted));
     }
 
     /** 软删除：删了的不再出现在列表里，也不能再看、再导出。清算单以后引用它时仍能查到原始数据。 */
@@ -381,35 +491,44 @@ public class SalaryCalculationService {
     }
 
     private CalculationSummary summary(long id) {
-        return jdbc.sql(SUMMARY_SQL + " WHERE id=:id AND deleted=FALSE").param("id", id)
+        return jdbc.sql(SUMMARY_SQL + " WHERE s.id=:id AND s.deleted=FALSE").param("id", id)
                 .query((rs, n) -> summaryRow(rs)).optional()
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "这次工资计算不存在或已删除"));
     }
 
+    /**
+     * 最后一列是单独设置了公式的选题数：真实选题按 id 数，自定义选题（没有 id）按名字数。
+     * 不用 CONCAT 拼分组键——MySQL 遇 NULL 返回 NULL，H2 却当空串。
+     */
     private static final String SUMMARY_SQL = """
-            SELECT id, from_date, to_date, formula, project_count, member_count, line_count,
-                   total_amount, pending_worklog_count, created_by_name, created_at
-            FROM salary_calculation""";
+            SELECT s.id, s.from_date, s.to_date, s.formula, s.project_count, s.member_count, s.line_count,
+                   s.total_amount, s.pending_worklog_count, s.created_by_name, s.created_at,
+                   (SELECT COUNT(DISTINCT l.project_id)
+                           + COUNT(DISTINCT CASE WHEN l.project_id IS NULL THEN l.project_title END)
+                    FROM salary_calculation_line l WHERE l.calculation_id=s.id AND l.formula IS NOT NULL)
+            FROM salary_calculation s""";
 
     private static CalculationSummary summaryRow(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new CalculationSummary(rs.getLong(1), rs.getObject(2, LocalDate.class), rs.getObject(3, LocalDate.class),
                 rs.getString(4), rs.getInt(5), rs.getInt(6), rs.getInt(7), rs.getBigDecimal(8), rs.getInt(9),
-                rs.getString(10), rs.getObject(11, LocalDateTime.class));
+                rs.getString(10), rs.getObject(11, LocalDateTime.class), rs.getInt(12));
     }
 
-    /** 按选题分组，组内顺序沿用 {@link #LINE_ORDER}。 */
-    static List<ProjectGroup> projects(List<Line> sorted) {
+    /** 按选题分组，组内顺序沿用 {@link #LINE_ORDER}。{@code defaultFormula} 是这次计算的统一公式。 */
+    static List<ProjectGroup> projects(List<Line> sorted, String defaultFormula) {
         Map<String, List<Line>> grouped = new LinkedHashMap<>();
         sorted.forEach(line -> grouped.computeIfAbsent(line.groupKey(), key -> new ArrayList<>()).add(line));
         List<ProjectGroup> result = new ArrayList<>();
         grouped.forEach((groupKey, group) -> {
             Line head = group.get(0);
+            String override = group.stream().map(Line::formula).filter(f -> f != null).findFirst().orElse(null);
             result.add(new ProjectGroup(groupKey, head.projectId(), head.projectTitle(), head.projectCompletedAt(),
                     group.stream().mapToInt(Line::confirmedMinutes).sum(),
                     group.stream().mapToInt(Line::adoptedPhotos).sum(),
                     group.stream().mapToInt(Line::uploadedPhotos).sum(),
                     group.stream().map(Line::salaryAmount).reduce(BigDecimal.ZERO, BigDecimal::add),
-                    group.stream().mapToInt(Line::pendingWorklogCount).sum(), List.copyOf(group)));
+                    group.stream().mapToInt(Line::pendingWorklogCount).sum(),
+                    override == null ? defaultFormula : override, override != null, List.copyOf(group)));
         });
         return result;
     }
@@ -436,6 +555,31 @@ public class SalaryCalculationService {
         result.sort(Comparator.comparing(MemberTotal::salaryAmount, Comparator.reverseOrder())
                 .thenComparing(MemberTotal::memberName).thenComparing(MemberTotal::memberKey));
         return result;
+    }
+
+    /** 清算期内要结算的一个选题；自定义选题 {@code id}、{@code completedAt} 为空。 */
+    record SettledProject(Long id, String title, LocalDateTime completedAt) {}
+
+    /** 取数结果：选题（分组键 → 选题）和每个「选题 + 成员」的累计。 */
+    private record Collected(Map<String, SettledProject> projects, Collection<Accumulator> rows) {}
+
+    /**
+     * 每个选题用哪条公式：{@code overrides} 里有的（分组键 → 单独设置的公式）用它，其余用统一公式 {@code defaults}。
+     */
+    record FormulaPlan(SalaryFormula defaults, Map<String, SalaryFormula> overrides) {
+        static FormulaPlan uniform(SalaryFormula formula) {
+            return new FormulaPlan(formula, Map.of());
+        }
+
+        SalaryFormula forProject(String groupKey) {
+            return overrides.getOrDefault(groupKey, defaults);
+        }
+
+        /** 单独设置的公式原文；沿用统一公式时为空。 */
+        String overrideSource(String groupKey) {
+            SalaryFormula formula = overrides.get(groupKey);
+            return formula == null ? null : formula.source();
+        }
     }
 
     private static final class Accumulator {
@@ -478,13 +622,15 @@ public class SalaryCalculationService {
 
     /**
      * 一个选题里一位成员的工资。{@code memberKey}：{@code id:<学号>} 或 {@code name:<姓名>}。
+     * {@code formula}：这个选题单独设置的公式，沿用统一公式时为空。
      * {@code process}：计算过程（公式代入数值），只在查看明细时有，计算时为空。
      * {@code projectId} / {@code projectCompletedAt} 为空的是自定义选题。
      */
     public record Line(Long projectId, String projectTitle, LocalDateTime projectCompletedAt, String memberKey,
                        String studentId, String memberName, String campus, int shootingMinutes,
                        int retouchingMinutes, int confirmedWorklogCount, int pendingWorklogCount, int pendingMinutes,
-                       int adoptedPhotos, int uploadedPhotos, BigDecimal salaryAmount, String process) {
+                       int adoptedPhotos, int uploadedPhotos, BigDecimal salaryAmount, String formula,
+                       String process) {
         public int confirmedMinutes() {
             return shootingMinutes + retouchingMinutes;
         }
@@ -498,14 +644,20 @@ public class SalaryCalculationService {
         }
     }
 
+    /**
+     * {@code formula} 是统一公式；{@code customFormulaProjectCount} 是单独设置了公式的选题数（V84 之前的计算为 0）。
+     */
     public record CalculationSummary(long id, LocalDate from, LocalDate to, String formula, int projectCount,
                                      int memberCount, int lineCount, BigDecimal totalAmount, int pendingWorklogCount,
-                                     String createdByName, LocalDateTime createdAt) {}
+                                     String createdByName, LocalDateTime createdAt, int customFormulaProjectCount) {}
 
-    /** {@code key}：分组键（真实选题 {@code p:<id>}，自定义选题 {@code c:<名字>}）；自定义选题 {@code projectId} 为空。 */
-    public record ProjectGroup(String key, Long projectId, String projectTitle, LocalDateTime completedAt, int confirmedMinutes,
-                               int adoptedPhotos, int uploadedPhotos, BigDecimal salaryAmount,
-                               int pendingWorklogCount, List<Line> lines) {}
+    /**
+     * {@code key}：分组键（真实选题 {@code p:<id>}，自定义选题 {@code c:<名字>}）；自定义选题 {@code projectId} 为空。
+     * {@code formula} 是这个选题实际用的公式；{@code customFormula} 为真表示它是单独设置的，不是统一公式。
+     */
+    public record ProjectGroup(String key, Long projectId, String projectTitle, LocalDateTime completedAt,
+                               int confirmedMinutes, int adoptedPhotos, int uploadedPhotos, BigDecimal salaryAmount,
+                               int pendingWorklogCount, String formula, boolean customFormula, List<Line> lines) {}
 
     /** 一位成员这一期在各个选题的合计；{@code projectCount} 是他有记录的选题数。 */
     public record MemberTotal(String memberKey, String studentId, String memberName, String campus, int projectCount,
@@ -518,12 +670,26 @@ public class SalaryCalculationService {
 
     public record Detail(CalculationSummary calculation, List<ProjectGroup> projects, List<MemberTotal> members) {}
 
+    /**
+     * 计算前挑公式用的选题：{@code key} 是分组键（请求里 {@code projectFormulas} 用它），
+     * 自定义选题 {@code projectId} / {@code completedAt} 为空。人数、工时、被引、待审核和计算时同一口径。
+     */
+    public record ProjectOption(String key, Long projectId, String projectTitle, LocalDateTime completedAt,
+                                int memberCount, int confirmedMinutes, int adoptedPhotos, int pendingWorklogCount) {}
+
+    /** 一个选题单独设置的公式，{@code key} 是选题分组键。 */
+    public record ProjectFormula(String key, String formula) {}
+
     public record VariableInfo(String name, String alias, String description, BigDecimal sample) {}
 
     public record FunctionInfo(String name, String chineseName, String signature, String description) {}
 
-    public record FormulaReference(String defaultFormula, String lastFormula, List<VariableInfo> variables,
-                                   List<FunctionInfo> functions) {}
+    /**
+     * {@code lastFormula} / {@code lastProjectFormulas}：最近一次计算的统一公式和各选题单独设置的公式，
+     * 编辑框打开时照着填回去（不在本期的选题前端自然用不到）。
+     */
+    public record FormulaReference(String defaultFormula, String lastFormula, List<ProjectFormula> lastProjectFormulas,
+                                   List<VariableInfo> variables, List<FunctionInfo> functions) {}
 
     /**
      * 公式检查结果。{@code valid} 为假时 {@code error} 是原因、{@code position} 是出错字符的下标（从 0 数，可能为空）；
