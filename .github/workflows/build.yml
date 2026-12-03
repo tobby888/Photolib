@@ -324,21 +324,25 @@ jobs:
             echo "photolib 不是有效的 Linux x86-64 ELF 可执行文件" >&2
             exit 1
           }
-          for lib in \
-            libawt.so \
-            libawt_headless.so \
-            libfontmanager.so \
-            libjava.so \
-            libjavajpeg.so \
-            libjvm.so \
-            liblcms.so \
-            libmanagement_ext.so; do
-            test -s "$lib" || {
-              echo "原生构建产物缺少伴随动态库: $lib" >&2
-              exit 1
-            }
+          # native-image 只会为镜像里真正用到的 JDK 原生库生成伴随 .so（应用已不再使用 AWT，
+          # 不会再有 libawt*.so / libfontmanager.so）。这里不写死清单，而是校验每个伴随库
+          # 依赖的 JDK 库（无版本号的 lib*.so）都随包发布；系统库（libc.so.6 等）不在此列。
+          shopt -s nullglob
+          companions=(*.so)
+          echo "伴随动态库: ${companions[*]:-无}"
+          for lib in "${companions[@]}"; do
+            for needed in $(objdump -p "$lib" | awk '$1 == "NEEDED" { print $2 }'); do
+              case "$needed" in
+                lib*.so)
+                  test -s "$needed" || {
+                    echo "伴随动态库 $lib 依赖的 $needed 没有随包发布" >&2
+                    exit 1
+                  }
+                  ;;
+              esac
+            done
           done
-          glibc_versions=$(objdump -T photolib *.so 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu || true)
+          glibc_versions=$(objdump -T photolib "${companions[@]}" 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu || true)
           echo "GLIBC 最高依赖版本: $(printf '%s\n' "$glibc_versions" | tail -n 1)"
           bad_glibc=$(printf '%s\n' "$glibc_versions" | awk -F'[_.]' '$2 > 2 || ($2 == 2 && $3 > 32)')
           if [ -n "$bad_glibc" ]; then
@@ -346,7 +350,7 @@ jobs:
             exit 1
           fi
           chmod 755 photolib
-          tar -czf photolib-native-linux-x86_64.tar.gz photolib *.so
+          tar -czf photolib-native-linux-x86_64.tar.gz photolib "${companions[@]}"
           ls -lh photolib-native-linux-x86_64.tar.gz
           tar -tzvf photolib-native-linux-x86_64.tar.gz
 

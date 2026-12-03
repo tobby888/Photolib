@@ -38,4 +38,24 @@ int pl_vips_process_file(const char *input_path,
                          char *error_message,
                          size_t error_capacity);
 
+/*
+ * Decodes a JPEG / PNG / GIF (first frame) with the loader for `input_format`
+ * only and re-encodes it as 8-bit sRGB JPEG or PNG without metadata. Returns
+ * 1 on success. On failure returns 0; `too_large` is set when the canvas
+ * exceeds the limits (width / height still report it).
+ */
+int pl_vips_normalize_file(const char *input_path,
+                           const char *output_path,
+                           int input_format,
+                           int output_format,
+                           int maximum_dimension,
+                           uint64_t maximum_pixels,
+                           int quality,
+                           int keep_alpha,
+                           int *width,
+                           int *height,
+                           int *too_large,
+                           char *error_message,
+                           size_t error_capacity);
+
 #endif

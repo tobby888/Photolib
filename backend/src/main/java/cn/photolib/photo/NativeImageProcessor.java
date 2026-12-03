@@ -21,9 +21,12 @@ final class NativeImageProcessor {
     private static final int FORMAT_JPEG = 1;
     private static final int FORMAT_PNG = 2;
     private static final int FORMAT_WEBP = 3;
+    private static final int FORMAT_GIF = 4;
     private static final int OP_COMPRESS = 1;
     private static final int OP_THUMBNAIL = 2;
     private static final int ERROR_CAPACITY = 256;
+    /** photolib_normalize_file：画布超出调用方给的尺寸上限。 */
+    private static final int STATUS_TOO_LARGE = 2;
 
     private final NativeLibrary library;
 
@@ -79,6 +82,34 @@ final class NativeImageProcessor {
         return new ProcessedFile(destination, result.length, result.width, result.height);
     }
 
+    /**
+     * 原样保存的小图（头像、站点图标、占位图、GIF 首帧）重新编码，见 {@link StillImages}。
+     *
+     * @param contentType       源图格式：JPEG / PNG / GIF，只用对应格式的解码器
+     * @param outputContentType 输出格式：JPEG / PNG
+     * @throws StillImages.TooLargeException 画布超出 {@code maxDimension} / {@code maxPixels}，
+     *                                       在解码像素之前判定
+     */
+    NormalizedFile normalize(Path source, Path destination, String contentType,
+                             String outputContentType, int maxDimension, long maxPixels,
+                             int jpegQuality, boolean keepAlpha) throws IOException {
+        NativeNormalizeResult result = new NativeNormalizeResult();
+        int status = library.photolib_normalize_file(nativePath(source), nativePath(destination),
+                format(contentType), format(outputContentType), maxDimension, maxPixels,
+                jpegQuality, keepAlpha ? 1 : 0, result);
+        result.read();
+        if (status == STATUS_TOO_LARGE) {
+            throw new StillImages.TooLargeException(result.width, result.height);
+        }
+        if (status != 0) {
+            throw failure(result.errorMessage);
+        }
+        if (!Files.isRegularFile(destination) || Files.size(destination) <= 0) {
+            throw new IOException("原生图片处理器未生成有效的本地文件");
+        }
+        return new NormalizedFile(destination, result.width, result.height);
+    }
+
     private byte[] nativePath(Path path) {
         String value = path.toAbsolutePath().normalize().toString();
         if (value.indexOf('\0') >= 0) {
@@ -95,6 +126,7 @@ final class NativeImageProcessor {
             case "image/jpeg" -> FORMAT_JPEG;
             case "image/png" -> FORMAT_PNG;
             case "image/webp" -> FORMAT_WEBP;
+            case "image/gif" -> FORMAT_GIF;
             default -> throw new IllegalArgumentException("不支持的图片类型: " + contentType);
         };
     }
@@ -166,6 +198,9 @@ final class NativeImageProcessor {
     record ProcessedFile(Path path, long length, int width, int height) {
     }
 
+    record NormalizedFile(Path path, int width, int height) {
+    }
+
     @Structure.FieldOrder({"width", "height", "channels", "errorMessage"})
     public static final class NativeDimensions extends Structure {
         public int width;
@@ -182,22 +217,45 @@ final class NativeImageProcessor {
         public byte[] errorMessage = new byte[ERROR_CAPACITY];
     }
 
+    @Structure.FieldOrder({"width", "height", "errorMessage"})
+    public static final class NativeNormalizeResult extends Structure {
+        public int width;
+        public int height;
+        public byte[] errorMessage = new byte[ERROR_CAPACITY];
+    }
+
     private interface NativeLibrary extends Library {
         int photolib_dimensions_file(byte[] inputPath, int format, NativeDimensions output);
 
         int photolib_process_file(byte[] inputPath, byte[] outputPath, int format,
                                   int outputFormat, int operation, long targetBytes,
                                   int maxDimension, double quality, NativeFileResult output);
+
+        int photolib_normalize_file(byte[] inputPath, byte[] outputPath, int format,
+                                    int outputFormat, int maxDimension, long maxPixels,
+                                    int quality, int keepAlpha, NativeNormalizeResult output);
     }
 
     private record PlatformResource(String wrapperResourcePath, String wrapperFileName,
                                     String vipsResourcePath, String vipsFileName) {
         private static PlatformResource detect() {
             String architecture = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
-            if (!architecture.equals("amd64") && !architecture.equals("x86_64")) {
-                throw new IllegalStateException("原生图片组件仅支持 x86-64，当前架构: " + architecture);
-            }
             String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+            // 先判断 macOS："darwin" 里含有 "win"，不能让它落进 Windows 分支。
+            if (isMac(os)) {
+                if (!isArm64(architecture)) {
+                    throw new IllegalStateException("macOS 上的原生图片组件仅支持 Apple Silicon（arm64），当前架构: "
+                            + architecture);
+                }
+                return new PlatformResource(
+                        "/native/darwin-aarch64/libphotolib-image.dylib", "libphotolib-image.dylib",
+                        "/native/darwin-aarch64/libvips-cpp.8.18.3.dylib",
+                        "libvips-cpp.8.18.3.dylib");
+            }
+            if (!architecture.equals("amd64") && !architecture.equals("x86_64")) {
+                throw new IllegalStateException("原生图片组件在 Windows / Linux 上仅支持 x86-64，当前架构: "
+                        + architecture);
+            }
             if (os.contains("win")) {
                 return new PlatformResource(
                         "/native/windows-x86_64/photolib-image.dll", "photolib-image.dll",
@@ -211,6 +269,14 @@ final class NativeImageProcessor {
             }
             throw new IllegalStateException("原生图片组件不支持当前操作系统: " + os);
         }
+
+        private static boolean isMac(String os) {
+            return os.startsWith("mac") || os.contains("os x") || os.contains("darwin");
+        }
+
+        private static boolean isArm64(String architecture) {
+            return architecture.equals("aarch64") || architecture.equals("arm64");
+        }
     }
 
     private static final class Holder {
@@ -222,7 +288,12 @@ final class NativeImageProcessor {
         public void registerHints(RuntimeHints hints, ClassLoader classLoader) {
             // 只把当前构建目标平台对应的原生库打进 Native Image，避免把另一平台近 20 MiB 的动态库带进镜像堆。
             String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-            if (os.contains("linux")) {
+            if (PlatformResource.isMac(os)) {
+                hints.resources()
+                        .registerPattern("native/darwin-aarch64/**")
+                        .registerPattern("native/THIRD_PARTY_NOTICES.txt")
+                        .registerPattern("native/licenses/**");
+            } else if (os.contains("linux")) {
                 hints.resources()
                         .registerPattern("native/linux-x86_64/**")
                         .registerPattern("native/THIRD_PARTY_NOTICES.txt")
@@ -241,6 +312,8 @@ final class NativeImageProcessor {
                     .registerType(NativeDimensions.class, MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS,
                             MemberCategory.ACCESS_PUBLIC_FIELDS)
                     .registerType(NativeFileResult.class, MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS,
+                            MemberCategory.ACCESS_PUBLIC_FIELDS)
+                    .registerType(NativeNormalizeResult.class, MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS,
                             MemberCategory.ACCESS_PUBLIC_FIELDS);
         }
     }

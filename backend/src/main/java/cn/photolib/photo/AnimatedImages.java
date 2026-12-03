@@ -22,7 +22,7 @@ public final class AnimatedImages {
     public static final String PNG = "image/png";
 
     /**
-     * GIF 首帧要在 Java 堆里整幅解码（见 {@link GifFirstFrame}），按 4 字节/像素算，
+     * GIF 首帧要整幅解码（见 {@link GifFirstFrame}），按 4 字节/像素算，
      * 这个上限是 64 MiB。正常的动图远小于它；更大的画布多半是构造出来的。
      */
     static final long MAX_GIF_PIXELS = 4096L * 4096L;

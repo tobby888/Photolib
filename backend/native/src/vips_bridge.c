@@ -46,17 +46,26 @@ extern int vips_thumbnail(const char *filename, VipsImage **output,
 extern int vips_jpegsave(VipsImage *input, const char *filename, ...);
 extern int vips_pngsave(VipsImage *input, const char *filename, ...);
 extern int vips_webpsave(VipsImage *input, const char *filename, ...);
+extern int vips_jpegload(const char *filename, VipsImage **output, ...);
+extern int vips_pngload(const char *filename, VipsImage **output, ...);
+extern int vips_gifload(const char *filename, VipsImage **output, ...);
+extern int vips_colourspace(VipsImage *input, VipsImage **output, int space, ...);
+extern int vips_extract_band(VipsImage *input, VipsImage **output, int band, ...);
+extern int vips_image_hasalpha(VipsImage *image);
 extern void g_object_unref(void *object);
 
 enum {
     PL_FORMAT_JPEG = 1,
     PL_FORMAT_PNG = 2,
     PL_FORMAT_WEBP = 3,
+    PL_FORMAT_GIF = 4,
     PL_OPERATION_COMPRESS = 1,
     PL_OPERATION_THUMBNAIL = 2,
     PL_VIPS_ACCESS_SEQUENTIAL = 1,
     PL_VIPS_SIZE_DOWN = 2,
+    PL_VIPS_FAIL_ON_NONE = 0,
     PL_VIPS_FAIL_ON_ERROR = 2,
+    PL_VIPS_INTERPRETATION_SRGB = 22,
     PL_VIPS_FOREIGN_SUBSAMPLE_ON = 1,
     PL_JPEG_MINIMUM_QUALITY = 82,
     PL_JPEG_MAXIMUM_QUALITY = 97,
@@ -710,6 +719,180 @@ int pl_vips_process_file(const char *input_path,
         streaming_threshold_pixels, streaming_threshold_decoded_bytes,
         maximum_output_bytes, output_length,
         output_width, output_height, error_message, error_capacity);
+    trim_native_heap();
+    unlock_vips();
+    return result;
+}
+/*
+ * Still-image normaliser for the small uploads that are stored as they are
+ * instead of going through the photo pipeline: avatars, site icons,
+ * placeholder images, and the first frame of a GIF (which then becomes the
+ * PNG source of its preview).
+ *
+ * - Only the loader for the declared format runs, so nothing else that
+ *   libvips could parse (SVG, PDF, TIFF, HEIF...) is ever touched.
+ * - The canvas size is checked from the header, before any pixel is decoded.
+ * - The output is 8-bit sRGB without metadata; alpha is kept only when asked
+ *   for and the container can hold it.
+ *
+ * This used to be JDK ImageIO + Java2D. GraalVM Native Image provides no AWT
+ * on macOS, so those uploads failed there; doing it here gives the JVM and
+ * every native build the same decoder and encoder.
+ */
+static VipsImage *load_still(const char *input_path, int format) {
+    VipsImage *image = NULL;
+    int result;
+    if (format == PL_FORMAT_JPEG) {
+        result = vips_jpegload(input_path, &image,
+                               "access", PL_VIPS_ACCESS_SEQUENTIAL,
+                               "fail_on", PL_VIPS_FAIL_ON_ERROR,
+                               NULL);
+    } else if (format == PL_FORMAT_PNG) {
+        result = vips_pngload(input_path, &image,
+                              "access", PL_VIPS_ACCESS_SEQUENTIAL,
+                              "fail_on", PL_VIPS_FAIL_ON_ERROR,
+                              NULL);
+    } else {
+        // Browsers (and AnimatedImages#inspectGif) accept a GIF whose tail
+        // is cut off; only the first frame is needed here.
+        result = vips_gifload(input_path, &image,
+                              "n", 1,
+                              "page", 0,
+                              "access", PL_VIPS_ACCESS_SEQUENTIAL,
+                              "fail_on", PL_VIPS_FAIL_ON_NONE,
+                              NULL);
+    }
+    return result == 0 ? image : NULL;
+}
+
+static int save_still(VipsImage *image, const char *output_path, int format,
+                      int quality, char *error_message, size_t error_capacity) {
+    int result;
+    if (format == PL_FORMAT_JPEG) {
+        result = vips_jpegsave(
+            image, output_path,
+            "Q", quality,
+            "strip", 1,
+            "optimize_coding", 1,
+            "interlace", 0,
+            NULL);
+    } else {
+        result = vips_pngsave(
+            image, output_path,
+            "compression", 6,
+            "strip", 1,
+            "interlace", 0,
+            NULL);
+    }
+    if (result != 0) return fail_with_vips_error(error_message, error_capacity);
+    return 1;
+}
+
+static int normalize_file_unlocked(const char *input_path,
+                                   const char *output_path,
+                                   int input_format,
+                                   int output_format,
+                                   int maximum_dimension,
+                                   uint64_t maximum_pixels,
+                                   int quality,
+                                   int keep_alpha,
+                                   int *width,
+                                   int *height,
+                                   int *too_large,
+                                   char *error_message,
+                                   size_t error_capacity) {
+    if (input_path == NULL || output_path == NULL || width == NULL ||
+        height == NULL || too_large == NULL) {
+        copy_error(error_message, error_capacity, "invalid libvips normalize arguments");
+        return 0;
+    }
+    *width = 0;
+    *height = 0;
+    *too_large = 0;
+    if (input_format != PL_FORMAT_JPEG && input_format != PL_FORMAT_PNG &&
+        input_format != PL_FORMAT_GIF) {
+        copy_error(error_message, error_capacity, "unsupported input format");
+        return 0;
+    }
+    if (output_format != PL_FORMAT_JPEG && output_format != PL_FORMAT_PNG) {
+        copy_error(error_message, error_capacity, "unsupported output format");
+        return 0;
+    }
+    if (maximum_dimension <= 0 || maximum_pixels == 0 || quality < 1 || quality > 100) {
+        copy_error(error_message, error_capacity, "invalid libvips normalize arguments");
+        return 0;
+    }
+    uint64_t input_length = 0;
+    if (!file_size_utf8(input_path, &input_length) ||
+        input_length > (uint64_t)PL_MAXIMUM_INPUT_MIB * 1024 * 1024) {
+        copy_error(error_message, error_capacity,
+                   "输入图片为空或超过 100 MiB 原生安全上限");
+        return 0;
+    }
+    if (!ensure_vips(error_message, error_capacity)) return 0;
+
+    vips_error_clear();
+    VipsImage *image = load_still(input_path, input_format);
+    if (image == NULL) return fail_with_vips_error(error_message, error_capacity);
+
+    int image_width = vips_image_get_width(image);
+    int image_height = vips_image_get_height(image);
+    *width = image_width;
+    *height = image_height;
+    if (!dimensions_are_safe(image_width, image_height,
+                             maximum_dimension, maximum_pixels)) {
+        g_object_unref(image);
+        *too_large = 1;
+        copy_error(error_message, error_capacity, "图片像素尺寸超过原生安全上限");
+        return 0;
+    }
+
+    // Greyscale, 16-bit, palette and CMYK sources all end up as 8-bit sRGB;
+    // any alpha band is carried along.
+    VipsImage *srgb = NULL;
+    int converted = vips_colourspace(image, &srgb, PL_VIPS_INTERPRETATION_SRGB, NULL);
+    g_object_unref(image);
+    if (converted != 0) return fail_with_vips_error(error_message, error_capacity);
+
+    VipsImage *output = srgb;
+    if (vips_image_hasalpha(srgb) && (!keep_alpha || output_format == PL_FORMAT_JPEG)) {
+        VipsImage *opaque = NULL;
+        int extracted = vips_extract_band(srgb, &opaque, 0, "n", 3, NULL);
+        g_object_unref(srgb);
+        if (extracted != 0) return fail_with_vips_error(error_message, error_capacity);
+        output = opaque;
+    }
+
+    // Decoding is lazy: a corrupt body surfaces here, while the pixels stream
+    // into the encoder.
+    int saved = save_still(output, output_path, output_format, quality,
+                           error_message, error_capacity);
+    g_object_unref(output);
+    if (!saved) {
+        remove_utf8(output_path);
+        return 0;
+    }
+    return 1;
+}
+
+int pl_vips_normalize_file(const char *input_path,
+                           const char *output_path,
+                           int input_format,
+                           int output_format,
+                           int maximum_dimension,
+                           uint64_t maximum_pixels,
+                           int quality,
+                           int keep_alpha,
+                           int *width,
+                           int *height,
+                           int *too_large,
+                           char *error_message,
+                           size_t error_capacity) {
+    lock_vips();
+    int result = normalize_file_unlocked(
+        input_path, output_path, input_format, output_format,
+        maximum_dimension, maximum_pixels, quality, keep_alpha,
+        width, height, too_large, error_message, error_capacity);
     trim_native_heap();
     unlock_vips();
     return result;

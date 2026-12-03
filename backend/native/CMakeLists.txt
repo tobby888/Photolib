@@ -59,6 +59,18 @@ else()
     set(PL_VIPS_SYSTEM_LIBRARIES)
 endif()
 
+# macOS：sharp-libvips 的 dylib 以 @rpath 安装名发布，包装层需要 rpath（通常是 @loader_path）
+# 才能在两者被解压到的同一目录里找到它。Windows / Linux 不传这个参数。
+set(PL_RPATH_ARGUMENTS)
+if(DEFINED PL_LIBRARY_RPATH AND NOT PL_LIBRARY_RPATH STREQUAL "")
+    set(PL_RPATH_ARGUMENTS -rpath "${PL_LIBRARY_RPATH}")
+endif()
+# 不设的话 dylib 的安装名会是构建机上的绝对路径（泄露构建目录，也不可复现）。
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    get_filename_component(PL_NATIVE_OUTPUT_NAME "${PL_NATIVE_OUTPUT}" NAME)
+    list(APPEND PL_RPATH_ARGUMENTS -install_name "@rpath/${PL_NATIVE_OUTPUT_NAME}")
+endif()
+
 get_filename_component(PL_NATIVE_OUTPUT_DIR "${PL_NATIVE_OUTPUT}" DIRECTORY)
 add_custom_command(
     OUTPUT "${PL_NATIVE_OUTPUT}"
@@ -79,6 +91,7 @@ add_custom_command(
             "$<TARGET_FILE:photolib_vips_bridge>"
             "${PL_VIPS_LINK_LIBRARY}"
             ${PL_VIPS_SYSTEM_LIBRARIES}
+            ${PL_RPATH_ARGUMENTS}
             -lc
             -lm
             "-femit-bin=${PL_NATIVE_OUTPUT}"

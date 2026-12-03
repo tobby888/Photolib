@@ -28,12 +28,40 @@ GITHUB_MIRROR=${PHOTOLIB_GITHUB_MIRROR:-}
 
 mkdir -p "$ARCHIVE_DIRECTORY" "$DEPENDENCY_SOURCE_DIRECTORY"
 
+# macOS 13 及更早版本没有 sha256sum，统一走这个函数。
+file_sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
+# 构建主机。Windows / Linux 两个 x86-64 目标照旧总是交叉编译；macOS arm64 目标只在
+# Apple Silicon 主机上构建，这样它的宿主测试能实际运行，产物也能在本机直接加载验证。
+HOST_OS=$(uname -s)
+HOST_ARCH=$(uname -m)
+
+# macOS 主机上 CMake 会用 Apple 的 ar/ranlib 打静态库，它们只认 Mach-O：给 Windows（COFF）/
+# Linux（ELF）目标打出的 .a 没有可用的符号索引，最后链接时报一串 undefined symbol。
+# 这里改用 zig 自带的 llvm-ar / llvm-ranlib（三种目标格式都认）。CMAKE_AR 只能是单个可执行
+# 文件路径、不能带参数，所以生成两个小包装脚本。Linux 主机沿用原来的 GNU 工具链。
+ARCHIVER_ARGS=
+if [ "$HOST_OS" = "Darwin" ]; then
+    TOOL_DIRECTORY="$BUILD_DIRECTORY/zig-tools"
+    mkdir -p "$TOOL_DIRECTORY"
+    printf '#!/bin/sh\nexec zig ar "$@"\n' > "$TOOL_DIRECTORY/zig-ar"
+    printf '#!/bin/sh\nexec zig ranlib "$@"\n' > "$TOOL_DIRECTORY/zig-ranlib"
+    chmod +x "$TOOL_DIRECTORY/zig-ar" "$TOOL_DIRECTORY/zig-ranlib"
+    ARCHIVER_ARGS="-DCMAKE_AR=$TOOL_DIRECTORY/zig-ar -DCMAKE_RANLIB=$TOOL_DIRECTORY/zig-ranlib"
+fi
+
 get_verified_archive() {
     url=$1
     path=$2
     expected_sha256=$3
     if [ -f "$path" ]; then
-        actual_sha256=$(sha256sum "$path" | awk '{print $1}')
+        actual_sha256=$(file_sha256 "$path")
         if [ "$actual_sha256" != "$expected_sha256" ]; then
             rm -f "$path"
         fi
@@ -51,7 +79,7 @@ get_verified_archive() {
             -o "$path.part" "$url"
         mv -f "$path.part" "$path"
     fi
-    actual_sha256=$(sha256sum "$path" | awk '{print $1}')
+    actual_sha256=$(file_sha256 "$path")
     if [ "$actual_sha256" != "$expected_sha256" ]; then
         echo "checksum mismatch for $path" >&2
         exit 1
@@ -68,7 +96,7 @@ verify_bundled_file() {
         echo "missing bundled file $path" >&2
         exit 1
     fi
-    actual_sha256=$(sha256sum "$path" | awk '{print $1}')
+    actual_sha256=$(file_sha256 "$path")
     if [ "$actual_sha256" != "$expected_sha256" ]; then
         echo "checksum mismatch for $path" >&2
         exit 1
@@ -133,6 +161,31 @@ if [ ! -f "$VIPS_LINUX_SOURCE/package/lib/libvips-cpp.so.8.18.3" ]; then
     tar -xzf "$VIPS_LINUX_ARCHIVE" -C "$VIPS_LINUX_SOURCE"
 fi
 
+BUILD_DARWIN_ARM64=OFF
+if [ "$HOST_OS" = "Darwin" ] && [ "$HOST_ARCH" = "arm64" ]; then
+    BUILD_DARWIN_ARM64=ON
+    VIPS_DARWIN_ARCHIVE="$ARCHIVE_DIRECTORY/sharp-libvips-darwin-arm64-$VIPS_VERSION.tgz"
+    VIPS_DARWIN_SOURCE="$DEPENDENCY_SOURCE_DIRECTORY/sharp-libvips-darwin-arm64-$VIPS_VERSION"
+    get_verified_archive \
+        "https://registry.npmmirror.com/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-$VIPS_VERSION.tgz" \
+        "$VIPS_DARWIN_ARCHIVE" \
+        529c803101fd8b3b9f7b0056c87ba3e3c97b3b9aac8730db34f555b677dd8ca1
+    if [ ! -f "$VIPS_DARWIN_SOURCE/package/lib/libvips-cpp.8.18.3.dylib" ]; then
+        mkdir -p "$VIPS_DARWIN_SOURCE"
+        tar -xzf "$VIPS_DARWIN_ARCHIVE" -C "$VIPS_DARWIN_SOURCE"
+    fi
+    VIPS_DARWIN_LIBRARY="$VIPS_DARWIN_SOURCE/package/lib/libvips-cpp.8.18.3.dylib"
+    mkdir -p \
+        "$OUTPUT_DIRECTORY/native/darwin-aarch64" \
+        "$OUTPUT_DIRECTORY/native/licenses/sharp-libvips/darwin-arm64"
+    cp -f "$VIPS_DARWIN_LIBRARY" \
+        "$OUTPUT_DIRECTORY/native/darwin-aarch64/libvips-cpp.8.18.3.dylib"
+    for manifest in README.md package.json versions.json; do
+        cp -f "$VIPS_DARWIN_SOURCE/package/$manifest" \
+            "$OUTPUT_DIRECTORY/native/licenses/sharp-libvips/darwin-arm64/$manifest"
+    done
+fi
+
 VIPS_WINDOWS_DLL="$VIPS_WINDOWS_SOURCE/package/lib/libvips-42.dll"
 VIPS_WINDOWS_IMPORT="$VIPS_WINDOWS_SOURCE/package/lib/libvips.lib"
 VIPS_LINUX_LIBRARY="$VIPS_LINUX_SOURCE/package/lib/libvips-cpp.so.8.18.3"
@@ -174,6 +227,8 @@ build_target() {
     relative_output=$4
     vips_link_library=$5
     run_host_tests=$6
+    system_processor=$7
+    library_rpath=${8:-}
     target_build_directory="$BUILD_DIRECTORY/$name"
     libjpeg_build_directory="$target_build_directory/libjpeg-turbo"
     wrapper_build_directory="$target_build_directory/wrapper"
@@ -184,14 +239,15 @@ build_target() {
     # configure_package_config_file 里的 file(RELATIVE_PATH) 不认这种带盘符的
     # 路径，配置阶段就会失败。我们只 build turbojpeg-static、从不 install，
     # 所以显式给一个构建目录下的绝对路径即可，对产物没有影响。
-    CC="zig cc -target $zig_target" cmake \
+    # shellcheck disable=SC2086 # ARCHIVER_ARGS 有意按空格拆成多个 -D 参数（路径来自 BUILD_DIRECTORY，不含空格时才安全）
+    CC="zig cc -target $zig_target" cmake $ARCHIVER_ARGS \
         -S "$LIBJPEG_SOURCE" \
         -B "$libjpeg_build_directory" \
         -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$libjpeg_build_directory/install" \
         -DCMAKE_SYSTEM_NAME="$system_name" \
-        -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+        -DCMAKE_SYSTEM_PROCESSOR="$system_processor" \
         -DENABLE_SHARED=OFF \
         -DENABLE_STATIC=ON \
         -DWITH_ARITH_DEC=OFF \
@@ -203,13 +259,15 @@ build_target() {
         -DWITH_TURBOJPEG=ON
     cmake --build "$libjpeg_build_directory" --target turbojpeg-static
 
-    CC="zig cc -target $zig_target" cmake \
+    # shellcheck disable=SC2086
+    CC="zig cc -target $zig_target" cmake $ARCHIVER_ARGS \
         -S "$SOURCE_DIRECTORY" \
         -B "$wrapper_build_directory" \
         -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_SYSTEM_NAME="$system_name" \
-        -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+        -DCMAKE_SYSTEM_PROCESSOR="$system_processor" \
+        -DPL_LIBRARY_RPATH="$library_rpath" \
         -DPL_LIBJPEG_SOURCE="$LIBJPEG_SOURCE" \
         -DPL_LIBJPEG_BUILD="$libjpeg_build_directory" \
         -DPL_STB_SOURCE="$STB_SOURCE" \
@@ -220,13 +278,20 @@ build_target() {
     cmake --build "$wrapper_build_directory" --target photolib-native
 }
 
+# 宿主测试只能在与目标同平台的主机上执行（Linux 主机跑不了 Mach-O，macOS 主机跑不了 ELF）。
+LINUX_HOST_TESTS=OFF
+if [ "$HOST_OS" = "Linux" ] && [ "$HOST_ARCH" = "x86_64" ]; then
+    LINUX_HOST_TESTS=ON
+fi
+
 build_target \
     windows-x86_64 \
     Windows \
     x86_64-windows-gnu \
     native/windows-x86_64/photolib-image.dll \
     "$VIPS_WINDOWS_IMPORT" \
-    OFF
+    OFF \
+    x86_64
 
 build_target \
     linux-x86_64 \
@@ -234,4 +299,19 @@ build_target \
     x86_64-linux-gnu.2.28 \
     native/linux-x86_64/libphotolib-image.so \
     "$VIPS_LINUX_LIBRARY" \
-    ON
+    "$LINUX_HOST_TESTS" \
+    x86_64
+
+# sharp-libvips 的 dylib 安装名是 @rpath/libvips-cpp.8.18.3.dylib；运行时两者被解压到同一
+# 临时目录，所以包装层带上 @loader_path 作为 rpath 即可定位到它。
+if [ "$BUILD_DARWIN_ARM64" = "ON" ]; then
+    build_target \
+        darwin-aarch64 \
+        Darwin \
+        aarch64-macos \
+        native/darwin-aarch64/libphotolib-image.dylib \
+        "$VIPS_DARWIN_LIBRARY" \
+        ON \
+        aarch64 \
+        @loader_path
+fi

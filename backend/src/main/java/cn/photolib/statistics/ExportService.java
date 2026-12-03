@@ -6,6 +6,7 @@ import cn.photolib.admin.AdminAlertMapper;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.common.util.PublicId;
+import cn.photolib.common.util.SpreadsheetColumns;
 import cn.photolib.common.util.SpreadsheetText;
 import cn.photolib.photo.mapper.PhotoMapper;
 import cn.photolib.photo.model.PhotoEntity;
@@ -229,7 +230,7 @@ public class ExportService {
                         hours(value.totalMinutes()), value.adoptedCount());
                 styleHourCells(exportRow, hourStyle, 3, 5);
             }
-            autoSizeColumns(worklogs, 7);
+            SpreadsheetColumns.fitToContent(worklogs, 7);
             workbook.write(output);
             save(event.jobId(), output.toByteArray(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx");
         } catch (Exception ex) {
@@ -251,7 +252,7 @@ public class ExportService {
                         value.adoptedCount(), value.worklogStatus());
                 styleHourCells(exportRow, hourStyle, 3, 5);
             }
-            autoSizeColumns(worklogs, 8);
+            SpreadsheetColumns.fitToContent(worklogs, 8);
             workbook.write(output);
             save(event.jobId(), output.toByteArray(),
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx");
@@ -426,17 +427,6 @@ public class ExportService {
     private void styleHourCells(Row row, CellStyle hourStyle, int firstColumn, int lastColumn) {
         for (int column = firstColumn; column <= lastColumn; column++) {
             row.getCell(column).setCellStyle(hourStyle);
-        }
-    }
-
-    private void autoSizeColumns(Sheet sheet, int columns) {
-        for (int column = 0; column < columns; column++) {
-            try {
-                sheet.autoSizeColumn(column);
-            } catch (Exception ignored) {
-                // autoSizeColumn 依赖 AWT 字体度量，无头/字体缺失环境可能抛异常；
-                // 列宽仅影响美观，不能因此让工资相关的工时导出失败。
-            }
         }
     }
 
