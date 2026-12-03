@@ -30,6 +30,7 @@ import java.util.Set;
 /**
  * 工资计算导出表：第一张「汇总」按成员合计，后面每个选题一张 sheet，列出参与的摄影师的工资计算明细：
  * 公式能用到的各项数值、「计算过程」（公式代入数值）和应发工资。
+ * 单独设置了公式的选题（V84），它那张 sheet 的「计算规则」写的是它自己的公式；「汇总」写统一公式并注明有几个选题另设了公式。
  * 数值写数值（不写公式）：有的表格预览不重算公式，公式格会显示成 0。
  */
 final class SalaryWorkbook {
@@ -55,9 +56,29 @@ final class SalaryWorkbook {
         return ("工资计算-" + calculation.from() + "至" + calculation.to() + ".xlsx").replaceAll(UNSAFE_FILE_NAME_CHARS, " ");
     }
 
+    /** 「汇总」的计算规则：统一公式，另有选题单独设置公式时注明。 */
     static String rule(CalculationSummary calculation) {
+        String custom = calculation.customFormulaProjectCount() > 0
+                ? "其中 " + calculation.customFormulaProjectCount() + " 个选题单独设置了公式，见各选题的 sheet。"
+                : "";
         return "每位成员在每个选题的工资 = " + calculation.formula() + "（单位元，小于 0 按 0 计，四舍五入到分）。"
-                + "只算选题结束时间在 " + calculation.from() + " 至 " + calculation.to()
+                + custom + scope(calculation);
+    }
+
+    /** 选题 sheet 的计算规则：这个选题实际用的公式。 */
+    static String rule(CalculationSummary calculation, ProjectGroup project) {
+        if (!project.customFormula()) {
+            // 这次没有选题单独设置公式时和汇总写法一样；有的话注明本选题用的是统一公式。
+            if (calculation.customFormulaProjectCount() == 0) return rule(calculation);
+            return "本选题按统一公式计算：每位成员的工资 = " + calculation.formula()
+                    + "（单位元，小于 0 按 0 计，四舍五入到分）。" + scope(calculation);
+        }
+        return "本选题单独设置的公式：每位成员的工资 = " + project.formula() + "（单位元，小于 0 按 0 计，四舍五入到分；"
+                + "其他选题的统一公式是 " + calculation.formula() + "）。" + scope(calculation);
+    }
+
+    private static String scope(CalculationSummary calculation) {
+        return "只算选题结束时间在 " + calculation.from() + " 至 " + calculation.to()
                 + "（两端都含）的选题；工时只算已确认的，单位小时。";
     }
 
@@ -105,7 +126,7 @@ final class SalaryWorkbook {
     private static void summarySheet(Sheet sheet, Styles styles, CalculationSummary calculation, Detail detail) {
         int width = SUMMARY_HEADERS.size();
         int row = title(sheet, styles, "工资计算汇总（" + calculation.from() + " 至 " + calculation.to() + "）",
-                calculation, width);
+                rule(calculation), calculation, width);
         info(sheet, styles, row++, "选题数", calculation.projectCount() + " 个", width);
         info(sheet, styles, row++, "成员数", calculation.memberCount() + " 人", width);
         info(sheet, styles, row++, "应发合计", plain(calculation.totalAmount()) + " 元", width);
@@ -148,7 +169,7 @@ final class SalaryWorkbook {
 
     private static void projectSheet(Sheet sheet, Styles styles, CalculationSummary calculation, ProjectGroup project) {
         int width = PROJECT_HEADERS.size();
-        int row = title(sheet, styles, project.projectTitle(), calculation, width);
+        int row = title(sheet, styles, project.projectTitle(), rule(calculation, project), calculation, width);
         info(sheet, styles, row++, "选题结束时间", project.projectId() == null
                 ? "自定义选题，按工时的工作日期计入本期"
                 : project.completedAt() == null ? "" : DATE_TIME.format(project.completedAt()), width);
@@ -186,11 +207,12 @@ final class SalaryWorkbook {
     }
 
     /** 标题、计算规则、计算人，返回下一行的行号。 */
-    private static int title(Sheet sheet, Styles styles, String title, CalculationSummary calculation, int width) {
+    private static int title(Sheet sheet, Styles styles, String title, String rule, CalculationSummary calculation,
+                             int width) {
         Row titleRow = sheet.createRow(0);
         text(titleRow, 0, title, styles.title);
         sheet.addMergedRegion(new CellRangeAddress(0, 0, 0, width - 1));
-        info(sheet, styles, 1, "计算规则", rule(calculation), width);
+        info(sheet, styles, 1, "计算规则", rule, width);
         info(sheet, styles, 2, "计算时间", DATE_TIME.format(calculation.createdAt()) + "（" + calculation.createdByName()
                 + "）", width);
         return 3;
