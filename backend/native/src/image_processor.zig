@@ -11,6 +11,7 @@ const c = @cImport({
 const FORMAT_JPEG: i32 = 1;
 const FORMAT_PNG: i32 = 2;
 const FORMAT_WEBP: i32 = 3;
+const FORMAT_GIF: i32 = 4;
 const OP_COMPRESS: i32 = 1;
 const OP_THUMBNAIL: i32 = 2;
 const LEGACY_MAX_DIMENSION: i32 = 30_000;
@@ -50,6 +51,16 @@ pub const PlFileResult = extern struct {
     height: i32,
     error_message: [256]u8,
 };
+
+pub const PlNormalizeResult = extern struct {
+    width: i32,
+    height: i32,
+    error_message: [256]u8,
+};
+
+/// photolib_normalize_file: the canvas exceeds max_dimension / max_pixels.
+/// width and height still carry the size, so the caller can say what it was.
+const NORMALIZE_TOO_LARGE: i32 = 2;
 
 const Dimensions = struct {
     width: i32,
@@ -156,6 +167,41 @@ export fn photolib_process_file(input_path: ?[*:0]const u8, output_path: ?[*:0]c
     out.length = processed.encoded.length;
     out.width = processed.width;
     out.height = processed.height;
+    return 0;
+}
+
+/// Re-encodes a small still image that is stored as-is (avatar, site icon,
+/// placeholder, GIF first frame) through libvips: only the loader for
+/// `input_format` runs, the canvas is checked before decoding, and the output
+/// is 8-bit sRGB JPEG / PNG without metadata. Returns 0 on success, 1 on
+/// failure and NORMALIZE_TOO_LARGE when the canvas is over the limits.
+export fn photolib_normalize_file(input_path: ?[*:0]const u8, output_path: ?[*:0]const u8, input_format: i32, output_format: i32, max_dimension: i32, max_pixels: u64, quality: i32, keep_alpha: i32, output: ?*PlNormalizeResult) callconv(.c) i32 {
+    const out = output orelse return 1;
+    out.* = std.mem.zeroes(PlNormalizeResult);
+    const source_path = input_path orelse return fail(&out.error_message, NativeError.InvalidInput);
+    const destination_path = output_path orelse return fail(&out.error_message, NativeError.InvalidInput);
+    if (!supportedFormat(input_format) and input_format != FORMAT_GIF)
+        return fail(&out.error_message, NativeError.UnsupportedFormat);
+    if (!supportedFormat(output_format)) return fail(&out.error_message, NativeError.UnsupportedFormat);
+    if (max_dimension <= 0 or max_dimension > MAX_DIMENSION or max_pixels == 0 or
+        max_pixels > MAX_PIXELS or quality < 1 or quality > 100)
+        return fail(&out.error_message, NativeError.InvalidInput);
+    var too_large: i32 = 0;
+    if (c.pl_vips_normalize_file(
+        source_path,
+        destination_path,
+        input_format,
+        output_format,
+        max_dimension,
+        max_pixels,
+        quality,
+        if (keep_alpha != 0) 1 else 0,
+        &out.width,
+        &out.height,
+        &too_large,
+        &out.error_message[0],
+        out.error_message.len,
+    ) == 0) return if (too_large != 0) NORMALIZE_TOO_LARGE else 1;
     return 0;
 }
 

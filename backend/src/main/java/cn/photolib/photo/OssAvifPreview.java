@@ -91,7 +91,8 @@ class OssAvifPreview {
                 }
             }
             try {
-                GifFirstFrame.writePng(gif, AnimatedImages.inspectGif(gif), poster);
+                AnimatedImages.inspectGif(gif);
+                GifFirstFrame.writePng(gif, poster);
             } catch (IOException | RuntimeException failure) {
                 throw new UnusableImage("无法读取 GIF 首帧", failure);
             }

@@ -11,6 +11,7 @@ import org.springframework.aot.hint.RuntimeHintsRegistrar;
 import org.springframework.aot.hint.TypeReference;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
+import org.springframework.util.ClassUtils;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -33,83 +34,6 @@ final class PhotoLibRuntimeHints implements RuntimeHintsRegistrar {
             "org.apache.xmlbeans.metadata.system.sXMLTOOLS.TypeSystemHolder"
     );
 
-    /**
-     * 头像校验（UserAvatarValidator）、站点图标校验（BrandIconValidator）、GIF 首帧抽取（GifFirstFrame）
-     * 以及 Apache POI autoSizeColumn 字体度量使用 AWT / Java2D / ImageIO / HarfBuzz，
-     * 底层 libawt / libfontmanager / libjavajpeg 通过 JNI 访问以下类型。
-     */
-    private static final List<String> AWT_AND_IMAGEIO_JNI_TYPES = List.of(
-            "java.lang.Boolean",
-            "java.lang.String",
-            "java.lang.System",
-            "java.nio.Buffer",
-            "java.nio.ByteBuffer",
-            "com.sun.imageio.plugins.jpeg.JPEGImageReader",
-            "com.sun.imageio.plugins.jpeg.JPEGImageWriter",
-            "javax.imageio.plugins.jpeg.JPEGHuffmanTable",
-            "javax.imageio.plugins.jpeg.JPEGQTable",
-            "java.awt.AlphaComposite",
-            "java.awt.Color",
-            "java.awt.GraphicsEnvironment",
-            "java.awt.geom.AffineTransform",
-            "java.awt.geom.GeneralPath",
-            "java.awt.geom.Path2D",
-            "java.awt.geom.Path2D$Float",
-            "java.awt.geom.Point2D$Float",
-            "java.awt.geom.Rectangle2D$Float",
-            "java.awt.image.BufferedImage",
-            "java.awt.image.ColorModel",
-            "java.awt.image.IndexColorModel",
-            "java.awt.image.Raster",
-            "java.awt.image.SampleModel",
-            "java.awt.image.SinglePixelPackedSampleModel",
-            "sun.awt.SunHints",
-            "sun.awt.image.BufImgSurfaceData$ICMColorData",
-            "sun.awt.image.ByteComponentRaster",
-            "sun.awt.image.BytePackedRaster",
-            "sun.awt.image.IntegerComponentRaster",
-            "sun.font.CharToGlyphMapper",
-            "sun.font.Font2D",
-            "sun.font.FontStrike",
-            "sun.font.FontUtilities",
-            "sun.font.FreetypeFontScaler",
-            "sun.font.GlyphList",
-            "sun.font.PhysicalStrike",
-            "sun.font.StrikeMetrics",
-            "sun.font.TrueTypeFont",
-            "sun.font.Type1Font",
-            "sun.java2d.Disposer",
-            "sun.java2d.InvalidPipeException",
-            "sun.java2d.NullSurfaceData",
-            "sun.java2d.SunGraphics2D",
-            "sun.java2d.SurfaceData",
-            "sun.java2d.loops.Blit",
-            "sun.java2d.loops.BlitBg",
-            "sun.java2d.loops.CompositeType",
-            "sun.java2d.loops.DrawGlyphList",
-            "sun.java2d.loops.DrawGlyphListAA",
-            "sun.java2d.loops.DrawGlyphListLCD",
-            "sun.java2d.loops.DrawLine",
-            "sun.java2d.loops.DrawParallelogram",
-            "sun.java2d.loops.DrawPath",
-            "sun.java2d.loops.DrawPolygons",
-            "sun.java2d.loops.DrawRect",
-            "sun.java2d.loops.FillParallelogram",
-            "sun.java2d.loops.FillPath",
-            "sun.java2d.loops.FillRect",
-            "sun.java2d.loops.FillSpans",
-            "sun.java2d.loops.GraphicsPrimitive",
-            "sun.java2d.loops.GraphicsPrimitiveMgr",
-            "sun.java2d.loops.MaskBlit",
-            "sun.java2d.loops.MaskFill",
-            "sun.java2d.loops.ScaledBlit",
-            "sun.java2d.loops.SurfaceType",
-            "sun.java2d.loops.TransformHelper",
-            "sun.java2d.loops.XORComposite",
-            "sun.java2d.pipe.Region",
-            "sun.java2d.pipe.RegionIterator"
-    );
-
     @Override
     public void registerHints(RuntimeHints hints, ClassLoader classLoader) {
         hints.resources()
@@ -121,7 +45,7 @@ final class PhotoLibRuntimeHints implements RuntimeHintsRegistrar {
         registerAliyunSdkHints(hints);
         registerMailHints(hints);
         registerFlywayHints(hints);
-        registerAwtAndImageIoHints(hints);
+        registerJsonArrayTypes(hints, classLoader);
     }
 
     /**
@@ -259,17 +183,45 @@ final class PhotoLibRuntimeHints implements RuntimeHintsRegistrar {
                 MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
     }
 
-    private static void registerAwtAndImageIoHints(RuntimeHints hints) {
-        hints.resources().registerPattern("META-INF/services/javax.imageio.spi.*");
-        hints.reflection().registerType(TypeReference.of("sun.java2d.marlin.DMarlinRenderingEngine"),
-                MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
-        hints.reflection().registerType(TypeReference.of("sun.font.HBShaper"),
-                MemberCategory.INVOKE_DECLARED_METHODS);
-        for (String typeName : AWT_AND_IMAGEIO_JNI_TYPES) {
-            hints.jni().registerType(TypeReference.of(typeName),
-                    MemberCategory.INVOKE_DECLARED_CONSTRUCTORS,
-                    MemberCategory.INVOKE_DECLARED_METHODS,
-                    MemberCategory.ACCESS_DECLARED_FIELDS);
+    /**
+     * Jackson 序列化 {@code List.of(...)} / {@code Stream.toList()} 得到的不可变列表时，会把
+     * {@code ImmutableCollections.ListN} 当作 Bean 内省它的构造器 {@code ListN(E[], boolean)}，
+     * 按元素类型解析出 {@code E[]} 并反射创建这个数组类型。JVM 上这无需声明；原生镜像里没注册的
+     * 数组类型直接抛 MissingReflectionRegistrationError（例如 {@code ProjectFormula[]}），接口返回 500。
+     *
+     * <p>Spring AOT 只为接口返回类型注册元素类型本身，不注册它们的数组类型；这里在构建期扫描本项目的
+     * 全部类，连同常见的 JDK 值类型一起注册数组类型。只登记类型、不开放成员，镜像体积几乎不变，
+     * 以后新增的 DTO 也自动覆盖。</p>
+     */
+    private static void registerJsonArrayTypes(RuntimeHints hints, ClassLoader classLoader) {
+        for (Class<?> type : List.of(Object.class, String.class, Boolean.class, Integer.class, Long.class,
+                Double.class, java.math.BigDecimal.class, java.time.LocalDate.class,
+                java.time.LocalDateTime.class, java.time.LocalTime.class, java.time.Instant.class,
+                java.time.OffsetDateTime.class, java.util.UUID.class, java.util.Map.class,
+                java.util.List.class, java.util.Set.class)) {
+            hints.reflection().registerType(type.arrayType());
+        }
+
+        PathMatchingResourcePatternResolver resolver = new PathMatchingResourcePatternResolver(classLoader);
+        String root = PhotoLibRuntimeHints.class.getPackageName().replace('.', '/') + "/";
+        try {
+            for (Resource resource : resolver.getResources("classpath*:" + root + "**/*.class")) {
+                String url = resource.getURL().toString();
+                int marker = url.lastIndexOf(root);
+                if (marker < 0) continue;
+                String className = url.substring(marker, url.length() - ".class".length()).replace('/', '.');
+                // 匿名类（Foo$1）不会作为 JSON 元素类型出现。
+                if (className.matches(".*\\$\\d+.*") || className.endsWith("package-info")) continue;
+                Class<?> type;
+                try {
+                    type = ClassUtils.forName(className, classLoader);
+                } catch (ClassNotFoundException | LinkageError ignored) {
+                    continue;
+                }
+                hints.reflection().registerType(type.arrayType());
+            }
+        } catch (IOException ex) {
+            throw new UncheckedIOException("扫描项目类失败: " + root, ex);
         }
     }
 }

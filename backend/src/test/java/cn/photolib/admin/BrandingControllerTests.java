@@ -43,7 +43,9 @@ class BrandingControllerTests {
         byte[] stored = mapper.selectById(1).getCustomIcon();
         assertThat(ImageIO.read(new ByteArrayInputStream(stored))).isNotNull();
         assertThat(new String(stored, StandardCharsets.ISO_8859_1)).doesNotContain("TRAILING-PAYLOAD");
-        assertThat(stored.length).isLessThan(encoded.size());
+        // 重新编码后的文件止于 IEND 块（含 CRC），后面没有任何夹带的字节。
+        assertThat(java.util.Arrays.copyOfRange(stored, stored.length - 8, stored.length))
+                .containsExactly(0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82);
     }
 
     @Test

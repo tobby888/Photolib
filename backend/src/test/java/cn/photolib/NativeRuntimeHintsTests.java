@@ -91,7 +91,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 class NativeRuntimeHintsTests {
 
     @Test
-    void registersCoreResourcesPoiAliyunAndAwtJniHints() {
+    void registersCoreResourcesPoiAliyunAndJsonArrayHints() {
         RuntimeHints hints = collectHints(PhotoLibApplication.class);
 
         assertThat(RuntimeHintsPredicates.resource().forResource("static/index.html")).accepts(hints);
@@ -142,16 +142,16 @@ class NativeRuntimeHintsTests {
         assertThat(RuntimeHintsPredicates.reflection()
                 .onType(TypeReference.of("org.openxmlformats.schemas.spreadsheetml.x2006.main.impl.CTWorkbookImpl"))
                 .withMemberCategory(MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS)).accepts(hints);
-        assertThat(RuntimeHintsPredicates.reflection()
-                .onType(TypeReference.of("sun.font.HBShaper"))
-                .withMemberCategory(MemberCategory.INVOKE_DECLARED_METHODS)).accepts(hints);
 
-        assertThat(hints.jni().typeHints().map(h -> h.getType().getName()))
-                .contains("java.lang.System",
-                        "java.awt.GraphicsEnvironment",
-                        "com.sun.imageio.plugins.jpeg.JPEGImageReader",
-                        "com.sun.imageio.plugins.jpeg.JPEGImageWriter",
-                        "sun.font.Font2D");
+        // Jackson 序列化 List.of / toList() 的不可变列表时要反射创建元素类型的数组。
+        for (Class<?> arrayType : new Class<?>[]{
+                cn.photolib.salary.SalaryCalculationService.ProjectFormula[].class,
+                cn.photolib.doc.DocService.ManageNode[].class,
+                cn.photolib.recruitment.model.RecruitmentFormSchema.Field[].class,
+                cn.photolib.dashboard.RequestMetrics.Endpoint[].class,
+                Map[].class, String[].class, java.time.LocalDate[].class}) {
+            assertThat(RuntimeHintsPredicates.reflection().onType(arrayType)).accepts(hints);
+        }
     }
 
     @Test

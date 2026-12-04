@@ -194,10 +194,10 @@ public class ImageCompressor {
     /** GIF 的静态首帧缩略图：首帧先存成 PNG（见 {@link GifFirstFrame}），再走原生 WebP 编码。 */
     private FileResult gifThumbnail(Path source, Path destination, int maxDimension,
                                     double compressionRatio) throws IOException {
-        AnimatedImages.Info animation = AnimatedImages.inspectGif(source);
+        AnimatedImages.inspectGif(source);
         Path firstFrame = destination.resolveSibling(destination.getFileName() + ".first-frame.png");
         try {
-            GifFirstFrame.writePng(source, animation, firstFrame);
+            GifFirstFrame.writePng(source, firstFrame);
             requireSafeInputSize(firstFrame);
             NativeImageProcessor.ProcessedFile processed = nativeProcessor.thumbnail(
                     firstFrame, destination, AnimatedImages.PNG, PREVIEW_CONTENT_TYPE, maxDimension,

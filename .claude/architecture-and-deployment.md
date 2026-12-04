@@ -249,10 +249,11 @@ ObjectStorageService (接口)
 - JPEG：libjpeg-turbo 3.1.4.1（x86-64 SIMD）
 - PNG：stb（无损，保留透明通道）
 - 小于目标体积的图片只读尺寸元数据，不全量解码
+- 头像、站点图标、占位图、GIF 首帧：`photolib_normalize_file`（libvips 按声明格式解码、重新编码为 8 位 sRGB，见 `StillImages`）。后端不使用 JDK ImageIO / AWT——GraalVM Native Image 在 macOS 上不提供 AWT；Excel 列宽也按内容估算（`SpreadsheetColumns`），不走 POI 依赖字体度量的 `autoSizeColumn`
 
-JAR 内含两套：`native/windows-x86_64/photolib-image.dll` 和 `native/linux-x86_64/libphotolib-image.so`，启动时按 `os.name`/`os.arch` 自动提取加载。
+JAR 内含三套：`native/windows-x86_64/photolib-image.dll`、`native/linux-x86_64/libphotolib-image.so` 和 `native/darwin-aarch64/libphotolib-image.dylib`，启动时按 `os.name`/`os.arch` 自动提取加载。Windows / Linux 两套由 `native/build-native.sh`（Windows 主机上为 `build-native.ps1`）用 Zig 交叉编译；macOS 那套只在 Apple Silicon 主机上构建（Maven 按操作系统自动启用 `native-images-mac` profile），所以 Linux CI 产出的 JAR 不含它，要在 Mac 上运行需在 Mac 上构建。
 
-> ⚠️ 当前仅支持 Windows x86-64 和 Linux x86-64。macOS 和其他架构启动时会明确报错。后端测试（`mvnw test`）在 macOS 上无法运行。
+> ⚠️ 支持 Windows x86-64、Linux x86-64 和 macOS Apple Silicon（arm64）。Intel Mac 和其他架构启动时会明确报错。
 
 ---
 
@@ -357,7 +358,7 @@ cd backend
 ```
 
 ```bash
-# macOS / Linux（注意：macOS 上原生图片组件不支持，部分功能报错）
+# macOS（Apple Silicon）/ Linux
 cd backend
 ./mvnw spring-boot:run -Dspring-boot.run.profiles=local
 ```
@@ -395,7 +396,7 @@ npm run dev
 |---|---|---|
 | 后端启动报 `DeploymentSecurityValidator` 错误 | 非 local/test profile 但 `AUTH_SECURE_COOKIE=false` | 确认 `.env` 中有 `SPRING_PROFILES_ACTIVE=local` |
 | Flyway 迁移失败 | 数据库不存在或权限不足 | 检查 `DB_URL`、`DB_USERNAME`、`DB_PASSWORD` |
-| 图片上传后压缩报错 | macOS / ARM 系统，原生组件不支持 | 仅支持 Windows x86-64 和 Linux x86-64 |
+| 启动报“原生图片组件仅支持 …” | Intel Mac 或 ARM Linux / Windows，原生组件不支持 | 仅支持 Windows x86-64、Linux x86-64 和 macOS arm64 |
 | 前端请求 CORS 错误 | 前后端分离启动时未走 Vite 代理 | 确认前端通过 `:5173` 访问，不要直接访问 `:8080` |
 | `npm ci` 失败 | Node 版本 < 20 | 升级 Node.js 到 20+ |
 
