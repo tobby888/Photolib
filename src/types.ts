@@ -1467,3 +1467,71 @@ export interface SalaryCalculationDetail {
   projects: SalaryProjectGroup[]
   members: SalaryMemberTotal[]
 }
+
+/** 管理员面板 · OSS 文件核对（后端 `cn.photolib.storage.consistency`）。时长一律按分钟。 */
+export type OssCheckResult = 'EXISTS' | 'MISSING' | 'ERROR'
+export type OssConsistencyRunMode = 'INCREMENTAL' | 'FORCE'
+export type OssConsistencyRunStatus = 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'INTERRUPTED'
+
+export interface OssConsistencySettings {
+  cacheTtlMinutes: number
+  recheckIntervalMinutes: number
+  updatedBy: number | null
+  updatedAt: string | null
+}
+
+export interface OssConsistencyLimits {
+  minCacheTtlMinutes: number
+  maxCacheTtlMinutes: number
+}
+
+export interface OssConsistencyCounts {
+  total: number
+  exists: number
+  missing: number
+  error: number
+  unchecked: number
+  dueForRecheck: number
+  lastCheckedAt: string | null
+}
+
+export interface OssConsistencyRun {
+  id: number
+  mode: OssConsistencyRunMode
+  status: OssConsistencyRunStatus
+  total: number
+  processed: number
+  cacheHits: number
+  heads: number
+  exists: number
+  missing: number
+  errors: number
+  message: string | null
+  startedBy: number | null
+  startedByName: string | null
+  startedAt: string
+  updatedAt: string
+  finishedAt: string | null
+}
+
+export interface OssConsistencyOverview {
+  settings: OssConsistencySettings
+  limits: OssConsistencyLimits
+  counts: OssConsistencyCounts
+  activeRun: OssConsistencyRun | null
+  recentRuns: OssConsistencyRun[]
+}
+
+export interface OssCheckRecord {
+  photoId: number
+  title: string | null
+  photographerName: string | null
+  photoStatus: string
+  objectKey: string
+  result: OssCheckResult
+  objectSize: number | null
+  errorMessage: string | null
+  checkedAt: string
+  recheckAfter: string
+  expiresAt: string
+}
