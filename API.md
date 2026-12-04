@@ -2312,6 +2312,24 @@ operatorId? action? resourceType? keyword? from? to? page=1 pageSize=20
 - 连续 50 次 HEAD 失败时核对中止（`FAILED`），以免凭据或网络出错时继续产生无效请求。
 - 设置越界返回 `400 VALIDATION_ERROR`。`POST /runs` 与 `PUT /settings` 写审计日志（资源类型 `OSS-CONSISTENCY`），设置修改的详情里记录每一项的旧值和新值（分钟）。
 - 运行参数（配置文件 / 环境变量）：`OSS_CONSISTENCY_CONCURRENCY`（同时在途的 HEAD 数，1～64，默认 8）、`OSS_CONSISTENCY_EVICTION_ENABLED`、`OSS_CONSISTENCY_EVICTION_CRON`、`STARTUP_MISSING_OBJECT_CLEANUP_USE_CHECK_CACHE`（启动清理是否使用核对缓存，默认开）。
+
+#### 16.7.1 迁移学号修正
+
+仅 A（需两步验证复核）。从旧系统迁移来的图片里，找不到上传人的拍摄者学号被写成 `legacy-photo-<旧图片 id>`（`scripts/migrate_photowarehouse.py`）。工资计算、统计、清算单都按学号归并成员，这些图片每张都会被算成一个单独的人。管理员面板「OSS 文件核对 → 迁移学号修正」页签（`/admin/oss-consistency?tab=legacy-student-ids`）用下面的接口把它们改回真实学号。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/oss-consistency/legacy-student-ids/summary` | `photoCount`（学号以 `legacy-photo` 开头、未删除的图片数）、`photographerCount`、`adoptionCount`（这些图片未撤销的被引记录数）、`photographers`（`[{ name, count }]`，按张数倒序；没有姓名的一组 `name` 为空串） |
+| GET | `/oss-consistency/legacy-student-ids?keyword&photographerName&page=1&pageSize=20` | 分页列出这些图片，按拍摄者姓名、再按 id 排。`keyword` 模糊匹配标题 / 姓名 / 占位学号，或等于图片 id；`photographerName` 精确匹配姓名（空串 = 没有姓名）。每项带 `thumbnailUrl`（短期签名缩略图地址）、尺寸、大小、拍摄时间、所属选题、上传账号、`adoptionCount`；`pageSize` 1～100 |
+| GET | `/oss-consistency/legacy-student-ids/ids?keyword&photographerName` | 按同样的筛选返回图片 id（最多 5000 个），供「选中全部筛选结果」 |
+| POST | `/oss-consistency/legacy-student-ids/reassign` | 见下 |
+
+`reassign` 请求体：`{ "photoIds": [1, 2], "contactId": 12 }`（从通讯录选人，学号和姓名都用通讯录成员的；成员须启用）或 `{ "photoIds": [1, 2], "studentId": "20260001", "photographerName": "张三" }`（手动输入；`photographerName` 可省略，省略时每张图保留原来的姓名）。
+
+- 一次 1～200 张；新学号不能为空、不超过 64 个字符、不能再以 `legacy-photo` 开头（不分大小写），否则 `400`。
+- 请求里的每张图都必须仍是占位学号，否则整批 `409`（不覆盖别人刚改过的图）；不存在或已删除的图片 `404`。
+- 走与 `POST /photos/batch-metadata` 相同的逻辑（乐观锁、上传 / 处理中的图片不能改），并**总是同步这些图片未撤销的被引记录**上的拍摄者快照——工资计算按被引记录算。已生成的工资计算是快照，不会自动变化，需要重新计算。
+- 返回 `{ photoCount, changedCount, adoptionsUpdated, studentId, photographerName, source }`（`source`：`CONTACT` / `MANUAL`）。写审计日志（资源类型 `OSS-CONSISTENCY`），详情里记录新学号、来源和每张图改之前的拍摄者姓名与学号。
 ## 17. 好图精选
 
 部长发布征集要求，被指派的校区负责人从图库选图并补充拍摄思路与地点；到达截止时间（或部长手动截止）后，服务端生成一份按校区分章的 Word 文档。
