@@ -2292,6 +2292,26 @@ operatorId? action? resourceType? keyword? from? to? page=1 pageSize=20
 - 应用重启：没到计划结束时间的快照继续记（CSV 里有一条 `MARK,RESUME`），已过点的直接收尾导出。
 - 开始、停止、重新导出、下载都写审计日志（资源类型 `PERFORMANCE`）。
 
+### 16.7 OSS 文件核对
+
+仅 A（需两步验证复核）。核对图库记录的成品图（`photo.object_key`，仅 `AVAILABLE` / `ARCHIVED`、未删除）在对象存储中是否存在。**只读存储、只写自己的表，不修改、不删除任何图片记录。**
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/oss-consistency` | 概况：`settings`、`limits`、`counts`、`activeRun`（没有为 `null`）、`recentRuns`（最近 10 次） |
+| GET | `/oss-consistency/records?result=PROBLEM&page=1&pageSize=20` | 按结论分页列出仍有效的核对记录。`result`：`PROBLEM`（缺失 + HEAD 失败，默认）/ `MISSING` / `ERROR` / `EXISTS` / `ALL`；`pageSize` 1～100 |
+| GET | `/oss-consistency/runs/{id}` | 单次核对的进度与结果 |
+| POST | `/oss-consistency/runs` | `{ "force": false }` 发起一次核对，立即返回（`status=RUNNING`），后台执行。已有核对在进行时 `409` |
+| PUT | `/oss-consistency/settings` | `{ "cacheTtlMinutes": 10080, "recheckIntervalMinutes": 1440 }`，两项必填 |
+
+- **缓存**：每张图片一条记录（`oss_object_check`），记录 object key、结论（`EXISTS` / `MISSING` / `ERROR`）、对象大小、错误信息与 `checkedAt`。数据库持久化，应用重启、重新部署后仍然有效。
+- **复查间隔（冷却期）** `recheckIntervalMinutes`：0 ～ 保留时长。增量核对（`force=false`）遇到冷却期内、object key 未变、结论为 `EXISTS` / `MISSING` 的记录直接沿用，不发 HEAD；`ERROR` 永不作为缓存命中，下次一定重试。`force=true` 无视冷却期，全部重新 HEAD 并覆盖记录。应用启动时的缺失记录清理（`MissingObjectPhotoCleanupJob`）同样跳过冷却期内确认「存在」的照片。
+- **保留时长** `cacheTtlMinutes`：60（1 小时）～ 129600（90 天），默认 10080（7 天）。超过的记录被删除：每小时定时清理（`OSS_CONSISTENCY_EVICTION_CRON`，默认每小时第 25 分）、启动时与每次核对开始时各清一次，单条读到过期记录时也会顺手删除。两个时长都按**当前**设置现算，改短立即生效。
+- `counts`：`total`（图库图片数）、`exists` / `missing` / `error`、`unchecked`（没有有效记录）、`dueForRecheck`（有记录但已过冷却期或上次失败）、`lastCheckedAt`。下一次增量核对预计 HEAD 数 ≈ `unchecked + dueForRecheck`。
+- 核对记录（run）：`mode`（`INCREMENTAL` / `FORCE`）、`status`（`RUNNING` / `SUCCEEDED` / `FAILED` / `INTERRUPTED`）、`total`、`processed`、`cacheHits`、`heads`（实际发出的 HEAD 次数）、`exists` / `missing` / `errors`、`message`、`startedBy` / `startedByName`、`startedAt` / `updatedAt` / `finishedAt`。核对中途应用重启，该次核对标为 `INTERRUPTED`；已核对的结果都已保存，再发起一次增量核对即从断点继续。
+- 连续 50 次 HEAD 失败时核对中止（`FAILED`），以免凭据或网络出错时继续产生无效请求。
+- 设置越界返回 `400 VALIDATION_ERROR`。`POST /runs` 与 `PUT /settings` 写审计日志（资源类型 `OSS-CONSISTENCY`），设置修改的详情里记录每一项的旧值和新值（分钟）。
+- 运行参数（配置文件 / 环境变量）：`OSS_CONSISTENCY_CONCURRENCY`（同时在途的 HEAD 数，1～64，默认 8）、`OSS_CONSISTENCY_EVICTION_ENABLED`、`OSS_CONSISTENCY_EVICTION_CRON`、`STARTUP_MISSING_OBJECT_CLEANUP_USE_CHECK_CACHE`（启动清理是否使用核对缓存，默认开）。
 ## 17. 好图精选
 
 部长发布征集要求，被指派的校区负责人从图库选图并补充拍摄思路与地点；到达截止时间（或部长手动截止）后，服务端生成一份按校区分章的 Word 文档。

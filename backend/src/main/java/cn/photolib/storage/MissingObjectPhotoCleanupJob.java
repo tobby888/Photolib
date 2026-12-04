@@ -1,6 +1,8 @@
 package cn.photolib.storage;
 
 import cn.photolib.photo.PreviewMaintenanceLock;
+import cn.photolib.storage.consistency.OssCheckResult;
+import cn.photolib.storage.consistency.OssObjectCheckStore;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -14,6 +16,7 @@ import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -38,6 +41,13 @@ import java.util.stream.Collectors;
  *   <li>Deletion is the same soft delete the manual gallery flow performs, so an
  *       operator can restore a record with {@code deleted=0}, and every removal
  *       leaves an audit row.</li>
+ *   <li>Every HEAD is billed and the application is redeployed often, so a photo
+ *       whose object was confirmed <em>present</em> by the persisted OSS check
+ *       cache ({@link OssObjectCheckStore}) within the admin-configured re-check
+ *       interval is not asked again. The cache can only ever <em>spare</em> a
+ *       record: a cached "missing" is never trusted, deletion still requires a
+ *       fresh confirmed not-found from this run. Every HEAD this job does issue
+ *       is written back into the cache.</li>
  * </ul>
  */
 @Slf4j
@@ -48,6 +58,8 @@ public class MissingObjectPhotoCleanupJob {
     private static final String ALERT_ABORTED = "PHOTO_MISSING_OBJECT_CLEANUP_ABORTED";
     private static final String ALERT_ADOPTED = "PHOTO_ADOPTED_OBJECT_MISSING";
     private static final String ALERT_HEAD_FAILED = "PHOTO_CLEANUP_HEAD_FAILED";
+    /** Cached-present photos re-HEADed to tell a genuine loss from a misconfigured bucket. */
+    static final int CANARY_PROBES = 3;
 
     private final ObjectStorageService storage;
     private final JdbcClient jdbc;
@@ -57,6 +69,8 @@ public class MissingObjectPhotoCleanupJob {
     private final boolean enabled;
     private final double maxRatio;
     private final int minAbsolute;
+    /** Null when the check cache is turned off; the job then HEADs every candidate. */
+    private final OssObjectCheckStore checkCache;
 
     public MissingObjectPhotoCleanupJob(
             ObjectStorageService storage,
@@ -66,7 +80,9 @@ public class MissingObjectPhotoCleanupJob {
             @Qualifier("applicationTaskExecutor") TaskExecutor executor,
             @Value("${photolib.startup-missing-object-cleanup.enabled:true}") boolean enabled,
             @Value("${photolib.startup-missing-object-cleanup.max-ratio:0.2}") double maxRatio,
-            @Value("${photolib.startup-missing-object-cleanup.min-absolute:20}") int minAbsolute) {
+            @Value("${photolib.startup-missing-object-cleanup.min-absolute:20}") int minAbsolute,
+            OssObjectCheckStore checkCache,
+            @Value("${photolib.startup-missing-object-cleanup.use-check-cache:true}") boolean useCheckCache) {
         this.storage = storage;
         this.jdbc = jdbc;
         this.maintenanceLock = maintenanceLock;
@@ -75,6 +91,7 @@ public class MissingObjectPhotoCleanupJob {
         this.enabled = enabled;
         this.maxRatio = maxRatio;
         this.minAbsolute = minAbsolute;
+        this.checkCache = useCheckCache ? checkCache : null;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -105,19 +122,36 @@ public class MissingObjectPhotoCleanupJob {
         List<PhotoRecord> photos = loadCandidates();
         List<PhotoRecord> missing = new ArrayList<>();
         List<Long> headFailures = new ArrayList<>();
+        Map<Long, String> recentlyPresent = recentlyConfirmedPresent();
+        List<PhotoRecord> skipped = new ArrayList<>();
         for (PhotoRecord photo : photos) {
+            if (StringUtils.hasText(photo.objectKey())
+                    && photo.objectKey().equals(recentlyPresent.get(photo.id()))) {
+                // Confirmed present within the re-check interval: skipping the HEAD
+                // can only keep a record, never delete one.
+                skipped.add(photo);
+                continue;
+            }
             Optional<ObjectStorageService.ObjectInfo> object;
             try {
                 object = exactObject(photo.objectKey());
             } catch (RuntimeException exception) {
                 // An unknown HEAD result can never justify deleting a record.
                 headFailures.add(photo.id());
+                rememberCheck(photo, OssCheckResult.ERROR, null, exception.getClass().getSimpleName()
+                        + (exception.getMessage() == null ? "" : "：" + exception.getMessage()));
                 log.error("HEAD 成品图失败，保留数据库记录等待下次启动: photoId={}, objectKey={}",
                         photo.id(), photo.objectKey(), exception);
                 continue;
             }
-            if (object.isEmpty()) missing.add(photo);
+            if (object.isEmpty()) {
+                missing.add(photo);
+                rememberCheck(photo, OssCheckResult.MISSING, null, null);
+            } else {
+                rememberCheck(photo, OssCheckResult.EXISTS, object.get().size(), null);
+            }
         }
+        int cacheHits = skipped.size();
         synchronizeAlert(ALERT_HEAD_FAILED, headFailures.isEmpty() ? null
                 : "启动清理有 " + headFailures.size() + " 个精确 HEAD 请求失败；相关数据库记录均已保留，"
                 + "请检查网络、权限和对象存储状态。示例 photoId：" + examples(headFailures));
@@ -126,19 +160,38 @@ public class MissingObjectPhotoCleanupJob {
             synchronizeAlert(ALERT_CLEANED, null);
             synchronizeAlert(ALERT_ABORTED, null);
             synchronizeAlert(ALERT_ADOPTED, null);
-            log.info("启动清理完成：核对 {} 张，未发现成品图缺失的记录", photos.size());
-            return new CleanupResult(photos.size(), 0, 0, 0, headFailures.size(), false);
+            log.info("启动清理完成：核对 {} 张（其中 {} 张近期已确认存在、未重复 HEAD），未发现成品图缺失的记录",
+                    photos.size(), cacheHits);
+            return new CleanupResult(photos.size(), 0, 0, 0, headFailures.size(), false, cacheHits);
         }
 
-        if (tripsCircuitBreaker(photos.size(), missing.size())) {
-            String message = "启动清理发现 " + missing.size() + "/" + photos.size()
+        // The ratio is judged over the photos actually HEADed in this run, not the
+        // whole library: when most of the library was skipped thanks to the check
+        // cache, a misconfigured bucket would otherwise show up as a small share
+        // of "missing" photos and slip under the breaker.
+        //
+        // A small HEADed sample is ambiguous, though: right after a redeploy it may
+        // be just the one photo that really was lost. When only the HEADed sample
+        // trips the breaker and the whole-library rule would not, a few photos the
+        // cache says are present get a real HEAD. If they are there, the bucket is
+        // fine and the whole-library rule decides, exactly as without the cache;
+        // if not (or the HEAD fails), the configuration is suspect and we abort.
+        int headed = photos.size() - cacheHits;
+        boolean trips = tripsCircuitBreaker(headed, missing.size());
+        if (trips && cacheHits > 0 && !tripsCircuitBreaker(photos.size(), missing.size())
+                && cachedSampleStillPresent(skipped)) {
+            trips = false;
+        }
+        if (trips) {
+            String message = "启动清理发现本次实际 HEAD 的 " + headed + " 张中有 " + missing.size()
                     + " 张成品图缺失，超过安全阈值，已中止且未删除任何记录。"
                     + "请先核对存储挂载、Bucket、Endpoint 和对象前缀配置。示例 photoId："
                     + examples(missing.stream().map(PhotoRecord::id).toList());
             synchronizeAlert(ALERT_ABORTED, message);
-            log.error("启动清理触发熔断，未删除任何记录：缺失 {}/{} 张", missing.size(), photos.size());
+            log.error("启动清理触发熔断，未删除任何记录：缺失 {}/{} 张（共 {} 张，{} 张近期已确认存在）",
+                    missing.size(), headed, photos.size(), cacheHits);
             return new CleanupResult(photos.size(), missing.size(), 0, 0,
-                    headFailures.size(), true);
+                    headFailures.size(), true, cacheHits);
         }
         synchronizeAlert(ALERT_ABORTED, null);
 
@@ -169,10 +222,10 @@ public class MissingObjectPhotoCleanupJob {
                 + missing.size() + " 张，跳过已采用 " + adopted.size()
                 + " 张）。如属误判，可将对应记录改回 deleted=0 恢复。示例 photoId："
                 + examples(deletable.stream().map(PhotoRecord::id).toList()));
-        log.info("启动清理完成：核对 {} 张，缺失 {} 张，软删除 {} 张，跳过已采用 {} 张，HEAD 失败 {} 个",
-                photos.size(), missing.size(), deleted, adopted.size(), headFailures.size());
+        log.info("启动清理完成：核对 {} 张（近期已确认存在、未重复 HEAD {} 张），缺失 {} 张，软删除 {} 张，跳过已采用 {} 张，HEAD 失败 {} 个",
+                photos.size(), cacheHits, missing.size(), deleted, adopted.size(), headFailures.size());
         return new CleanupResult(photos.size(), missing.size(), deleted, adopted.size(),
-                headFailures.size(), false);
+                headFailures.size(), false, cacheHits);
     }
 
     /**
@@ -195,6 +248,51 @@ public class MissingObjectPhotoCleanupJob {
                         rs.getString("status"),
                         rs.getInt("version")))
                 .list();
+    }
+
+    /**
+     * HEADs up to {@link #CANARY_PROBES} photos that were skipped as recently
+     * present. Any missing object or HEAD failure means the cache can no longer
+     * vouch for the bucket, so the answer is "no".
+     */
+    private boolean cachedSampleStillPresent(List<PhotoRecord> skipped) {
+        for (PhotoRecord photo : skipped.subList(0, Math.min(CANARY_PROBES, skipped.size()))) {
+            try {
+                Optional<ObjectStorageService.ObjectInfo> object = exactObject(photo.objectKey());
+                if (object.isEmpty()) {
+                    rememberCheck(photo, OssCheckResult.MISSING, null, null);
+                    log.error("启动清理抽查近期确认存在的照片，成品图却已不在：photoId={}, objectKey={}；按存储配置异常处理",
+                            photo.id(), photo.objectKey());
+                    return false;
+                }
+                rememberCheck(photo, OssCheckResult.EXISTS, object.get().size(), null);
+            } catch (RuntimeException exception) {
+                log.error("启动清理抽查 HEAD 失败，按存储配置异常处理：photoId={}", photo.id(), exception);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Best effort: an unreadable cache just means every candidate gets a HEAD, as before. */
+    private Map<Long, String> recentlyConfirmedPresent() {
+        if (checkCache == null) return Map.of();
+        try {
+            return checkCache.freshlyPresent();
+        } catch (RuntimeException exception) {
+            log.warn("读取 OSS 核对缓存失败，本次启动清理对全部候选照片发 HEAD", exception);
+            return Map.of();
+        }
+    }
+
+    /** Best effort: failing to cache a result must never affect the cleanup itself. */
+    private void rememberCheck(PhotoRecord photo, OssCheckResult result, Long size, String error) {
+        if (checkCache == null) return;
+        try {
+            checkCache.record(photo.id(), photo.objectKey(), result, size, error);
+        } catch (RuntimeException exception) {
+            log.warn("写入 OSS 核对缓存失败：photoId={}", photo.id(), exception);
+        }
     }
 
     private Optional<ObjectStorageService.ObjectInfo> exactObject(String objectKey) {
@@ -318,7 +416,8 @@ public class MissingObjectPhotoCleanupJob {
                                String originalObjectKey, String status, int version) {
     }
 
+    /** {@code cacheHits}: candidates confirmed present by the OSS check cache, so no HEAD was sent. */
     public record CleanupResult(int checked, int missing, int deleted, int skippedAdopted,
-                                int headFailures, boolean aborted) {
+                                int headFailures, boolean aborted, int cacheHits) {
     }
 }
