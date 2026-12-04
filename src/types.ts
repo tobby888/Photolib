@@ -1535,3 +1535,40 @@ export interface OssCheckRecord {
   recheckAfter: string
   expiresAt: string
 }
+
+/** 管理员面板 · OSS 文件核对 · 迁移学号修正：占位学号（legacy-photo-*）的图片。 */
+export interface LegacyStudentIdPhoto {
+  id: EntityId
+  title: string | null
+  photographerName: string | null
+  photographerStudentId: string
+  takenAt: string | null
+  createdAt: string | null
+  width: number | null
+  height: number | null
+  size: number | null
+  contentType: string | null
+  status: string | null
+  thumbnailUrl: string | null
+  projectId: EntityId | null
+  projectTitle: string | null
+  uploaderName: string | null
+  adoptionCount: number
+}
+
+export interface LegacyStudentIdSummary {
+  photoCount: number
+  photographerCount: number
+  adoptionCount: number
+  /** 按拍摄者姓名的分布，张数多的在前；没有姓名的那一组 name 是空串。 */
+  photographers: { name: string; count: number }[]
+}
+
+export interface LegacyStudentIdReassignment {
+  photoCount: number
+  changedCount: number
+  adoptionsUpdated: number
+  studentId: string
+  photographerName: string | null
+  source: 'CONTACT' | 'MANUAL'
+}

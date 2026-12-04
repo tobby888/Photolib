@@ -1,22 +1,25 @@
 import {
   Alert, App, Button, Card, Col, Descriptions, InputNumber, Popconfirm, Progress, Row, Segmented, Select, Space,
-  Statistic, Tag, Tooltip, Typography,
+  Statistic, Tabs, Tag, Tooltip, Typography,
 } from 'antd'
 import {
-  CloudServerOutlined, FileSearchOutlined, RedoOutlined, SaveOutlined, SyncOutlined, ThunderboltOutlined,
-  UndoOutlined,
+  CloudServerOutlined, FileSearchOutlined, IdcardOutlined, RedoOutlined, SaveOutlined, SyncOutlined,
+  ThunderboltOutlined, UndoOutlined,
 } from '@ant-design/icons'
 import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { api, emptyPage } from '../../api'
 import { ContentFitTable, TableEllipsisText } from '../../ContentFitTable'
 import { DataState, formatBytes } from '../../components'
 import { useLoad } from '../../hooks'
+import { LEGACY_TAB } from '../../legacyStudentId'
 import {
   DURATION_UNITS, RECORD_FILTERS, RESULT_LABELS, RUN_MODE_LABELS, RUN_STATUS_LABELS, describeDuration,
   expectedHeads, runPercent, splitDuration, toMinutes, validateSettings,
   type DurationUnit, type RecordFilter,
 } from '../../ossConsistency'
 import { serverTablePagination } from '../../pagination'
+import LegacyStudentIdPanel from './LegacyStudentIdPanel'
 import type {
   OssCheckRecord, OssConsistencyOverview, OssConsistencyRun, OssConsistencySettings, PageData,
 } from '../../types'
@@ -36,12 +39,32 @@ const emptyOverview: OssConsistencyOverview = {
 }
 
 /**
- * 管理员面板 → OSS 文件核对。核对图库记录的成品图在对象存储里是否真的存在。
+ * 管理员面板 → OSS 文件核对。两个页签：「文件核对」和「迁移学号修正」（`LegacyStudentIdPanel`）。
+ * 当前页签记在地址栏 `?tab=` 里，刷新、分享链接都还停在原来那一页。
+ */
+export default function OssConsistencyPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tab = searchParams.get('tab') === LEGACY_TAB ? LEGACY_TAB : 'check'
+  return <Tabs activeKey={tab} destroyOnHidden
+    onChange={key => setSearchParams(current => {
+      const next = new URLSearchParams(current)
+      if (key === LEGACY_TAB) next.set('tab', key)
+      else next.delete('tab')
+      return next
+    }, { replace: true })}
+    items={[
+      { key: 'check', label: <span><FileSearchOutlined /> 文件核对</span>, children: <StorageCheckPanel /> },
+      { key: LEGACY_TAB, label: <span><IdcardOutlined /> 迁移学号修正</span>, children: <LegacyStudentIdPanel /> },
+    ]} />
+}
+
+/**
+ * 「文件核对」页签。核对图库记录的成品图在对象存储里是否真的存在。
  *
  * HEAD 按次计费，所以结果落库缓存：冷却期内不再重复 HEAD，重新部署也不丢。这里只负责展示和发起；
  * 「同一时间只跑一次」「冷却期 / 保留时长」都由后端（OssConsistencyCheckService）把关。
  */
-export default function OssConsistencyPage() {
+function StorageCheckPanel() {
   const { message } = App.useApp()
   const { data: overview, setData: setOverview, loading, error, reload, refresh } = useLoad(
     () => api<OssConsistencyOverview>({ url: '/oss-consistency' }), emptyOverview, [],

@@ -34,7 +34,7 @@ export const ADMIN_SECTIONS: readonly AdminSection[] = [
   { key: 'backups', label: '数据备份', group: '安全与运维', description: '数据库备份、导入与回滚。' },
   { key: 'performance', label: '性能分析', group: '安全与运维', description: '各功能调用耗时、一周 P50～P99、缩略图处理耗时，以及可导出 CSV 的性能快照。' },
   { key: 'upload-limits', label: '上传限额', group: '安全与运维', description: '各类上传的大小与数量上限。' },
-  { key: 'oss-consistency', label: 'OSS 文件核对', group: '安全与运维', description: '核对图库记录与对象存储中的实际文件；核对结果持久缓存，复查间隔内不重复发起计费的 HEAD 请求。' },
+  { key: 'oss-consistency', label: 'OSS 文件核对', group: '安全与运维', description: '核对图库记录与对象存储中的实际文件；核对结果持久缓存，复查间隔内不重复发起计费的 HEAD 请求。另可修正迁移图片的占位学号（legacy-photo）。' },
 ]
 
 export const ADMIN_GROUPS: readonly AdminSectionGroup[] = ['概览', '站点外观', '成员与权限', '安全与运维']
