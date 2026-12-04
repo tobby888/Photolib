@@ -31,6 +31,7 @@ public final class AuditResources {
             Map.entry("MFA-SETTINGS", "两步验证设置"),
             Map.entry("NOTIFICATION-LOGS", "通知投递"),
             Map.entry("NOTIFICATIONS", "消息中心"),
+            Map.entry("OSS-CONSISTENCY", "OSS 文件核对"),
             Map.entry("PERFORMANCE", "性能分析"),
             Map.entry("PERMISSION-GROUPS", "权限组"),
             Map.entry("PHOTOS", "图片库"),

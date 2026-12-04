@@ -48,6 +48,15 @@ photolib:
     enabled: ${STARTUP_MISSING_OBJECT_CLEANUP_ENABLED:true}
     max-ratio: ${STARTUP_MISSING_OBJECT_CLEANUP_MAX_RATIO:0.2}
     min-absolute: ${STARTUP_MISSING_OBJECT_CLEANUP_MIN_ABSOLUTE:20}
+    # 启动清理先查 OSS 核对缓存：复查间隔内确认「存在」的照片不再 HEAD（缓存只会让记录保留，删除仍须本次 HEAD 确认缺失）。
+    use-check-cache: ${STARTUP_MISSING_OBJECT_CLEANUP_USE_CHECK_CACHE:true}
+  oss-consistency:
+    # 管理员面板 → OSS 文件核对。缓存保留时长与复查间隔在页面上改（存库），这里只有运行参数。
+    # 同时在途的 HEAD 请求数（1～64）。
+    concurrency: ${OSS_CONSISTENCY_CONCURRENCY:8}
+    # 定时删除超过保留时长的核对记录；启动时与每次核对开始时也会清一次。
+    eviction-enabled: ${OSS_CONSISTENCY_EVICTION_ENABLED:true}
+    eviction-cron: ${OSS_CONSISTENCY_EVICTION_CRON:0 25 * * * *}
   backup:
     # 每天凌晨 0 点（Asia/Shanghai）自动把整库业务数据备份到对象存储。
     enabled: ${DATABASE_BACKUP_ENABLED:true}
