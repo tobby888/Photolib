@@ -21,6 +21,11 @@ public class WorklogEntity extends BaseEntity {
      * 这类工时的所属选题由链接现读，校区如实没有。
      */
     private Long shareLinkId;
+    /**
+     * 在「开放项目上传」页申报时所属的选题（Flyway V86）。这类工时没有需求、没有上传链接，
+     * 申报人就是填报账号本人（{@code userId}），姓名学号是本人的快照。其他来源的工时为 {@code null}。
+     */
+    private Long openProjectId;
     /** 填报账号；链接申报的工时记的是开这条链接的成员——站内唯一可追责的人。 */
     private Long userId;
     private String memberName;
