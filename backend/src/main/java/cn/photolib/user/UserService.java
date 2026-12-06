@@ -27,6 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.security.SecureRandom;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.List;
@@ -278,6 +279,10 @@ public class UserService {
         if (sub != null) {
             existing = userMapper.selectOne(Wrappers.<UserEntity>lambdaQuery().eq(UserEntity::getIdpSub, sub));
         }
+        // 删掉的账号还占着 uk_user_idp_sub：再建一个同 sub 的会撞唯一约束，而且删除本来就是不让它回来。
+        if (existing == null && sub != null && removedIdpSubs().contains(sub)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "该账号已从 PhotoLib 删除，如需恢复请联系 PhotoLib 管理员");
+        }
         if (existing == null && StringUtils.hasText(username)) {
             existing = userMapper.selectOne(Wrappers.<UserEntity>lambdaQuery().eq(UserEntity::getUsername, username));
         }
@@ -321,6 +326,11 @@ public class UserService {
             authService.revokeAll(existing.getId());
         }
         return existing;
+    }
+
+    /** 已在 PhotoLib 删除的统一认证中心账号：同步时跳过，不再建回来。 */
+    public Set<String> removedIdpSubs() {
+        return new HashSet<>(userMapper.selectRemovedIdpSubs());
     }
 
     public record IdpUserProfile(String sub, String username, String displayName, String email,
@@ -544,7 +554,7 @@ public class UserService {
                     user.getMustChangePassword(), user.getCreatedAt(), user.getUpdatedAt(), user.getVersion(),
                     group.getId(), group.getCode(), group.getName(), group.getDataScope(),
                     campuses.getOrDefault(user.getId(), new LinkedHashSet<>()),
-                    UserAvatarService.avatarUrl(user));
+                    UserAvatarService.avatarUrl(user), StringUtils.hasText(user.getIdpSub()));
         }).toList();
     }
 
@@ -587,7 +597,9 @@ public class UserService {
                            java.time.LocalDateTime createdAt, java.time.LocalDateTime updatedAt,
                            Integer version, Long permissionGroupId, String permissionGroupCode,
                            String permissionGroupName, DataScope dataScope, Set<Long> campusIds,
-                           String avatarUrl) {
+                           String avatarUrl,
+                           /* 关联了统一认证中心账号：登录账号、姓名、邮箱、停用状态等以认证中心为准，会被同步覆盖。 */
+                           boolean idpLinked) {
     }
 
     public record RegisteredUser(String username, String displayName, String email, String passwordHash,

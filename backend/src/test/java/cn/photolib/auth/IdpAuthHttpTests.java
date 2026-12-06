@@ -49,6 +49,7 @@ class IdpAuthHttpTests {
     @MockitoBean private LoginThrottle loginThrottle;
     @MockitoBean private MfaService mfaService;
     @MockitoBean private WebAuthnSupport webAuthn;
+    @MockitoBean private IdpUserSync userSync;
     private MockMvc mvc;
 
     @BeforeEach
@@ -83,6 +84,14 @@ class IdpAuthHttpTests {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("FORBIDDEN"));
         verifyNoInteractions(authService);
+    }
+
+    @Test
+    void accountSyncEndpointsRequireASignedInAdministrator() throws Exception {
+        mvc.perform(get("/api/v1/auth/idp/sync")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/v1/auth/idp/sync/refresh")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/v1/auth/idp/sync")).andExpect(status().isUnauthorized());
+        verifyNoInteractions(userSync);
     }
 
     @Test
