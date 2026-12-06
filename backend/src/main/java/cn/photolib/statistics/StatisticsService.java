@@ -404,7 +404,8 @@ public class StatisticsService {
                 FROM worklog w
                 LEFT JOIN photo_request r ON r.id = w.request_id
                 LEFT JOIN project_share_link l ON l.id = w.share_link_id
-                LEFT JOIN project p ON p.id = COALESCE(r.project_id, l.project_id) AND w.custom_project_title IS NULL
+                LEFT JOIN project p ON p.id = COALESCE(r.project_id, l.project_id, w.open_project_id)
+                    AND w.custom_project_title IS NULL
                 WHERE w.deleted = 0
                   AND w.status <> 'DRAFT'
                   AND (w.custom_project_title IS NOT NULL OR p.deleted = 0)
