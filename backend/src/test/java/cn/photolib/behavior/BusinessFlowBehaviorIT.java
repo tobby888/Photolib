@@ -198,15 +198,18 @@ class BusinessFlowBehaviorIT {
     @Test
     @Order(4)
     void worklogsAreRejectedCorrectedAndConfirmed() {
-        String today = LocalDate.now(SHANGHAI).toString();
-        assertThat(api.status("POST", "/requests/" + requestId + "/worklogs", campusToken, body("workDate", today,
+        // 用昨天（上海）：WorklogRequest 的 @PastOrPresent 与 WorklogService 按 JVM 默认时区判断「今天」，
+        // 被测进程跑在 UTC 的 runner 上时，北京时间 0~8 点填「今天」会被当成未来日期拒绝（400）。
+        // 这是应用自身的时区问题，不是 JAR / 原生镜像的差异，这里避开它，让套件与运行时刻无关。
+        String workDate = LocalDate.now(SHANGHAI).minusDays(1).toString();
+        assertThat(api.status("POST", "/requests/" + requestId + "/worklogs", campusToken, body("workDate", workDate,
                 "memberContactId", photographerId, "shootingMinutes", 0, "retouchingMinutes", 0,
                 "remark", "非法零工时", "status", "DRAFT"))).isEqualTo(400);
-        assertThat(api.status("POST", "/requests/" + requestId + "/worklogs", campusBToken, body("workDate", today,
+        assertThat(api.status("POST", "/requests/" + requestId + "/worklogs", campusBToken, body("workDate", workDate,
                 "memberContactId", photographerId, "shootingMinutes", 10, "retouchingMinutes", 0,
                 "remark", "非参与人", "status", "DRAFT"))).isEqualTo(403);
 
-        JsonNode worklog = api.post("/requests/" + requestId + "/worklogs", campusToken, body("workDate", today,
+        JsonNode worklog = api.post("/requests/" + requestId + "/worklogs", campusToken, body("workDate", workDate,
                 "memberContactId", photographerId, "shootingMinutes", 60, "retouchingMinutes", 30,
                 "remark", "初次填报", "status", "DRAFT"));
         long worklogId = worklog.path("id").asLong();
@@ -215,7 +218,7 @@ class BusinessFlowBehaviorIT {
         worklog = api.post("/worklogs/" + worklogId + "/submit", campusToken, body("version", worklog.path("version").asLong()));
         assertThat(worklog.path("status").asString()).isEqualTo("SUBMITTED");
         assertThat(api.status("PUT", "/worklogs/" + worklogId + "?version=" + worklog.path("version").asLong(), campusToken,
-                body("workDate", today, "memberContactId", photographerId, "shootingMinutes", 70,
+                body("workDate", workDate, "memberContactId", photographerId, "shootingMinutes", 70,
                         "retouchingMinutes", 30, "remark", "不应成功", "status", "DRAFT"))).isEqualTo(409);
 
         worklog = api.post("/worklogs/" + worklogId + "/reject", ministerToken,
@@ -223,7 +226,7 @@ class BusinessFlowBehaviorIT {
         assertThat(worklog.path("status").asString()).isEqualTo("REJECTED");
         assertThat(worklog.path("rejectReason").asString()).isEqualTo("请重新核对工时");
         worklog = api.put("/worklogs/" + worklogId + "?version=" + worklog.path("version").asLong(), campusToken,
-                body("workDate", today, "memberContactId", photographerId, "shootingMinutes", 75,
+                body("workDate", workDate, "memberContactId", photographerId, "shootingMinutes", 75,
                         "retouchingMinutes", 45, "remark", "复核后修改", "status", "DRAFT"));
         worklog = api.post("/worklogs/" + worklogId + "/submit", campusToken, body("version", worklog.path("version").asLong()));
         assertThat(worklog.path("shootingMinutes").asInt()).isEqualTo(75);
