@@ -34,6 +34,8 @@ export interface User {
   /** 企业微信通讯录 userid，通知投递的收件标识；未绑定则该成员只收站内信。 */
   wecomUserid?: string | null
   enabled?: boolean
+  /** 关联了统一认证中心账号：登录账号、姓名、邮箱、停用状态等以认证中心为准，会被自动同步覆盖。 */
+  idpLinked?: boolean
   mustChangePassword?: boolean
   /** 两步验证状态，只在登录身份（`/auth/me`、登录应答）里有；旧缓存里可能没有。 */
   mfa?: MfaSummary

@@ -1,8 +1,8 @@
 import {
-  App, Button, Form, Input, Modal, Select, Space, Switch, Tag, Typography,
+  App, Button, Form, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography,
 } from 'antd'
-import { EditOutlined, PlusOutlined } from '@ant-design/icons'
-import { useState } from 'react'
+import { EditOutlined, PlusOutlined, SyncOutlined } from '@ant-design/icons'
+import { useEffect, useState } from 'react'
 import { api, emptyPage } from '../../api'
 import type { Campus, PageData, PermissionGroup, User } from '../../types'
 import { DataState } from '../../components'
@@ -12,6 +12,12 @@ import { useAuth } from '../../auth'
 import UserAvatar from '../../UserAvatar'
 import { USER_ACTION_MIN_WIDTH } from '../../tableActionWidths'
 import { GRID_PAGE_SIZES, clientTablePagination } from '../../pagination'
+import { EMPTY_IDP_SYNC, idpSyncSummary, studentIdOf, type IdpSyncStatus } from '../../idpAccountSync'
+
+/** 账号管理页开着时多久向后端要一次最新的同步结果（后端自己每 5 分钟拉一次认证中心）。 */
+const IDP_SYNC_POLL_MS = 5 * 60 * 1000
+/** 关联了统一认证中心的账号，这些资料以认证中心为准，在这里改了也会被下一次同步覆盖。 */
+const IDP_MANAGED_HINT = '由统一认证中心同步，请到 PhotolibIdp 修改'
 
 interface AccountFormValues {
   username: string
@@ -41,7 +47,7 @@ export default function UsersPage() {
   const [editingUser, setEditingUser] = useState<User | null>(null)
   const [userSearchText, setUserSearchText] = useState('')
   const [userKeyword, setUserKeyword] = useState('')
-  const { data: users, loading, error, reload } = useLoad(
+  const { data: users, loading, error, reload, refresh } = useLoad(
     () => api<PageData<User>>({
       url: '/users',
       params: { page: 1, pageSize: 100, keyword: userKeyword || undefined },
@@ -59,12 +65,33 @@ export default function UsersPage() {
     [],
   )
   const [syncingIdp, setSyncingIdp] = useState(false)
+  const [idpSync, setIdpSync] = useState<IdpSyncStatus>(EMPTY_IDP_SYNC)
+  // 账号资料由后端自动从认证中心拉取；打开本页时请后端补拉一次（一分钟内拉过就不再拉），
+  // 页面开着时定期取最新结果，拿到后悄悄刷新列表，不闪骨架屏。
+  useEffect(() => {
+    if (!idpConfig.enabled) return
+    let cancelled = false
+    const pull = () => api<IdpSyncStatus>({ method: 'POST', url: '/auth/idp/sync/refresh' })
+      .then(status => {
+        if (cancelled) return
+        setIdpSync(status)
+        void refresh()
+      })
+      // 状态拿不到不打扰管理员：列表照常可用，只是不显示同步状态。
+      .catch(() => undefined)
+    void pull()
+    const timer = window.setInterval(() => void pull(), IDP_SYNC_POLL_MS)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [idpConfig.enabled, refresh])
+  const syncSummary = idpSyncSummary(idpSync)
   const syncFromIdp = async () => {
     setSyncingIdp(true)
     try {
-      const res = await api<{ synced: number }>({ method: 'POST', url: '/auth/idp/sync' })
-      message.success(`已从统一认证中心同步 ${res.synced} 个账号`)
-      await reload()
+      const res = await api<IdpSyncStatus>({ method: 'POST', url: '/auth/idp/sync' })
+      setIdpSync(res)
+      if (res.skipped > 0) message.warning(`已同步 ${res.synced} 个账号，${res.skipped} 个未能同步`)
+      else message.success(`已从统一认证中心同步 ${res.synced} 个账号`)
+      await refresh()
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -136,6 +163,7 @@ export default function UsersPage() {
       await reload()
     } catch (e) { message.error((e as Error).message) }
   }
+  const idpManaged = Boolean(idpConfig.enabled && editingUser?.idpLinked)
   const deleteUser = (user: User) => {
     modal.confirm({
       title: '删除账号', okText: '删除', okButtonProps: { danger: true }, cancelText: '取消',
@@ -149,7 +177,13 @@ export default function UsersPage() {
     })
   }
   return <>
-    <div className="tab-toolbar"><div><Typography.Title level={4}>成员账号</Typography.Title><Typography.Text type="secondary">账号由管理员创建，或由同学持注册码申请、经审核通过后生成。</Typography.Text></div>
+    <div className="tab-toolbar"><div><Typography.Title level={4}>成员账号</Typography.Title>
+      {idpConfig.enabled
+        ? <Space orientation="vertical" size={0}>
+          <Typography.Text type="secondary">登录账号、姓名、邮箱、手机、企业微信、学号和停用状态自动从统一认证中心同步（每 5 分钟一次，打开本页时也会刷新）；权限组和授权校区在 PhotoLib 里分配。</Typography.Text>
+          {syncSummary && <Typography.Text type={syncSummary.tone}>{syncSummary.text}</Typography.Text>}
+        </Space>
+        : <Typography.Text type="secondary">账号由管理员创建，或由同学持注册码申请、经审核通过后生成。</Typography.Text>}</div>
       <Space wrap>
         <Input.Search
           allowClear
@@ -162,7 +196,7 @@ export default function UsersPage() {
           }}
           onSearch={value => setUserKeyword(value.trim())}
         />
-        {idpConfig.enabled && <Button loading={syncingIdp} onClick={() => void syncFromIdp()}>从认证中心同步账号</Button>}
+        {idpConfig.enabled && <Button icon={<SyncOutlined />} loading={syncingIdp} onClick={() => void syncFromIdp()}>立即同步</Button>}
         {idpConfig.usersUrl && <Button href={idpConfig.usersUrl} target="_blank" rel="noreferrer">前往 PhotolibIdp 管理账号</Button>}
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setUserOpen(true)}>创建账号</Button>
       </Space></div>
@@ -182,13 +216,20 @@ export default function UsersPage() {
         { title: '权限组', dataIndex: 'permissionGroupName', render: value => <Tag variant="filled">{value || '待分配'}</Tag> },
         { title: '授权校区', dataIndex: 'campusIds', render: (values: string[] = []) => values.length
           ? values.map(value => campuses.find(c => c.id === value)?.name || `#${value}`).join('、') : '-' },
+        ...(studentIdOf(idpSync, '') === null ? [] : [{
+          title: '学号', key: 'studentId',
+          render: (_: unknown, item: User) => studentIdOf(idpSync, item.id)
+            || <Typography.Text type="secondary">未登记</Typography.Text>,
+        }]),
         { title: '联系方式', render: (_, item) => item.email || item.phone || '-' },
         // 没绑企微 = 收不到任何外发通知，这一列让管理员一眼看出还差谁。
         { title: '通知', render: (_, item) => item.wecomUserid
           ? <Tag color="green" variant="filled">企微 {item.wecomUserid}</Tag>
           : <Tag variant="filled">仅站内信</Tag> },
         { title: '状态', dataIndex: 'enabled', render: value => <Tag color={value ? 'green' : 'default'} variant="filled">{value ? '正常' : '已停用'}</Tag> },
-        { title: '操作', fixed: 'right', minWidth: USER_ACTION_MIN_WIDTH, className: 'table-action-cell', render: (_, item) => <Space><Switch size="small" checked={item.enabled} onChange={() => void toggleUser(item)} /><Button type="link" icon={<EditOutlined />} onClick={() => openAccountEditor(item)}>修改账号</Button><Button type="link" onClick={async () => {
+        { title: '操作', fixed: 'right', minWidth: USER_ACTION_MIN_WIDTH, className: 'table-action-cell', render: (_, item) => <Space>{item.idpLinked && idpConfig.enabled
+          ? <Tooltip title="由统一认证中心决定：在 PhotolibIdp 停用账号，或不让它访问 PhotoLib"><Switch size="small" checked={item.enabled} disabled /></Tooltip>
+          : <Switch size="small" checked={item.enabled} onChange={() => void toggleUser(item)} />}<Button type="link" icon={<EditOutlined />} onClick={() => openAccountEditor(item)}>修改账号</Button><Button type="link" onClick={async () => {
           try { const result = await api<{ initialPassword: string }>({ method: 'PUT', url: `/users/${item.id}/password` }); modal.warning({ title: '密码已重置', content: <Typography.Text copyable code>{result.initialPassword}</Typography.Text> }) } catch (e) { message.error((e as Error).message) }
         }}>重置密码</Button><Button type="link" danger onClick={() => deleteUser(item)}>删除</Button></Space> },
       ]} />
@@ -226,14 +267,17 @@ export default function UsersPage() {
       <Typography.Paragraph type="secondary">登录账号和邮箱都能用来登录；邮箱不区分大小写，留空则取消邮箱登录。企业微信 UserID 用于接收通知，留空则该成员只收站内信。</Typography.Paragraph>
       <Form form={accountForm} layout="vertical" requiredMark={false}>
         <Form.Item label="登录账号" name="username" rules={USERNAME_RULES}
-          extra="改完后旧账号不能再登录，密码不变。">
-          <Input autoComplete="off" />
+          extra={idpManaged ? IDP_MANAGED_HINT : '改完后旧账号不能再登录，密码不变。'}>
+          <Input autoComplete="off" disabled={idpManaged} />
         </Form.Item>
-        <Form.Item label="邮箱" name="email" rules={[{ type: 'email', message: '请输入有效的邮箱地址' }, { max: 255, message: '邮箱不能超过 255 个字符' }]}>
-          <Input placeholder="例如 name@example.com" autoComplete="email" />
+        <Form.Item label="邮箱" name="email" extra={idpManaged ? IDP_MANAGED_HINT : undefined}
+          rules={[{ type: 'email', message: '请输入有效的邮箱地址' }, { max: 255, message: '邮箱不能超过 255 个字符' }]}>
+          <Input placeholder="例如 name@example.com" autoComplete="email" disabled={idpManaged} />
         </Form.Item>
         <Form.Item label="企业微信 UserID" name="wecomUserid"
-          extra="企业微信管理后台「通讯录」中该成员的账号，注意不是姓名或手机号。"
+          extra={idpManaged
+            ? '企业微信管理后台「通讯录」中该成员的账号。统一认证中心登记了企业微信时以认证中心为准。'
+            : '企业微信管理后台「通讯录」中该成员的账号，注意不是姓名或手机号。'}
           rules={[{ pattern: WECOM_USERID_PATTERN, message: '只能包含字母、数字和 _-@. ，且不超过 64 个字符' }]}>
           <Input placeholder="例如 ZhangSan" autoComplete="off" />
         </Form.Item>
