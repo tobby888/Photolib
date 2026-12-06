@@ -59,6 +59,8 @@ public class IdpAuthController {
     private final String clientSecret;
     private final boolean idpOnlyLogin;
     private HttpClient httpClient;
+    private IdpStudentIdDirectory studentIds;
+    private IdpUserSync userSync;
 
     public IdpAuthController(
             AuthService authService,
@@ -99,6 +101,20 @@ public class IdpAuthController {
 
     void setHttpClient(HttpClient httpClient) {
         this.httpClient = httpClient;
+    }
+
+    /**
+     * 学号只存在统一认证中心：登录和同步时它返回的资料里带着学号（PhotoLib 被授权读取时），
+     * 交给 {@link IdpStudentIdDirectory} 记进内存缓存，不落 PhotoLib 的库。
+     */
+    @Autowired(required = false)
+    void setStudentIds(IdpStudentIdDirectory studentIds) {
+        this.studentIds = studentIds;
+    }
+
+    @Autowired(required = false)
+    void setUserSync(IdpUserSync userSync) {
+        this.userSync = userSync;
     }
 
     public boolean isEnabled() {
@@ -187,42 +203,38 @@ public class IdpAuthController {
                 false, null, List.of(), 0));
     }
 
+    /** 管理员点「立即同步」：整批拉不下来时报错。账号资料平时由 {@link IdpUserSync} 定时自动拉。 */
     @PostMapping("/sync")
     @AuditAction("同步统一认证中心账号")
     @PreAuthorize("hasRole('ADMIN')")
     @RequiresStepUp
-    public ApiResponse<Map<String, Integer>> syncUsers() {
+    public ApiResponse<IdpUserSync.Status> syncUsers() {
         requireEnabled();
-        try {
-            HttpRequest req = HttpRequest.newBuilder(URI.create(internalUrl + "/api/v1/oauth/users"))
-                    .timeout(Duration.ofSeconds(10))
-                    .header("Accept", "application/json")
-                    .header("X-Idp-Client-Id", clientId)
-                    .header("X-Idp-Client-Secret", clientSecret)
-                    .GET()
-                    .build();
-            HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (res.statusCode() != 200) {
-                throw new BusinessException(ErrorCode.UNAUTHORIZED, "无法从统一认证中心拉取账号列表（HTTP " + res.statusCode() + "）");
-            }
-            JsonNode root = json.readTree(res.body());
-            if (!"OK".equals(root.path("code").asText()) || !root.path("data").isArray()) {
-                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "统一认证中心返回的数据格式无效");
-            }
-            int count = 0;
-            for (JsonNode item : root.path("data")) {
-                UserService.IdpUserProfile profile = parseUserProfile(item);
-                if (StringUtils.hasText(profile.username())) {
-                    userService.syncFromIdp(profile);
-                    count++;
-                }
-            }
-            return ApiResponse.ok(Map.of("synced", count));
-        } catch (BusinessException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "无法连接统一认证中心同步账号");
+        return ApiResponse.ok(requireUserSync().syncNow());
+    }
+
+    /** 账号管理页显示的同步状态（上次同步时间、失败原因、学号）。 */
+    @GetMapping("/sync")
+    @PreAuthorize("hasRole('ADMIN')")
+    @RequiresStepUp
+    public ApiResponse<IdpUserSync.Status> syncStatus() {
+        return ApiResponse.ok(userSync == null ? IdpUserSync.Status.never(false) : userSync.status());
+    }
+
+    /** 账号管理页打开时调用：距上次拉取超过一分钟就再拉一次，拉不到只体现在返回的状态里。 */
+    @PostMapping("/sync/refresh")
+    @AuditSkip("打开账号管理页时的自动刷新，与定时同步做的事相同，不是管理员的操作；手动「立即同步」仍记日志")
+    @PreAuthorize("hasRole('ADMIN')")
+    @RequiresStepUp
+    public ApiResponse<IdpUserSync.Status> refreshUsers() {
+        return ApiResponse.ok(userSync == null ? IdpUserSync.Status.never(false) : userSync.refreshIfStale());
+    }
+
+    private IdpUserSync requireUserSync() {
+        if (userSync == null) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "PhotoLib 尚未配置统一认证中心 (PhotolibIdp)");
         }
+        return userSync;
     }
 
     private UserService.IdpUserProfile exchangeWithIdp(String code, String verifier, String redirectUri) {
@@ -252,29 +264,17 @@ public class IdpAuthController {
             }
             JsonNode data = root.path("data");
             JsonNode userNode = data.has("user") && data.path("user").isObject() ? data.path("user") : data;
-            UserService.IdpUserProfile profile = parseUserProfile(userNode);
+            UserService.IdpUserProfile profile = IdpUserSync.parseProfile(userNode);
             if (!StringUtils.hasText(profile.sub()) || !StringUtils.hasText(profile.username())) {
                 throw new BusinessException(ErrorCode.UNAUTHORIZED, "统一认证中心返回的账号身份不完整");
             }
+            if (studentIds != null) studentIds.remember(profile.sub(), userNode);
             return profile;
         } catch (BusinessException ex) {
             throw ex;
         } catch (Exception ex) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "暂时无法连接统一认证中心验证登录");
         }
-    }
-
-    private static UserService.IdpUserProfile parseUserProfile(JsonNode node) {
-        String sub = node.path("sub").asText("");
-        if (sub.isEmpty()) sub = node.path("id").asText("");
-        String username = node.path("username").asText("");
-        String displayName = node.path("displayName").asText(username);
-        String email = node.path("email").asText(null);
-        String phone = node.path("phone").asText(null);
-        String wecom = node.path("wecomUserid").asText(null);
-        boolean admin = node.path("admin").asBoolean(false);
-        boolean enabled = !node.has("enabled") || node.path("enabled").asBoolean(true);
-        return new UserService.IdpUserProfile(sub, username, displayName, email, phone, wecom, admin, enabled);
     }
 
     private void requireEnabled() {

@@ -2,7 +2,8 @@ import {
   Alert, App as AntApp, Badge, Button, Dropdown, Grid, Layout, Menu, Popover, Progress, Result, Space, Typography,
 } from 'antd'
 import {
-  BarChartOutlined, BellOutlined, BookOutlined, CameraOutlined, ContactsOutlined, ControlOutlined, FormOutlined,
+  BarChartOutlined, BellOutlined, BookOutlined, CameraOutlined, CloudUploadOutlined, ContactsOutlined, ControlOutlined,
+  FormOutlined,
   DashboardOutlined, EnvironmentOutlined, FilePdfOutlined, FolderOutlined, KeyOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
   SafetyCertificateOutlined,
   MessageOutlined, ReadOutlined, StarOutlined, TeamOutlined, TrophyOutlined,
@@ -48,6 +49,7 @@ const FeedbackDetailPage = lazy(() => import('./pages/FeedbackDetailPage'))
 const PublicRecruitmentPage = lazy(() => import('./pages/PublicRecruitmentPage'))
 const SharedProjectPage = lazy(() => import('./pages/SharedProjectPage'))
 const SharedUploadPage = lazy(() => import('./pages/SharedUploadPage'))
+const OpenProjectUploadPage = lazy(() => import('./pages/OpenProjectUploadPage'))
 const DocsPage = lazy(() => import('./pages/DocsPage'))
 const DocumentsPage = lazy(() => import('./pages/DocumentsPage'))
 const TeachingPage = lazy(() => import('./pages/TeachingPage'))
@@ -245,6 +247,9 @@ function Shell() {
       { key: '/projects', icon: <FolderOutlined />, label: '选题项目' })
     if (hasPermission(user, 'REQUEST_VIEW')) common.push(
       { key: '/requests', icon: <UnorderedListOutlined />, label: '图片需求' })
+    // 开放项目上传只看这一个权限：能交图报工时的成员不一定能浏览全部选题。
+    if (hasPermission(user, 'PROJECT_OPEN_UPLOAD')) common.push(
+      { key: '/open-project-upload', icon: <CloudUploadOutlined />, label: '开放项目上传' })
     if (hasPermission(user, 'PHOTO_VIEW')) common.push(
       { key: '/photos', icon: <CameraOutlined />, label: '图片库' },
       { key: '/favorites', icon: <StarOutlined />, label: '收藏图片' })
@@ -398,6 +403,8 @@ function Shell() {
             */}
             <Route path="/projects/:projectId/select" element={canViewProjects(user) ? <PhotoSelectionPage /> : <Navigate to="/" />} />
             <Route path="/requests" element={hasPermission(user, 'REQUEST_VIEW') ? <RequestsPage /> : <Navigate to="/" />} />
+            {/* 前端按权限收起只是方便，访问控制在后端 /open-project-uploads/** 的 PROJECT_OPEN_UPLOAD 判定。 */}
+            <Route path="/open-project-upload" element={hasPermission(user, 'PROJECT_OPEN_UPLOAD') ? <OpenProjectUploadPage /> : <Navigate to="/" />} />
             <Route path="/requests/:requestId" element={hasPermission(user, 'REQUEST_VIEW') ? <RequestDeliveryPage /> : <Navigate to="/" />} />
             <Route path="/photos" element={hasPermission(user, 'PHOTO_VIEW') ? <PhotosPage /> : <Navigate to="/" />} />
             <Route path="/photos/batch-upload" element={hasAnyPermission(user, 'PHOTO_UPLOAD', 'REQUEST_PHOTO_MANAGE') ? <BatchUploadPage /> : <Navigate to="/" />} />

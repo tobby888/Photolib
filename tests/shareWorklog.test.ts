@@ -111,7 +111,8 @@ test('审核面板把链接申报的工时标出来，并且不给开链接的�
   assert.match(page, /item\.shareLinkId\s*\n\s*\? <div className="worklog-source">\s*\n\s*<Tag color="purple" variant="filled">上传链接<\/Tag>/)
   assert.match(page, /item\.projectTitle \|\| '已删除的选题'/)
   // 记在名下的账号是开链接的成员，他不是干活的人；后端同样拒绝（requireInAppWorklog）。
-  assert.match(page, /canSubmit && !item\.shareLinkId && item\.userId === user\?\.id/)
+  // 开放项目申报的同理（openProjectId），被退回的回开放项目上传页重新申报。
+  assert.match(page, /canSubmit && !item\.shareLinkId && !item\.openProjectId && item\.userId === user\?\.id/)
 })
 
 test('统计明细里没有需求的工时标成「上传链接申报」', async () => {

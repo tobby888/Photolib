@@ -38,7 +38,7 @@ interface WorklogFilters {
   page: number
   pageSize: number
   status: '' | Worklog['status']
-  source: '' | 'IN_APP' | 'SHARE_LINK'
+  source: '' | 'IN_APP' | 'SHARE_LINK' | 'OPEN_PROJECT'
   keyword: string
   campusId: string
   /** 工作日期区间，YYYY-MM-DD，两端都含。 */
@@ -60,6 +60,7 @@ const STATUS_OPTIONS = [
 const SOURCE_OPTIONS = [
   { value: 'IN_APP', label: '站内填报' },
   { value: 'SHARE_LINK', label: '上传链接' },
+  { value: 'OPEN_PROJECT', label: '开放项目' },
 ]
 
 const datePresets = (): { label: string; value: [dayjs.Dayjs, dayjs.Dayjs] }[] => {
@@ -499,6 +500,13 @@ export default function WorklogsPage() {
                     value={`${item.customProjectTitle}${origin ? ` · ${origin}` : ''}`} />
                 </div>
               }
+              if (item.openProjectId) {
+                // 在开放项目上传页申报的：没有需求，挂在选题上，申报人就是填报账号本人。
+                return <div className="worklog-source">
+                  <Tag color="cyan" variant="filled">开放项目</Tag>
+                  <TableEllipsisText maxWidth={250} value={item.projectTitle || '已删除的选题'} />
+                </div>
+              }
               return item.shareLinkId
                 ? <div className="worklog-source">
                   <Tag color="purple" variant="filled">上传链接</Tag>
@@ -521,7 +529,8 @@ export default function WorklogsPage() {
             { title: '操作', fixed: 'right' as const, minWidth: reviewer ? WORKLOG_REVIEW_ACTION_MIN_WIDTH : WORKLOG_OWNER_ACTION_MIN_WIDTH,
               className: 'table-action-cell', render: (_, item: Worklog) => <Space>
               {/* 链接申报的工时记在开链接的成员名下，但他不是干活的人：被退回的由申报人在上传页重新申报。 */}
-              {canSubmit && !item.shareLinkId && item.userId === user?.id && ['DRAFT', 'REJECTED'].includes(item.status) && (
+              {/* 开放项目申报的同理：被退回的回开放项目上传页重新申报，后端也不让在这里提交。 */}
+              {canSubmit && !item.shareLinkId && !item.openProjectId && item.userId === user?.id && ['DRAFT', 'REJECTED'].includes(item.status) && (
                 <Button onClick={() => void runAction(item, 'submit')}>提交</Button>
               )}
               {/* 管理员任何状态都能直接修改，包括改状态、改挂需求、写自定义选题。 */}

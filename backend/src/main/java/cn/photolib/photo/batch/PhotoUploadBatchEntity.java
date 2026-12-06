@@ -17,6 +17,11 @@ public class PhotoUploadBatchEntity {
     private Long createdBy;
     /** 这个批次是哪条上传链接开的；站内上传为 {@code null}（见 Flyway V49）。 */
     private Long shareLinkId;
+    /**
+     * 开放项目上传页开的批次（Flyway V86）：拍摄者固定是开批次的成员本人，标签规则与上传链接一致；
+     * 不能从站内批量上传接口继续操作（那里可以从通讯录任选拍摄者）。
+     */
+    private Boolean openProjectUpload;
     private String archiveObjectKey;
     private String archiveFileName;
     private Long archiveSize;

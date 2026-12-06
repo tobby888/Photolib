@@ -108,7 +108,8 @@ export default function WorklogAnalysisPanel({ initialProjectId }: { initialProj
   }))
   const sourceParts = (result?.sources ?? []).map(bucket => ({
     key: bucket.key, label: bucket.label, value: bucket.totalMinutes,
-    color: bucket.key === 'IN_APP' ? 'var(--viz-series-1)' : 'var(--viz-series-3)',
+    color: bucket.key === 'IN_APP' ? 'var(--viz-series-1)'
+      : bucket.key === 'OPEN_PROJECT' ? 'var(--viz-series-2)' : 'var(--viz-series-3)',
   }))
   const hours = (minutes: number) => `${toHours(minutes)} 小时`
   const days = dayjs(range[1]).diff(dayjs(range[0]), 'day') + 1

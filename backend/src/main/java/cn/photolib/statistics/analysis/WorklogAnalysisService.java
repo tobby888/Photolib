@@ -52,7 +52,8 @@ public class WorklogAnalysisService {
             FROM worklog w
             LEFT JOIN photo_request r ON r.id = w.request_id
             LEFT JOIN project_share_link l ON l.id = w.share_link_id
-            LEFT JOIN project p ON p.id = COALESCE(r.project_id, l.project_id) AND w.custom_project_title IS NULL
+            LEFT JOIN project p ON p.id = COALESCE(r.project_id, l.project_id, w.open_project_id)
+                AND w.custom_project_title IS NULL
             LEFT JOIN campus c ON c.id = r.campus_id
             LEFT JOIN app_user u ON u.id = w.user_id
             WHERE w.deleted = 0 AND w.status <> 'DRAFT'
@@ -80,14 +81,14 @@ public class WorklogAnalysisService {
                                w.shooting_minutes, w.retouching_minutes, w.status,
                                w.request_id, r.title, p.id, COALESCE(w.custom_project_title, p.title),
                                r.campus_id, c.name,
-                               w.user_id, u.display_name, w.remark, w.share_link_id
+                               w.user_id, u.display_name, w.remark, w.share_link_id, w.open_project_id
                         """ + where + "ORDER BY w.work_date DESC, w.id DESC")
                 .params(params)
                 .query((rs, n) -> new Row(rs.getLong(1), rs.getObject(2, LocalDate.class),
                         rs.getString(3), rs.getString(4), rs.getInt(5), rs.getInt(6), rs.getString(7),
                         rs.getObject(8, Long.class), rs.getString(9), rs.getObject(10, Long.class), rs.getString(11),
                         rs.getObject(12, Long.class), rs.getString(13), rs.getLong(14), rs.getString(15),
-                        rs.getString(16), rs.getObject(17, Long.class)))
+                        rs.getString(16), rs.getObject(17, Long.class), rs.getObject(18, Long.class)))
                 .list();
 
         Dimension groupBy = request.groupBy() == null ? Dimension.MEMBER : request.groupBy();
@@ -295,7 +296,8 @@ public class WorklogAnalysisService {
     public enum Dimension {
         MEMBER(Row::memberStudentId, row -> row.memberName() + "（" + row.memberStudentId() + "）"),
         CAMPUS(row -> row.campusId() == null ? "none" : String.valueOf(row.campusId()),
-                row -> row.campusId() == null ? "上传链接申报（无校区）" : nonNull(row.campusName(), "已删除的校区")),
+                row -> row.campusId() == null ? "无校区（上传链接、开放项目或自定义选题）"
+                        : nonNull(row.campusName(), "已删除的校区")),
         PROJECT(Row::projectKey, row -> row.projectId() == null
                 ? nonNull(row.projectTitle(), "") + "（自定义）" : nonNull(row.projectTitle(), "已删除的选题")),
         SUBMITTER(row -> String.valueOf(row.userId()), row -> nonNull(row.userDisplayName(), "已删除的成员")),
@@ -305,8 +307,11 @@ public class WorklogAnalysisService {
             case "REJECTED" -> "已退回";
             default -> row.status();
         }),
-        SOURCE(row -> row.shareLinkId() != null ? "SHARE_LINK" : "IN_APP",
-                row -> row.requestId() == null ? "上传链接申报" : "站内填报"),
+        SOURCE(Row::source, row -> switch (row.source()) {
+            case "SHARE_LINK" -> "上传链接申报";
+            case "OPEN_PROJECT" -> "开放项目申报";
+            default -> "站内填报";
+        }),
         DAY(row -> row.workDate().toString(), row -> row.workDate().toString()),
         WEEK(row -> row.workDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toString(),
                 row -> row.workDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) + " 起一周"),
@@ -360,7 +365,12 @@ public class WorklogAnalysisService {
                       int shootingMinutes, int retouchingMinutes, String status,
                       Long requestId, String requestTitle, Long projectId, String projectTitle,
                       Long campusId, String campusName, long userId, String userDisplayName, String remark,
-                      Long shareLinkId) {
+                      Long shareLinkId, Long openProjectId) {
+        /** 与 {@link WorklogCondition.Field#SOURCE} 同一口径：链接优先，其次开放项目，其余是站内填报。 */
+        String source() {
+            return shareLinkId != null ? "SHARE_LINK" : openProjectId != null ? "OPEN_PROJECT" : "IN_APP";
+        }
+
         /** 选题分组键：自定义选题（{@code projectId} 为空）按名字分组，同名合并。 */
         String projectKey() {
             return projectId != null ? String.valueOf(projectId) : "custom:" + projectTitle;
@@ -368,7 +378,7 @@ public class WorklogAnalysisService {
 
         /** 只带日期的占位行，用来给趋势里没有数据的周期算 key 和 label。 */
         static Row on(LocalDate date) {
-            return new Row(0, date, "", "", 0, 0, "", null, null, 0L, null, null, null, 0, null, null, null);
+            return new Row(0, date, "", "", 0, 0, "", null, null, 0L, null, null, null, 0, null, null, null, null);
         }
     }
 

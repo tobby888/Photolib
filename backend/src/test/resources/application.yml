@@ -22,6 +22,9 @@ photolib:
   message-image-cleanup:
     # 同上：关掉孤儿消息图片清理，用例自己直接调 cleanup()。
     enabled: false
+  idp:
+    # 同上：关掉统一认证中心账号的定时同步（测试里本来也没配认证中心），用例自己直接调 syncNow()。
+    user-sync-enabled: false
   form-files:
     # 同上：关掉未提交表单文件的清理，用例自己直接调 cleanup()。
     cleanup-enabled: false

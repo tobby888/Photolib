@@ -7,7 +7,8 @@ package cn.photolib.worklog;
  * <ol>
  *   <li>管理员填了自定义选题（{@code worklog.custom_project_title}，Flyway V78）就算在它下面，
  *       同名的合并成一组。它没有结束时间，清算期按这条工时的 {@code work_date} 判断；</li>
- *   <li>否则是 {@code COALESCE(需求的选题, 链接的选题)}，清算期按选题 {@code completed_at} 判断。</li>
+ *   <li>否则是 {@code COALESCE(需求的选题, 链接的选题, 开放项目上传申报的选题)}，清算期按选题
+ *       {@code completed_at} 判断。</li>
  * </ol>
  *
  * <p>{@link #joins} 里选题是 LEFT JOIN 且带着「没有自定义选题」的条件：有自定义选题的工时 {@code p} 整行为空，
@@ -22,7 +23,7 @@ public final class WorklogProjectSql {
         return """
                 LEFT JOIN photo_request %2$s ON %2$s.id=%1$s.request_id
                 LEFT JOIN project_share_link %3$s ON %3$s.id=%1$s.share_link_id
-                LEFT JOIN project %4$s ON %4$s.id=COALESCE(%2$s.project_id, %3$s.project_id)
+                LEFT JOIN project %4$s ON %4$s.id=COALESCE(%2$s.project_id, %3$s.project_id, %1$s.open_project_id)
                     AND %1$s.custom_project_title IS NULL
                 """.formatted(w, r, l, p);
     }

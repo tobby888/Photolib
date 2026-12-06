@@ -490,7 +490,7 @@ public class ProjectShareService {
      * 上传页给上传者的「相册里已有的标签」候选：只有标签名，按出现次数、再按中文排序，
      * 不含预设（预设单独给）和保留标签。上传者本来就能自己造标签，看到名字不多给任何权限。
      */
-    private List<String> existingTags(Long projectId) {
+    public List<String> existingTags(Long projectId) {
         Collator chinese = Collator.getInstance(Locale.CHINA);
         List<String> presets = projectService.presetTags(projectId);
         Map<String, Integer> counts = new HashMap<>();

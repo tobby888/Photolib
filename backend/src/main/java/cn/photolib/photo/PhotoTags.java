@@ -61,6 +61,23 @@ public final class PhotoTags {
     }
 
     /** 是否为全站保留标签。保留标签永远允许添加，也永远不进选题预设。 */
+    /**
+     * 上传者自己交上来的标签：上传链接（访客）和开放项目上传页（站内成员传自己的图）共用这一条规则。
+     * 规范化之后除保留标签外都收，选题的预设和相册里已有的标签只是页面上的候选，上传者可以自己造新标签；
+     * 保留标签 {@link #DEPRECATED} 不收——「这张图用不上」是选片人的结论，不是上传者的。
+     * 数量与长度由 {@link #normalize} 兜住。
+     */
+    public static List<String> uploaderTags(Collection<String> requested) {
+        if (requested == null || requested.isEmpty()) return List.of();
+        List<String> tags = normalize(requested);
+        List<String> reserved = tags.stream().filter(PhotoTags::isReserved).toList();
+        if (!reserved.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                    "不能使用保留标签：" + String.join("、", reserved));
+        }
+        return tags;
+    }
+
     public static boolean isReserved(String tag) {
         return DEPRECATED.equalsIgnoreCase(tag);
     }

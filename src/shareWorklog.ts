@@ -40,7 +40,8 @@ export function rejectWorklogReason(draft: WorklogDeclarationDraft, today: strin
  * 这个数只用来给一句不拦人的提醒：访客页一刷新表单就回到初始状态，手一抖交两次
  * 一样的，审核的人还得一条条退回。</p>
  */
-export function declaredCountOn(worklogs: readonly ShareGuestWorklog[], workDate: string): number {
+export function declaredCountOn(worklogs: readonly Pick<ShareGuestWorklog, 'workDate' | 'status'>[],
+                                workDate: string): number {
   return worklogs.filter(worklog => worklog.workDate === workDate
     && (worklog.status === 'SUBMITTED' || worklog.status === 'CONFIRMED')).length
 }

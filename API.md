@@ -299,11 +299,14 @@ type BatchItemStatus = 'UPLOADING' | 'WAITING_METADATA' | 'PROCESSING' | 'SUCCEE
   "enabled": true,
   "mustChangePassword": false,
   "avatarUrl": "/api/v1/users/2012345678901234567/avatar?v=3",
+  "idpLinked": true,
   "createdAt": "2026-07-24T10:00:00",
   "updatedAt": "2026-07-24T10:00:00",
   "version": 3
 }
 ```
+
+`idpLinked` 为 `true` 表示账号关联了统一认证中心（PhotolibIdp）的账号：登录账号、显示姓名、邮箱、手机、企业微信 UserID 和启用状态以认证中心为准，会被自动同步覆盖（见 6.1「统一认证中心账号同步」），客户端应把这些字段显示为只读。
 
 `avatarUrl` 可空。非空值指向受鉴权的头像读取接口，并带有用于缓存更新的 `v` revision 查询参数；它不会暴露对象存储 key。值为 `null` 时表示用户没有自定义头像，现有 Web 客户端使用 Ant Design 的 `UserOutlined` 作为默认头像。
 
@@ -534,6 +537,10 @@ function parseTags(value?: string | null): string[] {
 `projectTitle`（所属选题，由链接现读）和 `shareLinkName`（链接备注名）。站内填报的工时
 `shareLinkId` 为 `null`，这三个补充字段也为 `null`。
 
+**在开放项目上传页申报的工时**（§23，Flyway V86）同样没有需求：`openProjectId` 是所属选题，
+`userId` 就是申报人本人的账号，`memberName` / `memberStudentId` 是本人的姓名和统一认证中心登记的学号。
+列表接口补充 `projectId`、`projectTitle`。其他来源的工时 `openProjectId` 为 `null`。
+
 ## 5. 认证接口
 
 ### 5.1 登录
@@ -699,6 +706,36 @@ function parseTags(value?: string | null): string[] {
 ```
 
 更新、停用、重置密码、修改密码和删除账号会按相应规则撤销会话。不能删除当前登录账号，也不能停用或删除唯一仍启用的管理员。删除账号会保留历史业务引用，但释放原用户名、邮箱和企业微信 UserID，以后可重新创建同名账号并绑定同一个 UserID。
+
+#### 统一认证中心账号同步
+
+接入统一认证中心后，账号资料由 PhotoLib 后端从认证中心拉取（`GET /api/v1/oauth/users`，客户端凭证），无需管理员手动操作：
+
+- 定时：默认每 5 分钟一次，`photolib.idp.user-sync-delay-ms` 可调，`photolib.idp.user-sync-enabled=false` 关闭；
+- 管理员打开账号管理页时：`POST /auth/idp/sync/refresh`，距上次拉取（成功或失败）超过一分钟才真正拉取，拉取失败只体现在返回的状态里，不报错；不记操作日志；
+- 管理员手动「立即同步」：`POST /auth/idp/sync`，整批拉取失败时返回 `409 RESOURCE_STATE_CONFLICT`，记操作日志。
+
+`GET /auth/idp/sync` 只返回当前状态。三个接口都要求管理员（并通过两步验证的二次确认），返回同一个结构：
+
+```json
+{
+  "enabled": true,
+  "lastAttemptAt": "2026-12-06T09:05:00Z",
+  "lastSyncedAt": "2026-12-06T09:05:00Z",
+  "lastError": null,
+  "synced": 42,
+  "skipped": 1,
+  "problems": ["zhangsan：登录账号、邮箱或企业微信 UserID 与 PhotoLib 里的其他账号重复"],
+  "studentIdReleased": true,
+  "studentIds": { "2012345678901234567": "S2023001" }
+}
+```
+
+- 拉取失败时 `lastError` 给出原因，`lastSyncedAt`、`studentIds` 等保留上次成功的结果。
+- 单个账号写入失败（如企业微信 UserID 与另一个本地账号重复）只跳过该账号，计入 `skipped` / `problems`（最多 20 条），不影响其他账号。
+- 在 PhotoLib 删除过的认证中心账号不会被同步重新创建；本人再通过认证中心登录会得到 `403 FORBIDDEN`。
+- 学号只存在认证中心，`studentIds` 以 PhotoLib 账号 id 为键，没登记学号的账号不出现；认证中心没有把学号开放给 PhotoLib 时 `studentIdReleased` 为 `false`。
+- 时间字段是带 `Z` 的 UTC 时间。
 
 #### 用户头像
 
@@ -1537,6 +1574,8 @@ UPLOADING -> PROCESSING -> WAITING_METADATA -> PROCESSING
 - 提交仅允许 `DRAFT`/`REJECTED`。
 - 确认/退回仅允许 `SUBMITTED`，并记录审核人和时间。
 - 通过上传链接申报的工时（`shareLinkId` 非空）不能走 `PUT /worklogs/{id}` 和 `/submit`，返回 `409 RESOURCE_STATE_CONFLICT`：被退回的由申报人在上传页重新申报一条。确认、退回、删除照常。它们不属于任何校区，校区范围账号在列表里看不到，凭 id 操作返回 `403`。退回/确认通知发给开链接的成员。
+- 在开放项目上传页申报的工时（`openProjectId` 非空）同理：不能走 `PUT /worklogs/{id}` 和 `/submit`（`409`），被退回的回上传页重新申报。确认、退回、删除照常，通知发给申报人本人。它们没有校区，校区范围账号看不到。
+- 列表的 `source` 筛选：`IN_APP`（站内填报）、`SHARE_LINK`（上传链接申报）、`OPEN_PROJECT`（开放项目申报）；`projectId` 筛选同时匹配需求所属选题、链接所属选题和 `openProjectId`。
 - C 只能编辑/提交自己的填报记录。M 是审核人，不能编辑他人记录。
 - A/M 可删除任意状态；普通填报人只能删除自己的 `DRAFT`/`REJECTED`。
 
@@ -2818,4 +2857,39 @@ interface SharePhoto {
 3. 提交时该题答案传 `fileId` 数组。服务端核对文件属于这份答卷的这道题、对象确实存在且大小一致，再把答案存成 `[{ id, fileName, contentType, size }]`。同一个文件不能被第二份答卷引用。
 
 签名过期后仍未被提交引用的文件，由定时任务连对象带记录一起清掉（`photolib.form-files.cleanup-enabled`，默认开启）。
+
+## 23. 开放项目上传
+
+持有 `PROJECT_OPEN_UPLOAD`（「向开放的项目上传图片和申报工时」，Flyway V86 只发给管理员组，其他权限组由管理员按需分配）的登录成员，向进行中的选题上传**本人**拍的照片、申报**本人**的工时。整组接口挂在这个权限上，没有的一律 `403`。
+
+**只能传自己的。** 请求里没有、也不接受任何拍摄者 / 申报人字段（多传的字段被忽略）。拍摄者和申报人一律是当前账号：姓名取账号的显示姓名，学号取统一认证中心（PhotolibIdp）登记的学号。每次写操作都重新解析一遍身份；图片只认「上传账号是本人、拍摄者学号是本人、不是上传链接进来的」，批次只认「本人在这一页开的」，其他的一律当作不存在（`404`）。
+
+**学号只存在统一认证中心。** PhotoLib 不存学号，按账号的 `idp_sub` 调认证中心的 `GET /api/v1/oauth/users/{id}`（客户端凭证），内存缓存 5 分钟，`GET /me` 总是重新读。认证中心还没有学号时，页面先让本人填一次，`PUT /me/student-id` 写回认证中心；认证中心只接受「还没有学号」的账号，已登记的、被别人占用的返回 `409`。认证中心要为 PhotoLib 勾选下发学号并允许补录，见 `backend/.env.example`。照片和工时行上照旧落一份姓名学号快照。
+
+**同时进相册和总库。** 每张图写 `photo.project_id` 和一行 `photo_project`；校区按站内图库上传的规则取本人的校区。上传通道、大小和张数限额与站内一致（§9、§16.5）。
+
+**标签与上传链接同一套规则**：预设和相册里已有的标签只是候选，可以自己造，保留标签 `deprecated` 不收（`400`）；改标签时保留标签原样留着，只在 `AVAILABLE` 时可改。ZIP 里的文件夹名可以识别成逐张标签（`itemTags`）。
+
+| 方法 | 路径 | 请求 | 返回 |
+| --- | --- | --- | --- |
+| GET | `/open-project-uploads/me` | — | `{ displayName, studentId, needsStudentId, studentIdProblem }` |
+| PUT | `/open-project-uploads/me/student-id` | `{ studentId }` | 同上 |
+| GET | `/open-project-uploads/projects` | — | `[{ id, title, description, type }]`，进行中、不是「仅收公共照片」的选题 |
+| GET | `/open-project-uploads/projects/{id}/tags` | — | `{ projectId, presetTags, existingTags }` |
+| GET | `/open-project-uploads/projects/{id}/photos?page&pageSize` | — | `PageData<{ id, title, thumbnailUrl, status, takenAt, createdAt, tags }>`，本人在这个选题传的、处理中或已入库的图 |
+| POST | `/open-project-uploads/projects/{id}/upload-tickets` | `{ fileName, contentType, size, sha256, takenAt? }` | `{ photoId, uploadUrl, method, contentType, expiresAt, status }` |
+| POST | `/open-project-uploads/uploads/{photoId}/complete` | `{ title?, description?, tags? }` | `{ photoId, title, status, failureReason }` |
+| GET | `/open-project-uploads/uploads/{photoId}` | — | 同上，轮询处理结果 |
+| PUT | `/open-project-uploads/uploads/{photoId}/tags` | `{ tags }` | `{ photoId, tags }` |
+| POST | `/open-project-uploads/projects/{id}/upload-batches` | `{ archiveFileName, archiveSize }` | `{ batchId, tickets[1] }` |
+| POST | `/open-project-uploads/upload-batches/{batchId}/complete` | — | `{ batchId, status, totalCount, successCount, failureCount, failureReason, items }` |
+| GET | `/open-project-uploads/upload-batches/{batchId}` | — | 同上；`WAITING_METADATA` 时 `items` 带 `{ itemId, originalFileName, folderPath }` |
+| POST | `/open-project-uploads/upload-batches/{batchId}/finish` | `{ takenAt?, tags?, itemTags? }` | 同上 |
+| POST | `/open-project-uploads/projects/{id}/worklogs` | `{ workDate, shootingMinutes, retouchingMinutes, remark? }` | `{ id, projectId, projectTitle, memberName, memberStudentId, workDate, shootingMinutes, retouchingMinutes, remark, status, rejectReason, createdAt }` |
+| GET | `/open-project-uploads/worklogs?projectId=` | — | 本人在这一页申报过的工时 |
+
+- 单张流程与上传链接相同：签票据 → `PUT` 到 `uploadUrl` → `complete` → 轮询。同一个文件重签：本人在同一选题没传完的续签新地址，已经交上去的直接回它的状态；与别人的图重复返回 `409 DUPLICATE_RESOURCE`，不透露是谁的。
+- 开放项目上传开的批次标记为 `open_project_upload`，站内批量上传接口（§9.3、§9.4）对它一律 `403`，管理员也不例外——那边可以从通讯录任选拍摄者。
+- 申报工时前要先在这个选题交过本人的图（不再是 `UPLOADING`），否则 `409`。工时直接落成 `SUBMITTED`，进部长和管理员的审核面板，`source=OPEN_PROJECT`（§11）。校验与站内填报相同：日期不晚于今天、两类分钟 `0..1440` 且不同时为 0、说明最多 1000。
+- 选题不在进行中时，签票据、提交、改标签、整理批次和申报工时都返回 `409`。
 

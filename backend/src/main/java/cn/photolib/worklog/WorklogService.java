@@ -115,7 +115,8 @@ public class WorklogService {
 
     /** 没有需求也没有上传链接：只靠自定义选题说明来历的工时（V79）。 */
     static boolean withoutRequest(WorklogEntity worklog) {
-        return worklog.getRequestId() == null && worklog.getShareLinkId() == null;
+        return worklog.getRequestId() == null && worklog.getShareLinkId() == null
+                && worklog.getOpenProjectId() == null;
     }
 
     private void requireWithoutRequestFiler(AuthenticatedUser user) {
@@ -183,6 +184,47 @@ public class WorklogService {
                 .orderByDesc(WorklogEntity::getId));
     }
 
+    /**
+     * 在开放项目上传页申报一条工时，直接落成「待确认」，进入部长和管理员的工时审核面板。
+     *
+     * <p><b>这个方法不做授权</b>，调用方（{@code OpenProjectUploadService}）已经确认了权限、
+     * 「申报人就是当前账号本人」以及「本人在这个选题交过图」。这里只管工时自己的规则，与站内填报、
+     * 链接申报同一份：日期不能晚于今天、两项时长不能同时为 0，所属选题结束后不再收。</p>
+     *
+     * <p>填报账号（{@code user_id}）就是申报人本人，退回通知直接发给他，不需要像链接申报那样写明替谁收的。</p>
+     */
+    @Transactional
+    public WorklogEntity createForOpenProject(OpenProjectWorklog command) {
+        validate(command.workDate(), command.shootingMinutes(), command.retouchingMinutes());
+        requireProjectOpen(command.projectId());
+        WorklogEntity worklog = new WorklogEntity();
+        worklog.setOpenProjectId(command.projectId());
+        worklog.setUserId(command.userId());
+        worklog.setMemberName(command.memberName());
+        worklog.setMemberStudentId(command.memberStudentId());
+        worklog.setWorkDate(command.workDate());
+        worklog.setShootingMinutes(command.shootingMinutes());
+        worklog.setRetouchingMinutes(command.retouchingMinutes());
+        worklog.setRemark(StringUtils.hasText(command.remark()) ? command.remark().trim() : null);
+        worklog.setStatus(WorklogStatus.SUBMITTED);
+        mapper.insert(worklog);
+        recordReview(worklog, WorklogStatus.SUBMITTED, null, command.userId());
+        populateDisplayNames(List.of(worklog));
+        return worklog;
+    }
+
+    /** 某个账号在开放项目上传页申报过的工时（可按选题收窄），新的在前。不做授权，见 {@link #createForOpenProject}。 */
+    public List<WorklogEntity> listForOpenProject(Long userId, Long projectId) {
+        List<WorklogEntity> worklogs = mapper.selectList(Wrappers.<WorklogEntity>lambdaQuery()
+                .isNotNull(WorklogEntity::getOpenProjectId)
+                .eq(projectId != null, WorklogEntity::getOpenProjectId, projectId)
+                .eq(WorklogEntity::getUserId, userId)
+                .orderByDesc(WorklogEntity::getWorkDate)
+                .orderByDesc(WorklogEntity::getId));
+        populateDisplayNames(worklogs);
+        return worklogs;
+    }
+
     public PageResponse<WorklogEntity> list(int page, int pageSize, Long requestId, Long userId,
                                             WorklogStatus status, LocalDate from, LocalDate to,
                                             AuthenticatedUser principal) {
@@ -231,7 +273,9 @@ public class WorklogService {
                         .apply(campusId != null,
                                 "request_id IN (SELECT id FROM photo_request WHERE campus_id = {0})", campusId)
                         .isNull(source == WorklogSource.IN_APP, WorklogEntity::getShareLinkId)
+                        .isNull(source == WorklogSource.IN_APP, WorklogEntity::getOpenProjectId)
                         .isNotNull(source == WorklogSource.SHARE_LINK, WorklogEntity::getShareLinkId)
+                        .isNotNull(source == WorklogSource.OPEN_PROJECT, WorklogEntity::getOpenProjectId)
                         // {0} 由 MyBatis-Plus 绑定成参数，不拼进 SQL 文本。链接是软删的，撤销之后
                         // 申报的工时仍属于这个选题，所以链接那一侧不看 deleted。
                         // 管理员填了自定义选题的工时算在自定义选题下（WorklogProjectSql），不再属于这个选题。
@@ -240,7 +284,8 @@ public class WorklogService {
                                 .apply("request_id IN (SELECT id FROM photo_request WHERE project_id = {0})",
                                         projectId)
                                 .or().apply("share_link_id IN (SELECT id FROM project_share_link"
-                                        + " WHERE project_id = {0})", projectId))
+                                        + " WHERE project_id = {0})", projectId)
+                                .or().eq(WorklogEntity::getOpenProjectId, projectId))
                         // 链接申报的工时没有需求（request_id 为 NULL），于是校区范围账号在这里
                         // 天然筛不到它们——这类工时不属于任何校区，见 requireVisible。
                         .inSql(principal.isCampusScoped(), WorklogEntity::getRequestId,
@@ -434,7 +479,8 @@ public class WorklogService {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "自定义选题最多 200 个字");
         }
         // 一条工时要说得出来历：需求、上传链接、自定义选题至少一样（与 V79 的 chk_worklog_origin 一致）。
-        if (requestId == null && worklog.getShareLinkId() == null && customProject == null) {
+        if (requestId == null && worklog.getShareLinkId() == null && worklog.getOpenProjectId() == null
+                && customProject == null) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "站内填报的工时要么关联一条需求，要么填写自定义选题");
         }
 
@@ -597,6 +643,7 @@ public class WorklogService {
                 : requestMapper.selectBatchIds(requestIds)
                 .stream().collect(Collectors.toMap(PhotoRequestEntity::getId, Function.identity()));
         Map<Long, ShareLinkOrigin> origins = shareLinkOrigins(worklogs);
+        Map<Long, String> openProjects = openProjectTitles(worklogs);
         Map<Long, UserEntity> users = userMapper.selectBatchIds(
                         worklogs.stream().map(WorklogEntity::getUserId).distinct().toList())
                 .stream().collect(Collectors.toMap(UserEntity::getId, Function.identity()));
@@ -611,6 +658,11 @@ public class WorklogService {
                     worklog.setProjectTitle(origin.projectTitle());
                     worklog.setShareLinkName(origin.linkName());
                 }
+            }
+            if (worklog.getOpenProjectId() != null) {
+                // 开放项目上传页申报的：前端按 openProjectId 显示来源，选题直接取这一列。
+                worklog.setProjectId(worklog.getOpenProjectId());
+                worklog.setProjectTitle(openProjects.getOrDefault(worklog.getOpenProjectId(), "已删除的选题"));
             }
             // requestTitle 如实留空：这条工时没有需求。
             if (worklog.getRequestId() == null) return;
@@ -639,6 +691,18 @@ public class WorklogService {
                         new ShareLinkOrigin(rs.getString(2), rs.getLong(3), rs.getString(4))))
                 .list().forEach(entry -> origins.put(entry.getKey(), entry.getValue()));
         return origins;
+    }
+
+    /** 开放项目上传页申报的工时所属选题的标题；选题是软删的，原生 SQL 才能在删除后照样取到。 */
+    private Map<Long, String> openProjectTitles(List<WorklogEntity> worklogs) {
+        List<Long> projectIds = worklogs.stream().map(WorklogEntity::getOpenProjectId)
+                .filter(Objects::nonNull).distinct().toList();
+        if (projectIds.isEmpty()) return Map.of();
+        Map<Long, String> titles = new HashMap<>();
+        jdbc.sql("SELECT id, title FROM project WHERE id IN (:ids)").param("ids", projectIds)
+                .query((rs, row) -> Map.entry(rs.getLong(1), rs.getString(2)))
+                .list().forEach(entry -> titles.put(entry.getKey(), entry.getValue()));
+        return titles;
     }
 
     /** 通知正文里的申报人：链接申报的工时通知到的是开链接的成员，得写明是替谁收的。 */
@@ -712,6 +776,11 @@ public class WorklogService {
         if (worklog.getShareLinkId() != null) {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
                     "通过上传链接申报的工时不能在站内修改，请让申报人在上传页重新申报");
+        }
+        if (worklog.getOpenProjectId() != null) {
+            // 没有需求可挂，也不走通讯录：身份是本人账号和统一认证中心的学号，被退回的在开放项目上传页重新申报。
+            throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
+                    "在开放项目上传页申报的工时不能在这里修改，请在开放项目上传页重新申报");
         }
     }
 
@@ -841,6 +910,18 @@ public class WorklogService {
                                    String memberName, String memberStudentId, LocalDate workDate,
                                    int shootingMinutes, int retouchingMinutes, String remark,
                                    String submitIp, String userAgent) {
+    }
+
+    /**
+     * 一条在开放项目上传页申报的工时。
+     *
+     * @param userId          申报人本人的账号（也是填报账号）
+     * @param memberName      本人显示姓名的快照
+     * @param memberStudentId 本人在统一认证中心登记的学号，已规范化；统计按它归并
+     */
+    public record OpenProjectWorklog(Long projectId, Long userId, String memberName, String memberStudentId,
+                                     LocalDate workDate, int shootingMinutes, int retouchingMinutes,
+                                     String remark) {
     }
 
     private record ShareLinkOrigin(String linkName, Long projectId, String projectTitle) {
