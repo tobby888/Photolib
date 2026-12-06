@@ -5,7 +5,7 @@ export type DataScope = 'NONE' | 'CAMPUS' | 'GLOBAL'
 export type PhotoVisibility = 'SELF' | 'CAMPUS' | 'GLOBAL'
 export type PermissionCode =
   | 'PROJECT_VIEW' | 'PROJECT_VIEW_ALL' | 'PROJECT_ADOPT' | 'PROJECT_CREATE' | 'PROJECT_DELETE' | 'PROJECT_COMPLETE'
-  | 'PROJECT_DOWNLOAD' | 'PROJECT_SHARE'
+  | 'PROJECT_DOWNLOAD' | 'PROJECT_SHARE' | 'PROJECT_OPEN_UPLOAD'
   | 'REQUEST_VIEW' | 'REQUEST_CREATE' | 'REQUEST_DELETE' | 'REQUEST_CLOSE' | 'REQUEST_CONFIRM' | 'REQUEST_PHOTO_MANAGE'
   | 'PHOTO_VIEW' | 'PHOTO_DELETE' | 'PHOTO_ARCHIVE' | 'PHOTO_UPLOAD' | 'PHOTO_DOWNLOAD'
   | 'WORKLOG_SUBMIT' | 'WORKLOG_SUBMIT_ANY' | 'WORKLOG_CONFIRM' | 'WORKLOG_EXPORT'
@@ -536,6 +536,61 @@ export interface ShareOwnUploadsDeleted {
   alreadyDeleted: number
 }
 
+/**
+ * 开放项目上传页打开时本人的身份：姓名取账号，学号取统一认证中心。
+ * `needsStudentId` 为真时要先让本人填学号（写回统一认证中心）；读不到学号时原因在 `studentIdProblem`。
+ */
+export interface OpenUploadMe {
+  displayName: string
+  studentId?: string | null
+  needsStudentId: boolean
+  studentIdProblem?: string | null
+}
+
+/** 开放项目上传页能传的选题：进行中、不是「仅收公共照片」的。 */
+export interface OpenProject {
+  id: EntityId
+  title: string
+  description?: string | null
+  type: ProjectType
+}
+
+export interface OpenProjectTags {
+  projectId: EntityId
+  presetTags: string[]
+  existingTags: string[]
+}
+
+/** 开放项目上传的单张票据；与上传链接的 {@link ShareUploadTicket} 同形，只是没有拍摄者——永远是本人。 */
+export type OpenUploadTicket = Omit<ShareUploadTicket, 'photographerName'>
+
+/** 本人在一个开放选题里传的一张图（上传账号和拍摄者都是本人）。 */
+export interface OpenOwnPhoto {
+  id: EntityId
+  title?: string | null
+  thumbnailUrl?: string | null
+  status: Photo['status']
+  takenAt?: string | null
+  createdAt?: string | null
+  tags: string[]
+}
+
+/** 本人在开放项目上传页申报的一条工时。 */
+export interface OpenOwnWorklog {
+  id: EntityId
+  projectId: EntityId
+  projectTitle?: string | null
+  memberName: string
+  memberStudentId: string
+  workDate: string
+  shootingMinutes: number
+  retouchingMinutes: number
+  remark?: string | null
+  status: Worklog['status']
+  rejectReason?: string | null
+  createdAt?: string | null
+}
+
 /** 访客刚传的那一张当下的处理结果。失败时 status 会被打回 UPLOADING 并带上原因。 */
 export interface ShareUploadedPhoto {
   photoId: EntityId
@@ -565,7 +620,9 @@ export interface Worklog extends BaseEntity {
   requestTitle?: string | null
   /** 通过哪条上传链接申报的；站内填报的为空。 */
   shareLinkId?: EntityId | null
-  /** 仅链接申报的工时由列表接口补充：所属选题和那条链接的备注名。 */
+  /** 在开放项目上传页申报的工时挂在选题上（Flyway V86），申报人就是填报账号本人；其他来源为空。 */
+  openProjectId?: EntityId | null
+  /** 链接申报和开放项目申报的工时由列表接口补充所属选题；链接申报的另有那条链接的备注名。 */
   projectId?: EntityId | null
   projectTitle?: string | null
   shareLinkName?: string | null

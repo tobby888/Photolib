@@ -41,7 +41,8 @@ export const FIELDS: Record<ConditionField, FieldMeta> = {
   STATUS: { label: '审核状态', kind: 'enum', operators: EQUALITY,
     enumOptions: Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label })) },
   SOURCE: { label: '来源', kind: 'enum', operators: EQUALITY, enumOptions: [
-    { value: 'IN_APP', label: '站内填报' }, { value: 'SHARE_LINK', label: '上传链接申报' }] },
+    { value: 'IN_APP', label: '站内填报' }, { value: 'SHARE_LINK', label: '上传链接申报' },
+    { value: 'OPEN_PROJECT', label: '开放项目申报' }] },
   CAMPUS: { label: '校区', kind: 'option', optionSource: 'campuses',
     operators: [...EQUALITY, 'IS_EMPTY', 'IS_NOT_EMPTY'] },
   PROJECT: { label: '所属选题', kind: 'option', optionSource: 'projects', operators: EQUALITY },
