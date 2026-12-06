@@ -159,10 +159,43 @@ backend/target/photolib-backend-0.1.0-SNAPSHOT.jar
 `.github/workflows/build.yml` 在推送 `master`、推送 `v*` tag、提交 PR 或手动触发（workflow_dispatch）时运行：
 
 - **前端检查**：`npm ci` + `npm run lint` + `npm run build`，再切到 Node 22 跑 `npm test`（前端单测用 `--experimental-strip-types` 直接执行 `.ts`，Node 20 不支持该开关）。
-- **打包 JAR**：安装 JDK 21 与原生工具链（Zig、Ninja、NASM，CMake 由 runner 自带），执行 `./mvnw clean package`。该命令同时跑后端测试（H2 内存库，不连 MySQL/OSS）、构建 React 前端并编译 Windows/Linux 两套原生图片组件；随后校验 JAR 内确实含有前端资源和两套原生库，最后把 JAR 和 Surefire 报告作为 workflow artifact 上传。
+- **打包 JAR**：安装 JDK 21 与原生工具链（Zig、Ninja、NASM，CMake 由 runner 自带），执行 `./mvnw clean verify -Dphotolib.it.target=jar`。该命令同时跑后端测试（H2 内存库，不连 MySQL/OSS）、构建 React 前端并编译 Windows/Linux 两套原生图片组件，打包后再用 `java -jar` 启动 JAR 跑[行为测试](#原生镜像测试)（连 job 里的 MySQL 8 服务容器）；随后校验 JAR 内确实含有前端资源和两套原生库，最后把 JAR、Surefire / Failsafe 报告作为 workflow artifact 上传。
+- **构建原生二进制**：用 GraalVM 25 在宿主机完成前端、原生图片库与 Spring AOT，再在 AlmaLinux 8（glibc 2.28）容器内链接 `photolib` 可执行文件，校验伴随动态库与 glibc 版本后，在宿主机上启动这个可执行文件、跑与 JAR **完全相同**的行为测试，通过后才上传原生发布包。
 - **发布 Release**：只在推送 `v*` tag 时执行，且要等前两个任务都通过——附件一定来自跑通测试和产物校验的那次构建。
   它直接取上一步的 workflow artifact（不重新构建），把附件按 tag 改名为 `photolib-backend-<tag>.jar` 后，
   用 `gh release create --generate-notes` 发布。带连字符的 tag（如 `v1.2.0-rc.1`）按预发布处理。
+
+### 原生镜像测试
+
+原生镜像（GraalVM Native Image）有两层测试，CI 与本地 `mvnw` 跑的是同一套：
+
+- **构建配置单测**（`mvnw test` 的一部分，CI 的「打包 JAR」任务里执行）：
+  `NativeRuntimeHintsTests` 守住实机验证过的具体运行时提示；`NativeImageBuildConfigurationTests` 按产物全量扫描 `target/classes`——
+  每个 Flyway 迁移、邮件模板、前端静态文件都被资源提示覆盖，每个项目类型的数组类型都已注册（Jackson 序列化不可变列表需要），
+  JNA 结构体 / 接口可反射与代理，所有 `RuntimeHintsRegistrar` 都被 `@ImportRuntimeHints` 引用，没有 Bean 使用会被 Spring AOT
+  在构建期固化的 `@ConditionalOnProperty` / `@ConditionalOnExpression` / `@Profile`，当前平台的原生图片库已打包且只打包本平台的，
+  以及 `pom.xml` 的 native profile 仍带着运行时依赖的 `buildArgs`。
+- **行为测试**（`backend/src/test/java/cn/photolib/behavior/*BehaviorIT`，由 Failsafe 执行）：把打包好的制品当黑盒进程启动——
+  JAR 用 `java -jar`，原生镜像直接运行 `photolib` 可执行文件——给它一个临时的空 MySQL 库（跑完删除）和本地磁盘存储，
+  按生产方式（不开 `local` profile）经 HTTP 走一遍：健康检查、运行时决定的 Actuator 暴露、前端页面与静态资源、认证边界与中文错误信息、
+  管理员首次改密、账号 / 选题 / 需求状态流转、JPEG/PNG 上传并由原生图片库读尺寸生成预览、工时退回与确认、采用、XLSX 与 ZIP 导出、
+  按选题设置公式的工资计算与导出、站内通知、审计日志、管理面板指标。两种制品用同一组断言，JAR 能过而镜像不能过的就是原生镜像的行为差异。
+
+```bash
+cd backend
+# 对 JAR 跑行为测试（需要一个可建库删库的 MySQL 8，默认 jdbc:mysql://127.0.0.1:3306、root、空密码）
+./mvnw verify -Dphotolib.it.target=jar
+# 编出原生可执行文件并对它跑同一套行为测试（需要 GraalVM 25；Windows 需在 VS x64 开发者命令行里执行）
+./mvnw verify -Pnative -Dphotolib.it.target=native
+# 指定 MySQL；也可以用环境变量 PHOTOLIB_IT_DB_URL / PHOTOLIB_IT_DB_USERNAME / PHOTOLIB_IT_DB_PASSWORD
+./mvnw verify -Dphotolib.it.target=jar -Dphotolib.it.db.url=jdbc:mysql://127.0.0.1:3307 -Dphotolib.it.db.password=secret
+# 已有制品时只跑行为测试（不重新构建）；-Dphotolib.it.artifact=... 可指向任意 JAR / 可执行文件
+./mvnw failsafe:integration-test failsafe:verify -Dphotolib.it.target=native
+```
+
+其他开关：`-DskipUnitTests=true` 只跑行为测试，`-DskipNativeBuild=true` 复用已编好的原生可执行文件，
+`-Dphotolib.it.keepDatabase=true` 测试后保留数据库便于排查。被测进程的日志在 `backend/target/behavior-it/<制品>-<时间>/application.log`，
+它的工作目录是空目录，不会读到开发机上的 `backend/.env`；外部服务（OSS、企业微信、SMTP、统一认证）的环境变量也会被清掉。
 
 发布一个版本只需推 tag：
 

@@ -25,6 +25,14 @@ Backend (`cd backend`, use `.\mvnw.cmd` on Windows / `./mvnw` on macOS/Linux):
 ```
 `clean package` runs `npm ci` + the React production build via a Maven-managed Node (no global Node needed) and writes `dist/` into the JAR's `static` dir.
 
+GraalVM native image (see README §原生镜像测试): `NativeImageBuildConfigurationTests` / `NativeRuntimeHintsTests` are plain unit tests. The black-box behavior suite (`cn.photolib.behavior.*BehaviorIT`, Failsafe) starts the packaged artifact against a throwaway MySQL database and runs identical assertions for the JAR and the native executable:
+```powershell
+.\mvnw.cmd verify -Dphotolib.it.target=jar                 # JAR (MySQL 8 at jdbc:mysql://127.0.0.1:3306 root/empty by default)
+.\mvnw.cmd verify -Pnative -Dphotolib.it.target=native     # build native image, then same suite (GraalVM 25; VS x64 dev prompt on Windows)
+# -Dphotolib.it.db.url/username/password, -DskipUnitTests=true, -DskipNativeBuild=true, -Dphotolib.it.artifact=<path>
+```
+When adding a feature that the native image could break (reflection, resources, JNA, ServiceLoader, Locale), add an assertion to a `*BehaviorIT` so both artifacts are checked.
+
 Full end-to-end business-flow QA (permissions/state transitions): `.\scripts\qa_full_flow.ps1` — never point it at prod DB, real OSS, or real mail recipients.
 
 Requires Node 20+, Java 21, MySQL 8. Local backend needs a `backend/.env` with `SPRING_PROFILES_ACTIVE=local` (disk storage instead of OSS) — see README §本地运行.

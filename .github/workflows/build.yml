@@ -83,8 +83,25 @@ jobs:
     name: 打包 JAR
     runs-on: ubuntu-latest
     # 原生组件要现编译 libjpeg-turbo + zig 包装层（Windows/Linux 两个目标），
-    # 再加上前端构建和后端测试，冷缓存时耗时较长。
-    timeout-minutes: 60
+    # 再加上前端构建、后端测试和对 JAR 的行为测试，冷缓存时耗时较长。
+    timeout-minutes: 75
+    # 行为测试把打好的制品当黑盒进程启动，需要一个真实的 MySQL 8（每次运行建一个临时库，跑完删掉）。
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: photolib-it
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pphotolib-it --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      PHOTOLIB_IT_DB_URL: jdbc:mysql://127.0.0.1:3306
+      PHOTOLIB_IT_DB_USERNAME: root
+      PHOTOLIB_IT_DB_PASSWORD: photolib-it
     steps:
       - uses: actions/checkout@v4
 
@@ -159,11 +176,13 @@ jobs:
           ninja --version
           nasm -v
 
-      # clean package 会顺带跑后端测试（H2 内存库，不连 MySQL/OSS）、
-      # 构建 React 前端并写入 JAR 的 static 目录、编译两套原生图片组件。
-      - name: 构建并测试
+      # clean verify 会顺带跑后端测试（H2 内存库，不连 MySQL/OSS；其中 NativeImageBuildConfigurationTests /
+      # NativeRuntimeHintsTests 是原生镜像构建配置的单测）、构建 React 前端并写入 JAR 的 static 目录、
+      # 编译两套原生图片组件；打包后再用 java -jar 启动 JAR，跑 *BehaviorIT 行为测试。
+      # package-native job 对原生可执行文件跑的是同一套行为测试。
+      - name: 构建、测试并对 JAR 跑行为测试
         working-directory: backend
-        run: ./mvnw --batch-mode --no-transfer-progress clean package
+        run: ./mvnw --batch-mode --no-transfer-progress clean verify -Dphotolib.it.target=jar
 
       - name: 校验 JAR 内容
         run: |
@@ -185,7 +204,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: surefire-reports
-          path: backend/target/surefire-reports/
+          path: |
+            backend/target/surefire-reports/
+            backend/target/failsafe-reports/
+            backend/target/behavior-it/**/application.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -200,8 +222,25 @@ jobs:
   package-native:
     name: 构建原生二进制
     runs-on: ubuntu-latest
-    # GraalVM Native Image 需先完成前端构建与原生图片库编译，再执行 AOT 与静态编译。
-    timeout-minutes: 60
+    # GraalVM Native Image 需先完成前端构建与原生图片库编译，再执行 AOT 与静态编译，最后跑行为测试。
+    timeout-minutes: 75
+    # 与 package job 相同的 MySQL：对原生可执行文件跑同一套行为测试。
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: photolib-it
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pphotolib-it --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      PHOTOLIB_IT_DB_URL: jdbc:mysql://127.0.0.1:3306
+      PHOTOLIB_IT_DB_USERNAME: root
+      PHOTOLIB_IT_DB_PASSWORD: photolib-it
     steps:
       - uses: actions/checkout@v4
 
@@ -353,6 +392,27 @@ jobs:
           tar -czf photolib-native-linux-x86_64.tar.gz photolib "${companions[@]}"
           ls -lh photolib-native-linux-x86_64.tar.gz
           tar -tzvf photolib-native-linux-x86_64.tar.gz
+
+      # 在宿主机上启动容器里链接好的原生可执行文件（glibc 2.28 的产物在更新的 glibc 上照常运行），
+      # 跑与 package job 对 JAR 完全相同的 *BehaviorIT。测试类已在上面的 package 步骤编译好，
+      # 这里只调 failsafe，不重新构建。
+      - name: 对原生可执行文件跑行为测试
+        working-directory: backend
+        run: >-
+          ./mvnw --batch-mode --no-transfer-progress
+          -Dphotolib.it.target=native -DskipNativeBuild=true
+          failsafe:integration-test failsafe:verify
+
+      - name: 上传原生行为测试报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-behavior-reports
+          path: |
+            backend/target/failsafe-reports/
+            backend/target/behavior-it/**/application.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: 上传原生发布包
         uses: actions/upload-artifact@v4
