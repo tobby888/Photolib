@@ -59,6 +59,7 @@ public class IdpAuthController {
     private final String clientSecret;
     private final boolean idpOnlyLogin;
     private HttpClient httpClient;
+    private IdpStudentIdDirectory studentIds;
 
     public IdpAuthController(
             AuthService authService,
@@ -99,6 +100,15 @@ public class IdpAuthController {
 
     void setHttpClient(HttpClient httpClient) {
         this.httpClient = httpClient;
+    }
+
+    /**
+     * 学号只存在统一认证中心：登录和同步时它返回的资料里带着学号（PhotoLib 被授权读取时），
+     * 交给 {@link IdpStudentIdDirectory} 记进内存缓存，不落 PhotoLib 的库。
+     */
+    @Autowired(required = false)
+    void setStudentIds(IdpStudentIdDirectory studentIds) {
+        this.studentIds = studentIds;
     }
 
     public boolean isEnabled() {
@@ -214,6 +224,7 @@ public class IdpAuthController {
                 UserService.IdpUserProfile profile = parseUserProfile(item);
                 if (StringUtils.hasText(profile.username())) {
                     userService.syncFromIdp(profile);
+                    if (studentIds != null) studentIds.remember(profile.sub(), item);
                     count++;
                 }
             }
@@ -256,6 +267,7 @@ public class IdpAuthController {
             if (!StringUtils.hasText(profile.sub()) || !StringUtils.hasText(profile.username())) {
                 throw new BusinessException(ErrorCode.UNAUTHORIZED, "统一认证中心返回的账号身份不完整");
             }
+            if (studentIds != null) studentIds.remember(profile.sub(), userNode);
             return profile;
         } catch (BusinessException ex) {
             throw ex;
