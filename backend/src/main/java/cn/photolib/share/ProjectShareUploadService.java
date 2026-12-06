@@ -352,14 +352,8 @@ public class ProjectShareUploadService {
      * 数量与长度仍由 {@link PhotoTags#normalize} 兜住。</p>
      */
     private List<String> guestTags(List<String> requested) {
-        if (requested == null || requested.isEmpty()) return List.of();
-        List<String> tags = PhotoTags.normalize(requested);
-        List<String> reserved = tags.stream().filter(PhotoTags::isReserved).toList();
-        if (!reserved.isEmpty()) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
-                    "不能使用保留标签：" + String.join("、", reserved));
-        }
-        return tags;
+        // 与开放项目上传页同一条规则（OpenProjectUploadService），抽在 PhotoTags 里只此一份。
+        return PhotoTags.uploaderTags(requested);
     }
 
     /** 回给访客的是除保留标签之外的全部：保留标签是选片人的结论，他既改不了，也没有理由看到。 */

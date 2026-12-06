@@ -223,6 +223,7 @@ public class BatchUploadService {
         batch.setProjectId(request.projectId());
         batch.setCreatedBy(request.createdBy());
         batch.setShareLinkId(request.shareLinkId());
+        batch.setOpenProjectUpload(request.openProjectUpload());
         batch.setStatus(BatchStatus.UPLOADING);
         batch.setTotalCount(0);
         batch.setSuccessCount(0);
@@ -464,7 +465,8 @@ public class BatchUploadService {
         // 上传链接开的批次不受预设限制：访客可以用预设以外的标签（AGENTS §2.21.3，2026-10 起），
         // 保留标签由 ProjectShareUploadService.guestTags 在进来之前就拒了。单张上传那条路
         // 本来就没有这道预设校验，ZIP 这条以前漏改，带着自定义标签的压缩包会整包被拒。
-        if (batch.getShareLinkId() == null) {
+        // 开放项目上传页开的批次同理：上传者传的是自己的图，标签规则与上传链接同一份（PhotoTags.uploaderTags）。
+        if (batch.getShareLinkId() == null && !Boolean.TRUE.equals(batch.getOpenProjectUpload())) {
             projectService.requireAllowedPhotoTags(batch.getProjectId(), tags);
         }
         return tags;
@@ -523,6 +525,11 @@ public class BatchUploadService {
     private PhotoUploadBatchEntity requireOwned(String id, AuthenticatedUser user) {
         PhotoUploadBatchEntity batch = batchMapper.selectById(id);
         if (batch == null) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "上传批次不存在");
+        if (Boolean.TRUE.equals(batch.getOpenProjectUpload())) {
+            // 站内批量上传可以从通讯录任选拍摄者；开放项目上传的批次只能记在开批次的本人名下，
+            // 所以只能回到开放项目上传页继续，管理员也不例外。
+            throw new BusinessException(ErrorCode.FORBIDDEN, "这个批次来自开放项目上传页，请在那里继续");
+        }
         if (!batch.getCreatedBy().equals(user.id()) && !user.isAdministrator()) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "无权访问该上传批次");
         }
@@ -659,7 +666,12 @@ public class BatchUploadService {
                               Long archiveSize, List<FileSpec> files) {}
     /** 中立的 ZIP 批次建立参数；{@code shareLinkId} 非空表示这是一条上传链接开的批次。 */
     public record ZipBatch(Long requestId, Long projectId, Long createdBy, Long shareLinkId,
-                           String archiveFileName, Long archiveSize) {}
+                           String archiveFileName, Long archiveSize, boolean openProjectUpload) {
+        public ZipBatch(Long requestId, Long projectId, Long createdBy, Long shareLinkId,
+                        String archiveFileName, Long archiveSize) {
+            this(requestId, projectId, createdBy, shareLinkId, archiveFileName, archiveSize, false);
+        }
+    }
     /**
      * 一个批次里所有照片共用的那份信息。拍摄者姓名/学号是快照，不落 contactId。
      *
