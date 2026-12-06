@@ -299,11 +299,14 @@ type BatchItemStatus = 'UPLOADING' | 'WAITING_METADATA' | 'PROCESSING' | 'SUCCEE
   "enabled": true,
   "mustChangePassword": false,
   "avatarUrl": "/api/v1/users/2012345678901234567/avatar?v=3",
+  "idpLinked": true,
   "createdAt": "2026-07-24T10:00:00",
   "updatedAt": "2026-07-24T10:00:00",
   "version": 3
 }
 ```
+
+`idpLinked` 为 `true` 表示账号关联了统一认证中心（PhotolibIdp）的账号：登录账号、显示姓名、邮箱、手机、企业微信 UserID 和启用状态以认证中心为准，会被自动同步覆盖（见 6.1「统一认证中心账号同步」），客户端应把这些字段显示为只读。
 
 `avatarUrl` 可空。非空值指向受鉴权的头像读取接口，并带有用于缓存更新的 `v` revision 查询参数；它不会暴露对象存储 key。值为 `null` 时表示用户没有自定义头像，现有 Web 客户端使用 Ant Design 的 `UserOutlined` 作为默认头像。
 
@@ -703,6 +706,36 @@ function parseTags(value?: string | null): string[] {
 ```
 
 更新、停用、重置密码、修改密码和删除账号会按相应规则撤销会话。不能删除当前登录账号，也不能停用或删除唯一仍启用的管理员。删除账号会保留历史业务引用，但释放原用户名、邮箱和企业微信 UserID，以后可重新创建同名账号并绑定同一个 UserID。
+
+#### 统一认证中心账号同步
+
+接入统一认证中心后，账号资料由 PhotoLib 后端从认证中心拉取（`GET /api/v1/oauth/users`，客户端凭证），无需管理员手动操作：
+
+- 定时：默认每 5 分钟一次，`photolib.idp.user-sync-delay-ms` 可调，`photolib.idp.user-sync-enabled=false` 关闭；
+- 管理员打开账号管理页时：`POST /auth/idp/sync/refresh`，距上次拉取（成功或失败）超过一分钟才真正拉取，拉取失败只体现在返回的状态里，不报错；不记操作日志；
+- 管理员手动「立即同步」：`POST /auth/idp/sync`，整批拉取失败时返回 `409 RESOURCE_STATE_CONFLICT`，记操作日志。
+
+`GET /auth/idp/sync` 只返回当前状态。三个接口都要求管理员（并通过两步验证的二次确认），返回同一个结构：
+
+```json
+{
+  "enabled": true,
+  "lastAttemptAt": "2026-12-06T09:05:00Z",
+  "lastSyncedAt": "2026-12-06T09:05:00Z",
+  "lastError": null,
+  "synced": 42,
+  "skipped": 1,
+  "problems": ["zhangsan：登录账号、邮箱或企业微信 UserID 与 PhotoLib 里的其他账号重复"],
+  "studentIdReleased": true,
+  "studentIds": { "2012345678901234567": "S2023001" }
+}
+```
+
+- 拉取失败时 `lastError` 给出原因，`lastSyncedAt`、`studentIds` 等保留上次成功的结果。
+- 单个账号写入失败（如企业微信 UserID 与另一个本地账号重复）只跳过该账号，计入 `skipped` / `problems`（最多 20 条），不影响其他账号。
+- 在 PhotoLib 删除过的认证中心账号不会被同步重新创建；本人再通过认证中心登录会得到 `403 FORBIDDEN`。
+- 学号只存在认证中心，`studentIds` 以 PhotoLib 账号 id 为键，没登记学号的账号不出现；认证中心没有把学号开放给 PhotoLib 时 `studentIdReleased` 为 `false`。
+- 时间字段是带 `Z` 的 UTC 时间。
 
 #### 用户头像
 
