@@ -1,11 +1,14 @@
 import type { CreatorProfile } from './types'
 
-/** 创建人资料里的一行。`href` 有值时渲染成可点的链接（拨号、发邮件）。 */
+export type CreatorDetailKey = 'username' | 'group' | 'campuses' | 'phone' | 'email' | 'createdAt'
+
+/** 创建人资料里的一行。`href` 有值时渲染成可点的链接（拨号、发邮件）；`empty` 表示该项未登记。 */
 export interface CreatorDetailItem {
-  key: string
+  key: CreatorDetailKey
   label: string
   value: string
   href?: string
+  empty?: boolean
 }
 
 const EMPTY = '未填写'
@@ -23,14 +26,16 @@ export function creatorHeading(creator: CreatorProfile): string {
 export function creatorDetailItems(creator: CreatorProfile, createdAt?: string | null): CreatorDetailItem[] {
   const items: CreatorDetailItem[] = []
   if (!creator.deleted) {
+    const username = creator.username?.trim()
+    const group = creator.permissionGroupName?.trim()
     const phone = creator.phone?.trim()
     const email = creator.email?.trim()
     items.push(
-      { key: 'username', label: '账号', value: creator.username || EMPTY },
-      { key: 'group', label: '权限组', value: creator.permissionGroupName || EMPTY },
+      { key: 'username', label: '账号', value: username || EMPTY, empty: !username },
+      { key: 'group', label: '权限组', value: group || EMPTY, empty: !group },
       { key: 'campuses', label: '授权校区', value: creator.campusNames?.length ? creator.campusNames.join('、') : '不限校区' },
-      { key: 'phone', label: '手机', value: phone || EMPTY, href: phone ? `tel:${phone}` : undefined },
-      { key: 'email', label: '邮箱', value: email || EMPTY, href: email ? `mailto:${email}` : undefined },
+      { key: 'phone', label: '手机', value: phone || EMPTY, href: phone ? `tel:${phone}` : undefined, empty: !phone },
+      { key: 'email', label: '邮箱', value: email || EMPTY, href: email ? `mailto:${email}` : undefined, empty: !email },
     )
   }
   if (createdAt) items.push({ key: 'createdAt', label: '创建时间', value: formatCreatedAt(createdAt) })
