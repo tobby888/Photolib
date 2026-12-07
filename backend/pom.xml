@@ -295,6 +295,104 @@
                 </plugins>
             </build>
         </profile>
+        <!--
+          行为测试：把打包好的制品当黑盒进程启动（连一个临时 MySQL 库、本地磁盘存储），
+          跑 src/test/java/cn/photolib/behavior 下的 *BehaviorIT。JAR 与原生可执行文件走同一套断言。
+          用 -Dphotolib.it.target=jar|native 激活；MySQL 用 -Dphotolib.it.db.url / username / password 指定
+          （默认 jdbc:mysql://127.0.0.1:3306、root、空密码，账号要能建库删库）。
+
+            ./mvnw verify -Dphotolib.it.target=jar
+            ./mvnw verify -Pnative -Dphotolib.it.target=native     # 先编出原生可执行文件再测
+
+          已有制品时只跑行为测试（例如 CI 在容器里编好了原生文件）：
+            ./mvnw failsafe:integration-test failsafe:verify -Dphotolib.it.target=native
+        -->
+        <profile>
+            <id>behavior-tests</id>
+            <activation>
+                <property>
+                    <name>photolib.it.target</name>
+                </property>
+            </activation>
+            <properties>
+                <!-- 留空表示交给测试按 PHOTOLIB_IT_* 环境变量或默认值决定。 -->
+                <photolib.it.artifact/>
+                <photolib.it.db.url/>
+                <photolib.it.db.username/>
+                <photolib.it.db.password/>
+                <photolib.it.keepDatabase>false</photolib.it.keepDatabase>
+                <skipUnitTests>false</skipUnitTests>
+            </properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <skipTests>${skipUnitTests}</skipTests>
+                        </configuration>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-failsafe-plugin</artifactId>
+                        <executions>
+                            <!-- 与 spring-boot-starter-parent 里声明的 default 执行合并，避免跑两遍。 -->
+                            <execution>
+                                <id>default</id>
+                                <goals>
+                                    <goal>integration-test</goal>
+                                    <goal>verify</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                        <configuration>
+                            <!-- 用编译目录而不是 repackage 之后的可执行 JAR 作为测试类路径。 -->
+                            <classesDirectory>${project.build.outputDirectory}</classesDirectory>
+                            <includes>
+                                <include>**/*BehaviorIT.java</include>
+                            </includes>
+                            <systemPropertyVariables>
+                                <photolib.it.target>${photolib.it.target}</photolib.it.target>
+                                <photolib.it.artifact>${photolib.it.artifact}</photolib.it.artifact>
+                                <photolib.it.buildDirectory>${project.build.directory}</photolib.it.buildDirectory>
+                                <photolib.it.db.url>${photolib.it.db.url}</photolib.it.db.url>
+                                <photolib.it.db.username>${photolib.it.db.username}</photolib.it.db.username>
+                                <photolib.it.db.password>${photolib.it.db.password}</photolib.it.db.password>
+                                <photolib.it.keepDatabase>${photolib.it.keepDatabase}</photolib.it.keepDatabase>
+                            </systemPropertyVariables>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <!-- -Dphotolib.it.target=native：在 package 阶段编出原生可执行文件供行为测试使用（需同时 -Pnative）。
+             制品已存在时加 -DskipNativeBuild=true 跳过编译。 -->
+        <profile>
+            <id>behavior-tests-native</id>
+            <activation>
+                <property>
+                    <name>photolib.it.target</name>
+                    <value>native</value>
+                </property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.graalvm.buildtools</groupId>
+                        <artifactId>native-maven-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>behavior-tests-native-image</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>compile-no-fork</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
         <profile>
             <id>native-images-windows</id>
             <activation>
