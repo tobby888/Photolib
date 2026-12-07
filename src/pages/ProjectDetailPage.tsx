@@ -24,6 +24,7 @@ import { ContentFitTable } from '../ContentFitTable'
 import { useLoad, useRefreshOnResume, useStableCallback } from '../hooks'
 import MarkdownEditor from '../MarkdownEditor'
 import MarkdownRenderer, { markdownExcerpt } from '../MarkdownRenderer'
+import CreatorCard from '../CreatorCard'
 import RequestAssigneeSelect from '../RequestAssigneeSelect'
 import { preparePhotoBatchDownload } from '../photoBatchDownload'
 import { hasAnyPermission, hasPermission } from '../permissions'
@@ -906,6 +907,8 @@ export default function ProjectDetailPage() {
         <Col xs={12} lg={6}><Card><Statistic title="已采纳" value={project.adoptionCount || 0} prefix={<CheckCircleOutlined />} /></Card></Col>
         <Col xs={12} lg={6}><Card><Statistic title="当前版本" value={project.version} prefix={<CameraOutlined />} /></Card></Col>
       </Row>
+
+      <CreatorCard title="选题创建人" creator={project.creator} createdAt={project.createdAt} />
 
       <Card className={`state-guide state-${project.status.toLowerCase()}`}>
         <div>

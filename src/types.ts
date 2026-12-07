@@ -156,6 +156,24 @@ export interface ProjectSelector {
   username: string
 }
 
+/**
+ * 选题、需求的创建人资料（后端 CreatorProfileService）。对所有能打开详情的人都一样，含手机和邮箱。
+ * `deleted` 为 true 时创建人的账号已被删除，只剩 `id`。
+ */
+export interface CreatorProfile {
+  id: EntityId
+  displayName?: string | null
+  username?: string | null
+  avatarUrl?: string | null
+  /** 创建人当前所在的权限组。 */
+  permissionGroupName?: string | null
+  /** 创建人当前的授权校区；全局范围的账号通常为空。 */
+  campusNames?: string[]
+  phone?: string | null
+  email?: string | null
+  deleted: boolean
+}
+
 export interface Project extends BaseEntity {
   title: string
   description: string
@@ -179,6 +197,8 @@ export interface Project extends BaseEntity {
   canManageSelection?: boolean
   /** 相册里打了 deprecated 的图片数。 */
   deprecatedCount?: number
+  /** 创建人资料，只在选题详情里返回。 */
+  creator?: CreatorProfile | null
 }
 
 /** 选片页的图片。比 {@link Photo} 少：没有学号、上传者和校区。 */
@@ -255,6 +275,8 @@ export interface PhotoRequest extends BaseEntity {
   returnReason?: string | null
   returnedBy?: EntityId | null
   returnedAt?: string | null
+  /** 创建人资料，只在需求详情（GET /requests/{id}）里返回。 */
+  creator?: CreatorProfile | null
 }
 
 export interface AssignableUser {
