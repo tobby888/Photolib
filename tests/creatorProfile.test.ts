@@ -28,13 +28,28 @@ test('创建人卡片展示全部资料，联系方式可以直接点', () => {
   assert.equal(items.find(item => item.key === 'email')?.href, 'mailto:creator@example.test')
 })
 
-test('没登记的字段显示「未填写」，不留链接', () => {
+test('没登记的字段显示「未填写」，不留链接，并标记为空值以便弱化展示', () => {
   const items = creatorDetailItems({ ...creator, phone: '  ', email: null, campusNames: [] })
   assert.equal(items.find(item => item.key === 'phone')?.value, '未填写')
   assert.equal(items.find(item => item.key === 'phone')?.href, undefined)
+  assert.equal(items.find(item => item.key === 'phone')?.empty, true)
   assert.equal(items.find(item => item.key === 'email')?.value, '未填写')
+  assert.equal(items.find(item => item.key === 'email')?.empty, true)
+  assert.equal(items.find(item => item.key === 'username')?.empty, false)
   assert.equal(items.find(item => item.key === 'campuses')?.value, '不限校区')
   assert.equal(items.some(item => item.key === 'createdAt'), false)
+})
+
+test('创建人卡片使用自适应网格与自然换行，不退回 Space + Descriptions + break-all 挤压排版', async () => {
+  const stripComments = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*/g, '')
+  const card = stripComments(await read('CreatorCard.tsx'))
+  const styles = stripComments(await read('styles.css'))
+  assert.doesNotMatch(card, /<Descriptions\b/)
+  assert.doesNotMatch(card, /<Space\b[^>]*\bwrap\b/)
+  assert.match(card, /className=\{`creator-card-grid/)
+  assert.doesNotMatch(styles, /\.creator-card\b[^}]*word-break:\s*break-all/)
+  assert.match(styles, /\.creator-card-grid\s*\{[^}]*repeat\(3,\s*minmax\(0,\s*1fr\)\)/)
+  assert.match(styles, /\.creator-card-value\s*\{[^}]*overflow-wrap:\s*anywhere/)
 })
 
 test('标题：姓名优先，没有姓名用账号，账号删了给出 id', () => {

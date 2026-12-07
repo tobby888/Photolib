@@ -238,9 +238,6 @@ button, input, textarea, select { font-family: inherit; }
 .project-photo-gallery > .ant-card-head .ant-card-head-title { flex: 1 0 auto; }
 .project-photo-gallery > .ant-card-head .ant-card-extra { margin-inline-start: auto; }
 .state-guide { margin-bottom: 16px; overflow: hidden; }
-/* 选题详情、需求详情上的创建人卡片（CreatorCard）。 */
-.creator-card { margin-bottom: 16px; }
-.creator-card .ant-descriptions-item-content { word-break: break-all; }
 .state-guide .ant-card-body { display: flex; align-items: center; justify-content: space-between; gap: 30px; padding: 24px 28px; }
 .state-guide h4 { margin: 5px 0 3px; }
 .state-guide p { margin: 0; color: #68736f; }
@@ -3683,4 +3680,155 @@ body {
   font-size: 12px;
   color: #fff;
   background: rgba(0, 0, 0, .55);
+}
+
+/* 选题详情、需求详情上的创建人卡片（CreatorCard）。放在 Sky Archive 主题层之后，
+   避免被主题的通用 `.ant-card` 规则覆盖；网格用 `minmax(0, 1fr)` 防止长邮箱撑爆或挤压列宽。 */
+.creator-card {
+  margin-bottom: 16px;
+  overflow: hidden;
+}
+.creator-card .ant-card-body {
+  padding: 20px 24px;
+}
+.creator-card-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.creator-card-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.creator-card .creator-card-avatar.ant-avatar {
+  flex: 0 0 auto;
+  color: var(--porcelain-blue, #4682B4);
+  background: var(--sky-mist, #E0FFFF);
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px var(--sky-powder, #B0E0E6), 0 6px 16px rgba(70, 130, 180, .14);
+}
+.creator-card.is-deleted .creator-card-avatar.ant-avatar {
+  color: var(--porcelain-muted, #60798a);
+  background: rgba(96, 121, 138, .12);
+  box-shadow: 0 0 0 1px var(--porcelain-rule, rgba(70, 130, 180, .2));
+}
+.creator-card-identity {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.creator-card-eyebrow {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--porcelain-blue, #4682B4);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: .04em;
+}
+.creator-card-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.creator-card h5.creator-card-name.ant-typography {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.35;
+  color: var(--porcelain-ink, #20384b);
+  overflow-wrap: anywhere;
+}
+.creator-card.is-deleted h5.creator-card-name.ant-typography {
+  color: var(--porcelain-muted, #60798a);
+}
+.creator-card .creator-card-role-tag.ant-tag {
+  margin-inline-end: 0;
+  font-weight: 500;
+}
+.creator-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin: 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--porcelain-rule, rgba(70, 130, 180, .2));
+}
+.creator-card-grid.is-single {
+  grid-template-columns: minmax(0, 320px);
+}
+.creator-card-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 14px;
+  border: 1px solid rgba(176, 224, 230, .55);
+  border-radius: 10px;
+  background: rgba(224, 255, 255, .36);
+}
+.creator-card-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--porcelain-muted, #60798a);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.creator-card-label .anticon {
+  color: var(--porcelain-blue, #4682B4);
+  font-size: 12px;
+  opacity: .85;
+}
+.creator-card-value {
+  margin: 0;
+  color: var(--porcelain-ink, #20384b);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.creator-card-field-phone .creator-card-value,
+.creator-card-field-createdAt .creator-card-value {
+  font-variant-numeric: tabular-nums;
+}
+.creator-card-field.is-empty .creator-card-value {
+  color: var(--porcelain-muted, #60798a);
+  font-weight: 400;
+}
+.creator-card a.creator-card-link.ant-typography {
+  color: var(--porcelain-blue, #4682B4);
+  font-weight: 500;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.creator-card a.creator-card-link.ant-typography:hover {
+  color: var(--porcelain-blue-dark, #315f86);
+  text-decoration: underline;
+}
+@media (max-width: 1024px) {
+  .creator-card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .creator-card .ant-card-body {
+    padding: 16px;
+  }
+  .creator-card-grid,
+  .creator-card-grid.is-single {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding-top: 12px;
+  }
+  .creator-card-field {
+    padding: 8px 12px;
+  }
 }
