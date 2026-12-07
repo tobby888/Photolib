@@ -8,6 +8,7 @@ import cn.photolib.common.api.PageResponse;
 import cn.photolib.request.model.PhotoRequestEntity;
 import cn.photolib.request.model.RequestParticipantEntity;
 import cn.photolib.request.model.RequestStatus;
+import cn.photolib.user.CreatorProfileService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import lombok.RequiredArgsConstructor;
@@ -22,6 +23,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class RequestController {
     private final RequestService service;
+    private final CreatorProfileService creators;
 
     @AuditAction("新建需求")
     @PostMapping("/projects/{projectId}/requests")
@@ -71,7 +73,9 @@ public class RequestController {
     @PreAuthorize("hasAuthority('REQUEST_VIEW')")
     ApiResponse<PhotoRequestEntity> get(@PathVariable Long id,
                                         @AuthenticationPrincipal AuthenticatedUser user) {
-        return ApiResponse.ok(service.get(id, user));
+        PhotoRequestEntity request = service.get(id, user);
+        request.setCreator(creators.of(request.getCreatedBy(), user));
+        return ApiResponse.ok(request);
     }
 
     @AuditAction("修改需求")

@@ -458,6 +458,35 @@ class OpenProjectUploadTests {
                 .hasMessageContaining("开放项目上传页");
     }
 
+    // ------------------------------------------------------------------ 与结束选题互不相干
+
+    @Test
+    void theOpenUploadPermissionAloneCannotEndTheProject() {
+        int version = projectService.get(project.getId()).getVersion();
+
+        assertThatThrownBy(() -> projectService.changeStatus(project.getId(), ProjectStatus.COMPLETED, version, member))
+                .satisfies(thrown -> assertCode(thrown, ErrorCode.FORBIDDEN));
+        assertThat(projectService.get(project.getId()).getStatus()).isEqualTo(ProjectStatus.ACTIVE);
+    }
+
+    @Test
+    void withBothPermissionsAMemberUploadsDeclaresHoursAndEndsSomeoneElsesProject() {
+        AuthenticatedUser both = new AuthenticatedUser(MEMBER_ID, "open-member", "李开放", UserRole.MINISTER, null,
+                false, 31L, "OPEN_UPLOADER", "开放上传", DataScope.GLOBAL,
+                Set.of(PermissionCode.PROJECT_OPEN_UPLOAD, PermissionCode.PROJECT_VIEW_ALL,
+                        PermissionCode.PROJECT_COMPLETE), Set.of());
+        assertThat(project.getCreatedBy()).isEqualTo(MINISTER_ID);
+
+        handIn(both, "8", List.of());
+        OpenProjectUploadService.OwnWorklog worklog = service.declareWorklog(both, project.getId(),
+                new OpenProjectUploadService.WorklogDeclaration(LocalDate.now().minusDays(1), 60, 30, null));
+        assertThat(String.valueOf(worklog.status())).isEqualTo("SUBMITTED");
+
+        ProjectEntity ended = projectService.changeStatus(project.getId(), ProjectStatus.COMPLETED,
+                projectService.get(project.getId()).getVersion(), both);
+        assertThat(ended.getStatus()).isEqualTo(ProjectStatus.COMPLETED);
+    }
+
     private List<Long> worklogIds(AuthenticatedUser principal, WorklogSource source, Long projectId) {
         return worklogService.list(1, 100,
                         new WorklogService.ListFilter(null, projectId, null, null, null, null, null, null, source),

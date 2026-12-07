@@ -22,6 +22,7 @@ import { DataState, StatusTag, PhotoStatusTag } from '../components'
 import { useLoad, useRefreshOnResume } from '../hooks'
 import type { Campus, CampusMember, EntityId, PageData, Photo, PhotoRequest, Project, TagOptions } from '../types'
 import MarkdownRenderer from '../MarkdownRenderer'
+import CreatorCard from '../CreatorCard'
 import { photoTitleFromFileName } from '../photoTitle'
 import { hasPermission } from '../permissions'
 import PreviewPhoto from '../PreviewPhoto'
@@ -320,6 +321,8 @@ export default function RequestDeliveryPage() {
         <Col xs={12} md={8}><Statistic title="剩余时间"
           value={dayjs(request.deadline).isBefore(dayjs()) ? '已截止' : `${Math.max(1, dayjs(request.deadline).diff(dayjs(), 'day'))} 天`} /></Col>
       </Row>
+
+      <CreatorCard title="需求创建人" creator={request.creator} createdAt={request.createdAt} />
 
       <Row gutter={[20, 20]}>
         <Col xs={24} xl={canUpload ? 15 : 24}>

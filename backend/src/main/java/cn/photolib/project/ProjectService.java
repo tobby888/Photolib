@@ -19,6 +19,7 @@ import cn.photolib.project.model.ProjectSelectorEntity;
 import cn.photolib.project.model.ProjectStatus;
 import cn.photolib.project.model.ProjectType;
 import cn.photolib.permission.PermissionCode;
+import cn.photolib.user.CreatorProfileService;
 import cn.photolib.user.mapper.UserMapper;
 import cn.photolib.user.model.UserEntity;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
@@ -43,6 +44,7 @@ public class ProjectService {
     private final ProjectPinMapper pinMapper;
     private final UserMapper userMapper;
     private final NotificationService notifications;
+    private final CreatorProfileService creators;
     private final JdbcClient jdbc;
 
     @Transactional
@@ -199,7 +201,8 @@ public class ProjectService {
                 canManageSelection(project, user),
                 deprecatedPhotoCount(id),
                 isPinned(id, user.id()),
-                Boolean.TRUE.equals(project.getPublicPhotosOnly()));
+                Boolean.TRUE.equals(project.getPublicPhotosOnly()),
+                creators.of(project.getCreatedBy(), user));
     }
 
     /** 存量行的 {@code type} 可能是 {@code NULL}（迁移之前建的选题），一律按创作选题看待。 */
@@ -338,12 +341,29 @@ public class ProjectService {
         }
     }
 
+    /**
+     * 选题状态流转。
+     *
+     * <p>结束选题（{@code ACTIVE -> COMPLETED}）只看 {@link PermissionCode#PROJECT_COMPLETE}：持有它的人
+     * 可以结束任何一个自己看得见的选题，不要求是创建人——部长之间经常替彼此收尾，以前这里套着
+     * 「创建人或管理员」，有权限的人点了按钮也只会得到 403「无权修改该项目」。可见范围照旧：
+     * 只看接到的选题的账号，结束不了没参与过的选题。</p>
+     *
+     * <p>启动和取消仍然是 {@link PermissionCode#PROJECT_CREATE} + 创建人或管理员，与编辑、删除一致。</p>
+     */
     @Transactional
     public ProjectEntity changeStatus(Long id, ProjectStatus target, int version, AuthenticatedUser user) {
-        requirePermission(user, target == ProjectStatus.COMPLETED
-                ? PermissionCode.PROJECT_COMPLETE : PermissionCode.PROJECT_CREATE);
+        boolean completing = target == ProjectStatus.COMPLETED;
+        requirePermission(user, completing ? PermissionCode.PROJECT_COMPLETE : PermissionCode.PROJECT_CREATE);
         ProjectEntity project = get(id);
-        requireOwnerOrAdmin(project, user);
+        if (completing) {
+            if (!isOwnerOrAdmin(project, user)) {
+                requireViewPermission(user);
+                requireVisible(project, user);
+            }
+        } else {
+            requireOwnerOrAdmin(project, user);
+        }
         boolean allowed = switch (project.getStatus()) {
             case DRAFT -> target == ProjectStatus.ACTIVE || target == ProjectStatus.CANCELLED;
             case ACTIVE -> target == ProjectStatus.COMPLETED || target == ProjectStatus.CANCELLED;
@@ -590,9 +610,13 @@ public class ProjectService {
     }
 
     private void requireOwnerOrAdmin(ProjectEntity project, AuthenticatedUser user) {
-        if (!project.getCreatedBy().equals(user.id()) && !user.isAdministrator()) {
+        if (!isOwnerOrAdmin(project, user)) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "无权修改该项目");
         }
+    }
+
+    private static boolean isOwnerOrAdmin(ProjectEntity project, AuthenticatedUser user) {
+        return project.getCreatedBy().equals(user.id()) || user.isAdministrator();
     }
 
     public ProjectEntity getVisible(Long id, AuthenticatedUser user) {
@@ -898,13 +922,15 @@ public class ProjectService {
      * @param deprecatedCount 相册里打了 {@code deprecated} 的图片数（含已被引的，前端按需提示）
      * @param pinned         当前账号有没有置顶这个选题
      * @param publicPhotosOnly 仅接收公共照片（V75）
+     * @param creator        创建人资料，见 {@link CreatorProfileService}
      */
     public record ProjectDetail(Long id, String title, String description, ProjectStatus status,
                                 ProjectType type, Long createdBy, LocalDateTime createdAt,
                                 LocalDateTime updatedAt, Integer version, long requestCount,
                                 long photoCount, long adoptionCount, List<String> tags,
                                 List<Selector> selectors, boolean canSelect, boolean canManageSelection,
-                                long deprecatedCount, boolean pinned, boolean publicPhotosOnly) {
+                                long deprecatedCount, boolean pinned, boolean publicPhotosOnly,
+                                CreatorProfileService.CreatorProfile creator) {
     }
 
     public record Selector(Long userId, String displayName, String username) {

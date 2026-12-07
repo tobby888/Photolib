@@ -368,9 +368,25 @@ type BatchItemStatus = 'UPLOADING' | 'WAITING_METADATA' | 'PROCESSING' | 'SUCCEE
   "canSelect": false,
   "canManageSelection": false,
   "deprecatedCount": 0,
-  "publicPhotosOnly": false
+  "publicPhotosOnly": false,
+  "creator": {
+    "id": "...",
+    "displayName": "周创建",
+    "username": "zhou",
+    "avatarUrl": "/api/v1/users/.../avatar?v=3",
+    "permissionGroupName": "摄影部部长",
+    "campusNames": ["北校区"],
+    "phone": "138...",
+    "email": "zhou@example.com",
+    "deleted": false
+  }
 }
 ```
+
+`creator`：创建人资料（`CreatorProfileService`），`GET /requests/{id}` 上同名字段格式相同。
+能打开详情的人都能看到全部字段，包括手机和邮箱，**不看通讯录权限**。权限组和授权校区取创建人当前的，
+不是创建时的；全局范围的账号 `campusNames` 通常为空。没登记的字段为 `null`。创建人账号已被删除时
+只有 `id`，`deleted = true`。
 
 `publicPhotosOnly`（V75，`ProjectEntity` 上同名字段）：选题仅接收公共照片。`POST /projects` 与
 `PUT /projects/{id}` 都接受可选的 `publicPhotosOnly`，创建时省略为 `false`，更新时省略保留原值。
@@ -848,7 +864,11 @@ function parseTags(value?: string | null): string[] {
 
 ### 7.2 所有者与状态规则
 
-项目更新、状态变更和删除不仅检查角色，还要求当前用户是 `createdBy` 或 A。也就是说，M 不能修改另一位 M 创建的项目。
+项目更新、删除，以及启动（`DRAFT -> ACTIVE`）和取消，不仅检查权限，还要求当前用户是 `createdBy` 或 A。也就是说，M 不能修改、取消另一位 M 创建的项目。
+
+**结束选题（`ACTIVE -> COMPLETED`）例外**：只看 `PROJECT_COMPLETE`，不要求是创建人。持有它的人可以结束任何一个自己看得见的选题；
+只看接到的选题的账号（没有 `PROJECT_VIEW_ALL`）结束不了没参与过的选题，返回 `403`。这条与
+「向开放的项目上传图片和申报工时」（`PROJECT_OPEN_UPLOAD`）互不相干：只有后者的账号结束不了选题，两者都有的账号两件事都能做。
 
 允许的状态流转：
 
@@ -910,7 +930,7 @@ COMPLETED -> ACTIVE 仅管理员通过 /reopen
 | `POST /projects/{projectId}/requests` | A/M | `CreateRequest` | `PhotoRequestEntity`，固定为 `DRAFT` |
 | `POST /projects/{projectId}/requests/batch-publish` | A/M | `BatchPublishRequest` | `BatchPublishResult[]` |
 | `GET /requests` | A/M/C | 分页与筛选 | `PageData<PhotoRequestEntity>` |
-| `GET /requests/{id}` | A/M/C | — | `PhotoRequestEntity` |
+| `GET /requests/{id}` | A/M/C | — | `PhotoRequestEntity`，额外带 `creator`（创建人资料，格式见 §4.3） |
 | `PUT /requests/{id}` | A/M | `UpdateRequest` | `PhotoRequestEntity` |
 | `POST /requests/{id}/publish` | A/M | `{ version }` | `PhotoRequestEntity` |
 | `POST /requests/{id}/accept` | A/C | 无请求体 | `PhotoRequestEntity` |

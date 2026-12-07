@@ -1,6 +1,7 @@
 package cn.photolib.request.model;
 
 import cn.photolib.common.model.BaseEntity;
+import cn.photolib.user.CreatorProfileService;
 import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
@@ -32,4 +33,7 @@ public class PhotoRequestEntity extends BaseEntity {
     private String returnReason;
     private Long returnedBy;
     private LocalDateTime returnedAt;
+    /** 创建人资料；只有需求详情（{@code GET /requests/{id}}）会填，列表和写接口都是 null。 */
+    @TableField(exist = false)
+    private CreatorProfileService.CreatorProfile creator;
 }
