@@ -322,6 +322,10 @@ body {
   isolation: isolate;
   overflow: hidden;
 }
+/* 方案 A（SVG backdrop-filter）必须取消父级 isolation，避免创建 Backdrop Root 截断对外部页面背景的实时采样。 */
+.liquid-glass-host[data-liquidgl-engine="svg-backdrop"] {
+  isolation: auto;
+}
 .liquid-glass-host[data-liquidgl-active="true"]::before {
   content: "";
   position: absolute;
@@ -347,7 +351,29 @@ body {
   backdrop-filter: blur(20px) saturate(175%);
   -webkit-backdrop-filter: blur(20px) saturate(175%);
 }
-.liquid-glass-dark > .liquid-glass-backdrop {
+.liquid-glass-svg-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+/* 方案 A（原生 SVG 位移贴图折射）激活时，由宿主 `::before` 统一承担渐变着色层、SVG feColorMatrix 承担乘法压暗，
+   清除回退态的底色并将折射层置于 z-index: 0（与 liquidGL 画布同层），使用后代选择器以兼容 AntD Sider 的内层容器。 */
+.liquid-glass-host[data-liquidgl-engine="svg-backdrop"] .liquid-glass-backdrop {
+  z-index: 0;
+  background: transparent;
+}
+.liquid-glass-host.liquid-glass-dark[data-liquidgl-engine="svg-backdrop"] .liquid-glass-backdrop {
+  background: transparent;
+}
+.photo-selection-dock[data-liquidgl-engine="svg-backdrop"] .liquid-glass-backdrop {
+  background: transparent;
+}
+.login-brand.liquid-glass-hero-pill[data-liquidgl-engine="svg-backdrop"] .liquid-glass-backdrop {
+  background: transparent;
+}
+.liquid-glass-dark .liquid-glass-backdrop {
   background: linear-gradient(180deg, rgba(15, 23, 42, .82), rgba(15, 23, 42, .72));
   backdrop-filter: blur(20px) saturate(160%);
   -webkit-backdrop-filter: blur(20px) saturate(160%);

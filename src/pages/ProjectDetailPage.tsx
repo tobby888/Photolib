@@ -1036,7 +1036,7 @@ export default function ProjectDetailPage() {
           <LiquidGlassSurface
             preset="floatingDock"
             snapshot=".app-shell-main"
-            refreshKey={`project:${projectId}:${selectedAlbumPhotoIds.length}:${currentPhotoPage}`}
+            refreshKey={`project:${projectId}:${currentPhotoPage}`}
           />
           <div className="photo-selection-dock-inner" data-liquid-ignore="">
             <span className="photo-selection-dock-count">
