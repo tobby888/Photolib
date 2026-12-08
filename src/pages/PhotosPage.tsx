@@ -53,6 +53,7 @@ import {
 } from '../publicPhoto'
 import { readRecentTags, recordTagSearch } from '../photoTagHistory'
 import RecentTagChips from '../RecentTagChips'
+import LiquidGlassSurface from '../LiquidGlassSurface'
 import { selectPhotoRange } from '../photoSelection'
 import { usePhotoCardClick } from '../usePhotoCardClick'
 import { matchPhotoCardShortcut, photoCardHint, usePhotoCardShortcuts } from '../photoCardShortcuts'
@@ -483,6 +484,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
       setProjectSaving(false)
     }
   }
+  const clearSelection = () => setSelectedPhotos([])
   return <>
     <PageTitle eyebrow={favoritesOnly ? 'FAVORITES' : 'LIBRARY'}
       title={favoritesOnly ? '收藏图片' : '图片库'}
@@ -788,5 +790,32 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
       </Space>
     </Modal>
     {batchProgress.modal}
+    {!!selectedIds.length && (
+      <div className="photo-selection-dock liquid-glass-host" role="region" aria-label="已选图片快捷操作">
+        <LiquidGlassSurface
+          preset="floatingDock"
+          snapshot=".app-shell-main"
+          refreshKey={`${selectedIds.length}:${location.search}`}
+        />
+        <div className="photo-selection-dock-inner" data-liquid-ignore="">
+          <span className="photo-selection-dock-count">
+            已选 <strong>{selectedIds.length}</strong> 张
+          </span>
+          <Space size={8} wrap>
+            {canAddToProject && <Button size="small" icon={<FolderAddOutlined />}
+              onClick={() => openProjectPicker(selectedPhotos)}>添加到项目</Button>}
+            {canTag && <Button size="small" icon={<TagsOutlined />}
+              onClick={() => setTagMode('add')}>加标签</Button>}
+            {canEditMetadata && <Button size="small" icon={<EditOutlined />}
+              onClick={() => setMetadataOpen(true)}>改信息</Button>}
+            {canDownload && <Button size="small" type="primary" icon={<DownloadOutlined />}
+              loading={batchDownloading} onClick={() => void batchDownload()}>打包下载</Button>}
+            {canDelete && <Button size="small" danger icon={<DeleteOutlined />}
+              onClick={batchRemove}>删除</Button>}
+            <Button size="small" type="text" onClick={clearSelection}>清空</Button>
+          </Space>
+        </div>
+      </div>
+    )}
   </>
 }

@@ -15,6 +15,7 @@ import { ApiError } from '../api'
 import { BrandGlyph, useBranding } from '../branding'
 import SharedOwnUploads from '../SharedOwnUploads'
 import SiteFooter from '../SiteFooter'
+import LiquidGlassSurface from '../LiquidGlassSurface'
 import TagSelect from '../TagSelect'
 import {
   clearShareSession, readStoredShareSession, shareApi, shareUploadApi, storeShareSession,
@@ -561,8 +562,13 @@ export default function SharedUploadPage() {
   }
 
   const summary = summarize(items)
-  const header = <header className="share-header">
-    <Space size={12}>
+  const header = <header className="share-header liquid-glass-host liquid-glass-dark">
+    <LiquidGlassSurface
+      preset="darkHeader"
+      snapshot=".share-page"
+      refreshKey={`${session ? 'open' : 'locked'}:${access?.projectTitle ?? ''}`}
+    />
+    <Space size={12} className="glass-header-group" data-liquid-ignore="">
       <span className="brand-glyph"><BrandGlyph branding={branding} /></span>
       <div>
         <Typography.Title level={4} style={{ color: 'white', margin: 0 }}>
@@ -573,7 +579,7 @@ export default function SharedUploadPage() {
         </Typography.Text>
       </div>
     </Space>
-    {access && <Space wrap>
+    {access && <Space wrap className="glass-header-group" data-liquid-ignore="">
       {access.uploaderName && <Tag color="blue">拍摄者 {access.uploaderName}</Tag>}
       {access.expiresAt && <Tag>有效期至 {dayjs(access.expiresAt).format('YYYY-MM-DD HH:mm')}</Tag>}
     </Space>}

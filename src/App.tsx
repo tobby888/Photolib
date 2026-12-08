@@ -24,6 +24,8 @@ import {
 import RouteErrorBoundary from './RouteErrorBoundary'
 import SiteFooter from './SiteFooter'
 import UserAvatar from './UserAvatar'
+import LiquidGlassSurface from './LiquidGlassSurface'
+import SlidingNavStage from './SlidingNavIndicator'
 
 const LoginPage = lazy(() => import('./pages/LoginPage'))
 const RegisterPage = lazy(() => import('./pages/RegisterPage'))
@@ -308,28 +310,43 @@ function Shell() {
       : location.pathname === '/' ? '/' : `/${location.pathname.split('/')[1]}`
   const notificationLoading = <div className="notification-panel notification-loading">正在加载消息…</div>
   return <Layout className="app-shell">
-    <Sider className="side-nav" width={236} collapsedWidth={mobile ? 0 : 72}
+    <div className="app-shell-ambient" aria-hidden="true" />
+    <Sider className="side-nav liquid-glass-host" width={236} collapsedWidth={mobile ? 0 : 72}
       collapsed={collapsed} breakpoint="md" trigger={null} theme="light">
-      <div className="brand" onClick={() => navigate('/')}>
+      <LiquidGlassSurface
+        preset="sidebar"
+        snapshot=".app-shell-ambient"
+        refreshKey={collapsed ? 'collapsed' : 'expanded'}
+        disabled={mobile}
+      />
+      <div className="brand" data-liquid-ignore="" onClick={() => navigate('/')}>
         <div className={`brand-mark ${(branding.displayIconType ?? branding.iconType) === 'custom' ? 'brand-mark-custom' : ''}`}>
           <BrandGlyph branding={branding} />
         </div>
         {!collapsed && <BrandCopy title={branding.title} slogan={branding.slogan} />}
       </div>
-      <div className="side-nav-scroll">
+      <div className="side-nav-scroll" data-liquid-ignore="">
         {!collapsed && <Typography.Text className="nav-section">工作空间</Typography.Text>}
-        <Menu theme="light" mode="inline" selectedKeys={[selected]} items={nav}
-          onClick={({ key }) => { navigate(key); if (mobile) setCollapsed(true) }} />
+        <SlidingNavStage activeKey={selected} collapsed={collapsed} variant="light">
+          <Menu theme="light" mode="inline" selectedKeys={[selected]} items={nav}
+            onClick={({ key }) => { navigate(key); if (mobile) setCollapsed(true) }} />
+        </SlidingNavStage>
       </div>
-      <div className="side-foot">
+      <div className="side-foot" data-liquid-ignore="">
         {!collapsed && <div className="storage-note">
           <span>工作流</span><strong>拍摄 · 归档 · 采纳</strong>
         </div>}
       </div>
     </Sider>
-    <Layout>
-      <Header className="topbar">
-        <div className="topbar-leading">
+    <Layout className="app-shell-main">
+      <Header className="topbar liquid-glass-host">
+        <LiquidGlassSurface
+          preset="topbar"
+          snapshot=".app-shell-main"
+          refreshKey={`${location.pathname}${location.search}:${collapsed}`}
+          disabled={mobile}
+        />
+        <div className="topbar-leading" data-liquid-ignore="">
           <Button type="text" className="collapse-button"
             icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
             onClick={() => setCollapsed(!collapsed)} />
@@ -338,7 +355,7 @@ function Shell() {
             <strong>{nav.find((item) => item.key === selected)?.label}</strong>
           </div>
         </div>
-        <div className="topbar-actions">
+        <div className="topbar-actions" data-liquid-ignore="">
           {isAdmin && <Button className="admin-entry-button" icon={<ControlOutlined />}
             aria-label="进入管理员面板" onClick={() => navigate('/admin')}>
             {!mobile && '管理员面板'}
@@ -356,7 +373,7 @@ function Shell() {
                   onViewAll={() => { setNotificationOpen(false); navigate('/notifications') }} />
                 : notificationLoading)}
             </Suspense>}>
-            <Badge count={unreadCount} size="small" overflowCount={99}>
+            <Badge count={unreadCount} size="small" overflowCount={99} offset={[-2, 4]}>
               <Button aria-label="消息通知" type="text" shape="circle" icon={<BellOutlined />} />
             </Badge>
           </Popover>
