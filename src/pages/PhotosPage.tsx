@@ -795,7 +795,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
         <LiquidGlassSurface
           preset="floatingDock"
           snapshot=".app-shell-main"
-          refreshKey={`${selectedIds.length}:${location.search}`}
+          refreshKey={location.search}
         />
         <div className="photo-selection-dock-inner" data-liquid-ignore="">
           <span className="photo-selection-dock-count">
