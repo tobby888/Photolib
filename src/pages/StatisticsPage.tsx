@@ -3,7 +3,7 @@ import {
   Statistic, Tabs, Tag, Typography,
 } from 'antd'
 import {
-  CameraOutlined, ClockCircleOutlined, DownloadOutlined, FolderOutlined, MailOutlined, TrophyOutlined,
+  CameraOutlined, ClockCircleOutlined, DownloadOutlined, FileExcelOutlined, FolderOutlined, MailOutlined, TrophyOutlined,
 } from '@ant-design/icons'
 import { lazy, Suspense, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -31,6 +31,7 @@ import { hasPermission } from '../permissions'
 
 // 只有部长和管理员用得到，按需加载，不拖慢统计页首屏。
 const SettlementMailModal = lazy(() => import('../SettlementMailModal'))
+const StatisticsExportMailModal = lazy(() => import('../StatisticsExportMailModal'))
 const SalaryCalculationPanel = lazy(() => import('../SalaryCalculationPanel'))
 
 interface ExportJobView {
@@ -55,8 +56,10 @@ export default function StatisticsPage() {
   const { message } = App.useApp()
   const { user } = useAuth()
   const canSendSettlement = hasPermission(user, 'SETTLEMENT_MAIL_SEND')
+  const canSendExportMail = hasPermission(user, 'STATISTICS_EXPORT_MAIL_SEND')
   const canCalculateSalary = hasPermission(user, 'SALARY_CALCULATE')
   const [settlementOpen, setSettlementOpen] = useState(false)
+  const [exportMailOpen, setExportMailOpen] = useState(false)
   // 页签进 URL：选题详情页「在统计面板分析」带着 ?tab=analysis&projectId= 跳过来，直接落在分析页签并预填选题条件。
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedTab = searchParams.get('tab') as StatisticsTab | null
@@ -144,6 +147,7 @@ export default function StatisticsPage() {
     <PageTitle eyebrow="INSIGHTS" title="数据统计" description={DESCRIPTIONS[tab]}
       extra={tab === 'members' && <Space wrap>
         {canSendSettlement && <Button size="large" icon={<MailOutlined />} onClick={() => setSettlementOpen(true)}>发送清算单</Button>}
+        {canSendExportMail && <Button size="large" icon={<FileExcelOutlined />} onClick={() => setExportMailOpen(true)}>发送导出信息</Button>}
         <Button type="primary" size="large" icon={<DownloadOutlined />} loading={exporting} onClick={() => void exportData()}>导出 XLSX</Button>
       </Space>} />
     <Tabs className="statistics-tabs" activeKey={tab} onChange={key => switchTab(key as StatisticsTab)} items={[
@@ -316,6 +320,9 @@ export default function StatisticsPage() {
       onClose={() => setAdoptionMember(null)} />
     {canSendSettlement && settlementOpen && <Suspense fallback={null}>
       <SettlementMailModal open initialRange={range} onClose={() => setSettlementOpen(false)} />
+    </Suspense>}
+    {canSendExportMail && exportMailOpen && <Suspense fallback={null}>
+      <StatisticsExportMailModal open initialRange={range} onClose={() => setExportMailOpen(false)} />
     </Suspense>}
   </div>
 }

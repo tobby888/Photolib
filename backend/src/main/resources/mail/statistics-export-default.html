@@ -1,0 +1,74 @@
+        <tr>
+          <td style="background:#ffffff;border-radius:14px;border:1px solid #e3e9f0;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td style="background:#4682B4;background-image:linear-gradient(135deg,#5a96c8 0%,#356b96 100%);border-radius:14px 14px 0 0;padding:28px 32px;color:#ffffff;">
+                  <div style="font-size:12px;letter-spacing:3px;color:#dbe8f4;">STATISTICS EXPORT REPORT</div>
+                  <div style="font-size:24px;font-weight:700;margin-top:6px;color:#ffffff;">数据统计导出报告</div>
+                  <div style="font-size:14px;margin-top:8px;color:#eef5fb;">清算周期：{{periodFrom}} 至 {{periodTo}} · 统计范围：{{selectedCount}} 人</div>
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:28px 32px 4px;">
+                  <p style="margin:0 0 8px;font-size:15px;font-weight:600;">{{recipientName}}，你好：</p>
+                  <p style="margin:0;font-size:14px;line-height:1.8;color:#4a5a6a;">以下是你导出的清算周期统计汇总，包含工时排名、被引用排名，以及有记录、无记录、无工时成员名单。所有榜单与名单均提供 Excel 表格下载链接，方便直接存档与二次核算。</p>
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:20px 32px 4px;">{{summaryCards}}</td>
+              </tr>
+              <tr>
+                <td style="padding:20px 32px 0;">{{excelLinks}}</td>
+              </tr>
+              <tr>
+                <td style="padding:28px 32px 0;">
+                  <div style="font-size:16px;font-weight:700;color:#1f3b57;border-left:4px solid #4682B4;padding-left:10px;margin-bottom:12px;">工时排名</div>
+                  {{worklogRankingTable}}
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:28px 32px 0;">
+                  <div style="font-size:16px;font-weight:700;color:#1f3b57;border-left:4px solid #2f8f5b;padding-left:10px;margin-bottom:12px;">被引用排名</div>
+                  {{adoptionRankingTable}}
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:28px 32px 0;">
+                  <div style="font-size:16px;font-weight:700;color:#1f3b57;border-left:4px solid #4682B4;padding-left:10px;margin-bottom:12px;">有记录的名单</div>
+                  {{withRecordsSection}}
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:28px 32px 0;">
+                  <div style="font-size:16px;font-weight:700;color:#1f3b57;border-left:4px solid #7a8a9c;padding-left:10px;margin-bottom:12px;">无记录的名单</div>
+                  {{withoutRecordsSection}}
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:28px 32px 0;">
+                  <div style="font-size:16px;font-weight:700;color:#1f3b57;border-left:4px solid #b26a00;padding-left:10px;margin-bottom:12px;">无工时的名单</div>
+                  {{withoutWorklogSection}}
+                </td>
+              </tr>
+              {{#siteUrl}}
+              <tr>
+                <td align="center" style="padding:28px 32px 0;">
+                  <a href="{{siteUrl}}" style="display:inline-block;background:#4682B4;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;padding:11px 28px;border-radius:8px;">登录 {{siteName}} 查看</a>
+                </td>
+              </tr>
+              {{/siteUrl}}
+              <tr>
+                <td style="padding:24px 32px 28px;">
+                  <div style="font-size:12px;color:#8a99a8;line-height:1.9;border-top:1px solid #edf1f5;padding-top:16px;">
+                    统计口径：按所属选题的结束时间清算（自定义选题工时按工作日期算）——仅计入在清算周期内结束的选题，与数据统计及个人清算单保持一致。工时排名以「已确认工时」为准；被引用排名按去重后的被引图片张数排序；「有记录」指清算周期内存在工时、被引或参与选题上传记录；「无工时」指已确认工时为 0（包含有待审/退回工时或仅被引未报工时的成员）。
+                  </div>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td align="center" style="padding:18px 8px 0;font-size:12px;color:#97a5b3;line-height:1.9;">
+            收件人：{{recipientName}} · 生成时间：{{generatedAt}}
+          </td>
+        </tr>

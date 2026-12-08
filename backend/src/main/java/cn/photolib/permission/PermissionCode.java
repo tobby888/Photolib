@@ -49,6 +49,7 @@ public enum PermissionCode {
     TEACHING_DELETE(PermissionCategory.TEACHING, "删除教学资料"),
     STATISTICS_DOWNLOAD(PermissionCategory.STATISTICS, "统计数据查看和下载"),
     SETTLEMENT_MAIL_SEND(PermissionCategory.STATISTICS, "通过邮件或站内信向成员发送工时与被引清算单"),
+    STATISTICS_EXPORT_MAIL_SEND(PermissionCategory.STATISTICS, "生成并向本人邮箱发送统计导出报告（含排名与名单 Excel 链接）"),
     SALARY_CALCULATE(PermissionCategory.STATISTICS, "按选题计算工资，查看和导出工资明细"),
     MANAGER_CAMPUS_ASSIGN(PermissionCategory.MANAGER_CAMPUS, "负责人校区重新指定");
 
