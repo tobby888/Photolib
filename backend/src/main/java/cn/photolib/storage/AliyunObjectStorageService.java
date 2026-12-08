@@ -206,12 +206,26 @@ public class AliyunObjectStorageService implements ObjectStorageService, AutoClo
         return presignOssGet(objectKey, downloadName, ttl, null);
     }
 
+    @Override
+    public SignedUrl presignExactGet(String objectKey, String downloadName, Duration ttl) {
+        Instant expires = Instant.now(clock).plus(ttl);
+        if (cdnUrlSigner != null) {
+            return cdnUrlSigner.signGet(objectKey, downloadName, expires);
+        }
+        return presignOssGetAt(objectKey, downloadName, expires, null);
+    }
+
     private SignedUrl presignOssGet(String objectKey, String downloadName, Duration ttl,
                                     String cacheControl) {
         // Quantised so repeat views of the same object produce the same URL and
         // can be served from the browser cache; see SignatureWindow.
         Instant expires = SignatureWindow.expiryFor(
                 Instant.now(clock), ttl, properties.signatureWindow());
+        return presignOssGetAt(objectKey, downloadName, expires, cacheControl);
+    }
+
+    private SignedUrl presignOssGetAt(String objectKey, String downloadName, Instant expires,
+                                      String cacheControl) {
         GeneratePresignedUrlRequest request = new GeneratePresignedUrlRequest(
                 properties.bucket(), objectKey, HttpMethod.GET);
         request.setExpiration(Date.from(expires));

@@ -234,8 +234,9 @@ public class StatisticsExportMailService {
     }
 
     /**
-     * 通过 {@link ObjectStorageService#presignGet} 签发带有效期的下载链接：
-     * 生产启用 CDN 时自动生成带阿里云 CDN URL 鉴权与有效期的 CDN 链接；未启用 CDN 时签发对象存储临时链接。
+     * 通过 {@link ObjectStorageService#presignExactGet} 签发精确有效期的下载链接（不因签名窗口缩短）：
+     * 生产启用 CDN 时签发带阿里云 CDN URL 鉴权与精确到期时间的 CDN 链接；仅启用 OSS 时签发带精确
+     * {@code Expires} 的 OSS 预签名链接；本地模式签发带精确过期时间的本地签名链接。
      */
     private ExcelLinks presignedLinks(String objectPrefix, LocalDate from, LocalDate to, int ttlMinutes) {
         Duration ttl = Duration.ofMinutes(ttlMinutes);
@@ -243,7 +244,7 @@ public class StatisticsExportMailService {
         Instant actualExpiresAt = null;
         for (FileKind kind : FileKind.values()) {
             String key = objectPrefix + "/" + kind.objectFileName();
-            ObjectStorageService.SignedUrl signed = storage.presignGet(key, kind.downloadFileName(from, to), ttl);
+            ObjectStorageService.SignedUrl signed = storage.presignExactGet(key, kind.downloadFileName(from, to), ttl);
             urls.put(kind, signed.url().toString());
             if (actualExpiresAt == null && signed.expiresAt() != null) {
                 actualExpiresAt = signed.expiresAt();
