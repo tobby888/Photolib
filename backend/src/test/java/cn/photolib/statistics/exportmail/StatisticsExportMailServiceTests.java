@@ -56,6 +56,7 @@ class StatisticsExportMailServiceTests {
     @Autowired private StatisticsExportMailService service;
     @Autowired private StatisticsExportMailDataService dataService;
     @Autowired private StatisticsExportMailTemplateService templateService;
+    @Autowired private StatisticsExportMailSettingService settingService;
     @Autowired private JdbcClient jdbc;
     @MockitoBean private MailSender mailSender;
 
@@ -220,9 +221,14 @@ class StatisticsExportMailServiceTests {
     }
 
     @Test
-    void sendsEmailToOperatorOwnAddressWithDownloadableExcelLinks() throws Exception {
+    void sendsEmailToOperatorOwnAddressWithConfigurableExpiringDownloadLinks() throws Exception {
         LocalDate from = LocalDate.of(2026, 10, 1);
         LocalDate to = LocalDate.of(2026, 10, 31);
+
+        // 管理员将 Excel 下载链接有效期调整为 6 小时（360 分钟）
+        var updatedSetting = settingService.update(360, admin);
+        assertThat(updatedSetting.downloadTtlMinutes()).isEqualTo(360);
+        assertThat(service.status(operator).downloadTtlMinutes()).isEqualTo(360);
 
         RecordView record = service.send(from, to, List.of(USER_ALICE, USER_BOB, USER_CAROL, USER_DAVE), operator);
         assertThat(record.status()).isEqualTo("SENT");
@@ -231,36 +237,39 @@ class StatisticsExportMailServiceTests {
         assertThat(record.withRecordsCount()).isEqualTo(3);
         assertThat(record.withoutRecordsCount()).isEqualTo(1);
         assertThat(record.withoutWorklogCount()).isEqualTo(2);
+        assertThat(record.downloadTtlMinutes()).isEqualTo(360);
+        assertThat(record.downloadExpiresAt()).isAfter(LocalDateTime.now().plusHours(5));
+        assertThat(record.downloadExpiresAt()).isBefore(LocalDateTime.now().plusHours(7));
 
         ArgumentCaptor<OutgoingMail> captor = ArgumentCaptor.forClass(OutgoingMail.class);
         verify(mailSender).send(captor.capture());
         OutgoingMail mail = captor.getValue();
         assertThat(mail.to()).isEqualTo("operator@example.cn");
         assertThat(mail.subject()).contains("2026-10-01").contains("2026-10-31");
-        assertThat(mail.html()).contains("张一", "李二", "王三", "赵四", "下载完整 Excel", "cid:brand-logo");
+        assertThat(mail.html()).contains("张一", "李二", "王三", "赵四", "下载完整 Excel", "6 小时", "cid:brand-logo");
+        assertThat(mail.plainText()).contains("有效期 6 小时").contains("/api/v1/local-storage/objects/");
         assertThat(mail.inlineImages()).isNotEmpty();
 
-        // 本人与管理员可从记录下载，其他人无权下载
-        try (var file = closeable(service.openDownloadByRecord(record.id(), "all", operator))) {
-            assertThat(file.fileName()).contains("统计导出报告").endsWith(".xlsx");
-            assertThat(file.size()).isGreaterThan(0);
+        // 本人与管理员可从记录下载全部 6 份表格，其他人无权下载
+        for (FileKind kind : FileKind.values()) {
+            try (var file = closeable(service.openDownloadByRecord(record.id(), kind.key(), operator));
+                 XSSFWorkbook wb = new XSSFWorkbook(file.file().stream())) {
+                assertThat(file.fileName()).endsWith(".xlsx");
+                assertThat(file.size()).isGreaterThan(0);
+                assertThat(wb.getNumberOfSheets()).isGreaterThanOrEqualTo(1);
+            }
         }
         assertThatThrownBy(() -> service.openDownloadByRecord(record.id(), "all", otherMinister))
                 .isInstanceOf(BusinessException.class)
                 .extracting("code").isEqualTo(ErrorCode.FORBIDDEN);
 
-        // 凭随机令牌可免登录下载所有 6 种表格
-        String token = jdbc.sql("SELECT download_token FROM statistics_export_mail WHERE id=:id")
-                .param("id", record.id()).query(String.class).single();
-        for (FileKind kind : FileKind.values()) {
-            DownloadFile df = service.openDownloadByToken(token, kind.key());
-            try (var in = df.stream(); XSSFWorkbook wb = new XSSFWorkbook(in)) {
-                assertThat(wb.getNumberOfSheets()).isGreaterThanOrEqualTo(1);
-            }
-        }
-        assertThatThrownBy(() -> service.openDownloadByToken("invalid-token", "all"))
+        // 超出范围的有效期配置被拒绝
+        assertThatThrownBy(() -> settingService.update(2, admin))
                 .isInstanceOf(BusinessException.class)
-                .extracting("code").isEqualTo(ErrorCode.RESOURCE_NOT_FOUND);
+                .extracting("code").isEqualTo(ErrorCode.VALIDATION_ERROR);
+        assertThatThrownBy(() -> settingService.update(50_000, admin))
+                .isInstanceOf(BusinessException.class)
+                .extracting("code").isEqualTo(ErrorCode.VALIDATION_ERROR);
     }
 
     @Test

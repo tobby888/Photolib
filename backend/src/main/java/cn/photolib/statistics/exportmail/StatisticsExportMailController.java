@@ -44,6 +44,7 @@ import java.util.List;
 public class StatisticsExportMailController {
     private final StatisticsExportMailService service;
     private final StatisticsExportMailTemplateService templates;
+    private final StatisticsExportMailSettingService settings;
 
     @GetMapping("/status")
     @PreAuthorize("hasAuthority('STATISTICS_EXPORT_MAIL_SEND')")
@@ -104,6 +105,22 @@ public class StatisticsExportMailController {
                 .body(new InputStreamResource(file.stream()));
     }
 
+    @GetMapping("/settings")
+    @PreAuthorize("hasRole('ADMIN')")
+    ApiResponse<StatisticsExportMailSettingService.SettingView> settings() {
+        return ApiResponse.ok(settings.current());
+    }
+
+    @AuditAction("修改统计导出链接有效期")
+    @PutMapping("/settings")
+    @PreAuthorize("hasRole('ADMIN')")
+    @RequiresStepUp
+    ApiResponse<StatisticsExportMailSettingService.SettingView> saveSettings(
+            @Valid @RequestBody SettingsRequest request,
+            @AuthenticationPrincipal AuthenticatedUser principal) {
+        return ApiResponse.ok(settings.update(request.downloadTtlMinutes(), principal));
+    }
+
     @GetMapping("/template")
     @PreAuthorize("hasRole('ADMIN')")
     ApiResponse<MailTemplateStore.View> template() {
@@ -146,6 +163,8 @@ public class StatisticsExportMailController {
 
     record SendRequest(@NotNull LocalDate from, @NotNull LocalDate to,
                        @NotEmpty @Size(max = StatisticsExportMailDataService.MAX_SELECTED_USERS) List<@NotNull Long> userIds) {}
+
+    record SettingsRequest(@NotNull Integer downloadTtlMinutes) {}
 
     record TemplateRequest(@NotNull String subject, @NotNull String html, Integer version) {}
 

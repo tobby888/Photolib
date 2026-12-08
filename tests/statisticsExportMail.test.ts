@@ -5,9 +5,12 @@ import {
   distinctCandidateValues,
   filterExportCandidates,
   formatHoursShort,
+  formatTtlMinutes,
   groupPermissionOptions,
   keepExistingCandidateIds,
+  splitTtlMinutes,
   summarizeSelection,
+  toTtlMinutes,
 } from '../src/statisticsExportMail.ts'
 import type { ExportMailCandidate } from '../src/statisticsExportMail.ts'
 
@@ -113,4 +116,18 @@ test('汇总已选成员统计、权限分组与工具函数', () => {
   assert.equal(grouped.length, 2)
   assert.equal(grouped[0].label, '图库')
   assert.equal(grouped[0].options.length, 2)
+})
+
+test('CDN 链接有效期格式化与单位换算', () => {
+  assert.equal(formatTtlMinutes(30), '30 分钟')
+  assert.equal(formatTtlMinutes(60), '1 小时')
+  assert.equal(formatTtlMinutes(1440), '1 天')
+  assert.equal(formatTtlMinutes(4320), '3 天')
+  assert.equal(formatTtlMinutes(2160), '1 天 12 小时')
+  assert.deepEqual(splitTtlMinutes(1440), { value: 1, unit: 'day' })
+  assert.deepEqual(splitTtlMinutes(360), { value: 6, unit: 'hour' })
+  assert.deepEqual(splitTtlMinutes(45), { value: 45, unit: 'minute' })
+  assert.equal(toTtlMinutes(7, 'day'), 10080)
+  assert.equal(toTtlMinutes(12, 'hour'), 720)
+  assert.equal(toTtlMinutes(30, 'minute'), 30)
 })

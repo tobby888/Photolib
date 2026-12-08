@@ -18,6 +18,7 @@ import cn.photolib.statistics.exportmail.StatisticsExportMailDataService.Summary
 import cn.photolib.statistics.exportmail.StatisticsExportMailRenderer.ExcelLinks;
 import cn.photolib.statistics.exportmail.StatisticsExportMailRenderer.Rendered;
 import cn.photolib.statistics.exportmail.StatisticsExportMailRenderer.Target;
+import cn.photolib.statistics.exportmail.StatisticsExportMailSettingService.SettingView;
 import cn.photolib.statistics.exportmail.StatisticsExportWorkbook.FileKind;
 import cn.photolib.storage.ObjectStorageService;
 import lombok.RequiredArgsConstructor;
@@ -29,11 +30,11 @@ import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
-import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.Base64;
+import java.time.ZoneId;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -41,21 +42,19 @@ import java.util.UUID;
 
 /**
  * 统计导出信息邮件服务：按用户自定义的时间范围与成员范围生成统计报告与 6 份 Excel（完整汇总 + 5 项分表），
- * 上传至对象存储并将含表格下载链接的邮件发送到触发者本人邮箱。
+ * 上传至对象存储并按管理员配置的有效期通过 {@link ObjectStorageService#presignGet} 签发 CDN（或对象存储）
+ * 临时下载链接，随邮件发送到触发者本人邮箱。
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class StatisticsExportMailService {
-    private static final Duration TOKEN_DOWNLOAD_TTL = Duration.ofDays(30);
-    private static final Duration DIRECT_PRESIGN_TTL = Duration.ofDays(7);
-    private static final Duration TEST_PRESIGN_TTL = Duration.ofHours(24);
     private static final int DEFAULT_PREVIEW_SAMPLE_LIMIT = 200;
-    private static final SecureRandom RANDOM = new SecureRandom();
 
     private final JdbcClient jdbc;
     private final StatisticsExportMailDataService data;
     private final StatisticsExportMailTemplateService templates;
+    private final StatisticsExportMailSettingService settings;
     private final MailLayoutService layouts;
     private final BrandSnapshotService brands;
     private final MailSender mailSender;
@@ -64,8 +63,10 @@ public class StatisticsExportMailService {
 
     public Status status(AuthenticatedUser principal) {
         requireGlobal(principal);
+        SettingView setting = settings.current();
         return new Status(mailSender.configured(), mailSender.fromAddress(),
-                findOwnEmail(principal.id()), smtp.siteUrl() != null);
+                findOwnEmail(principal.id()), smtp.siteUrl() != null,
+                setting.downloadTtlMinutes(), setting.cdnEnabled());
     }
 
     public CandidatePayload candidates(LocalDate from, LocalDate to, AuthenticatedUser principal) {
@@ -84,16 +85,16 @@ public class StatisticsExportMailService {
         Report report = buildReportOrDefaultSample(from, to, userIds);
         MailTemplateStore.Template template = templates.current();
         LocalDateTime now = LocalDateTime.now();
-        Duration ttl = siteOrigin() != null ? TOKEN_DOWNLOAD_TTL : DIRECT_PRESIGN_TTL;
+        int ttlMinutes = settings.current().downloadTtlMinutes();
         return StatisticsExportMailRenderer.render(
                 subject != null ? subject : template.subject(),
                 MailLayoutService.settlement(layouts.current().html(), html != null ? html : template.html()),
                 report, brands.current(), principal.displayName(), findOwnEmail(principal.id()),
-                smtp.siteUrl(), ExcelLinks.preview(now.plus(ttl)), now, Target.PREVIEW);
+                smtp.siteUrl(), ExcelLinks.preview(now.plusMinutes(ttlMinutes), ttlMinutes), now, Target.PREVIEW);
     }
 
     /**
-     * 管理员在「邮件模板」编辑器里发一封测试邮件给自己，附带可真实下载的临时 Excel 链接（24 小时有效）。
+     * 管理员在「邮件模板」编辑器里发一封测试邮件给自己，附带按当前有效期配置签发的真实 CDN / 存储 Excel 链接。
      */
     public String sendTest(LocalDate from, LocalDate to, List<Long> userIds, String subject, String html,
                            AuthenticatedUser principal) {
@@ -102,9 +103,10 @@ public class StatisticsExportMailService {
         String ownEmail = requireOwnEmail(principal.id());
         Report report = buildReportOrDefaultSample(from, to, userIds);
         LocalDateTime now = LocalDateTime.now();
+        int ttlMinutes = settings.current().downloadTtlMinutes();
         String prefix = "exports/statistics-mails/test-" + UUID.randomUUID();
         uploadAllWorkbooks(prefix, report, principal.displayName(), now);
-        ExcelLinks links = presignedLinks(prefix, report.from(), report.to(), TEST_PRESIGN_TTL, now.plus(TEST_PRESIGN_TTL));
+        ExcelLinks links = presignedLinks(prefix, report.from(), report.to(), ttlMinutes);
 
         BrandSnapshot brand = brands.current();
         MailTemplateStore.Template template = templates.current();
@@ -122,7 +124,7 @@ public class StatisticsExportMailService {
     }
 
     /**
-     * 生成统计报告、上传 Excel 工作簿并发送到当前用户邮箱，同时记录发送历史。
+     * 生成统计报告、上传 Excel 工作簿并按管理员设置的有效期签发 CDN / 存储下载链接，发送到当前用户邮箱。
      */
     public RecordView send(LocalDate from, LocalDate to, List<Long> userIds, AuthenticatedUser principal) {
         requireGlobal(principal);
@@ -131,15 +133,12 @@ public class StatisticsExportMailService {
         Report report = data.buildReport(from, to, userIds);
         Summary summary = report.summary();
         LocalDateTime now = LocalDateTime.now();
-        String origin = siteOrigin();
-        LocalDateTime expiresAt = now.plus(origin != null ? TOKEN_DOWNLOAD_TTL : DIRECT_PRESIGN_TTL);
-        String token = generateDownloadToken();
+        int ttlMinutes = settings.current().downloadTtlMinutes();
 
         String objectPrefix = "exports/statistics-mails/" + UUID.randomUUID();
         uploadAllWorkbooks(objectPrefix, report, principal.displayName(), now);
-        ExcelLinks links = origin != null
-                ? publicTokenLinks(origin, token, expiresAt)
-                : presignedLinks(objectPrefix, from, to, DIRECT_PRESIGN_TTL, expiresAt);
+        ExcelLinks links = presignedLinks(objectPrefix, from, to, ttlMinutes);
+        LocalDateTime expiresAt = links.expiresAt() != null ? links.expiresAt() : now.plusMinutes(ttlMinutes);
 
         BrandSnapshot brand = brands.current();
         MailTemplateStore.Template template = templates.current();
@@ -159,19 +158,19 @@ public class StatisticsExportMailService {
         } catch (MailDeliveryException ex) {
             status = "FAILED";
             errorMessage = clip(ex.getMessage());
-            insertRecord(status, from, to, principal, ownEmail, summary, objectPrefix, token, expiresAt,
+            insertRecord(status, from, to, principal, ownEmail, summary, objectPrefix, ttlMinutes, expiresAt,
                     rendered.subject(), errorMessage, now, null);
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, ex.getMessage());
         } catch (RuntimeException ex) {
             log.error("发送统计导出邮件失败: operator={}, from={}, to={}", principal.id(), from, to, ex);
             status = "FAILED";
             errorMessage = clip("发送统计导出邮件时出错：" + ex.getMessage());
-            insertRecord(status, from, to, principal, ownEmail, summary, objectPrefix, token, expiresAt,
+            insertRecord(status, from, to, principal, ownEmail, summary, objectPrefix, ttlMinutes, expiresAt,
                     rendered.subject(), errorMessage, now, null);
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, errorMessage);
         }
 
-        long id = insertRecord(status, from, to, principal, ownEmail, summary, objectPrefix, token, expiresAt,
+        long id = insertRecord(status, from, to, principal, ownEmail, summary, objectPrefix, ttlMinutes, expiresAt,
                 rendered.subject(), errorMessage, now, sentAt);
         return recordById(id);
     }
@@ -192,27 +191,6 @@ public class StatisticsExportMailService {
                 .list();
     }
 
-    /** 邮件里的 Excel 下载链接入口（无需登录，凭 256 位随机令牌与有效期鉴权）。 */
-    public DownloadFile openDownloadByToken(String token, String fileKey) {
-        if (token == null || token.isBlank()) {
-            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "下载链接无效或已过期");
-        }
-        FileKind kind = FileKind.fromKey(fileKey);
-        RecordRow row = jdbc.sql("""
-                SELECT id, created_by, from_date, to_date, object_prefix, download_expires_at
-                FROM statistics_export_mail WHERE download_token=:token
-                """).param("token", token.trim())
-                .query((rs, n) -> new RecordRow(rs.getLong(1), rs.getLong(2),
-                        rs.getObject(3, LocalDate.class), rs.getObject(4, LocalDate.class),
-                        rs.getString(5), rs.getObject(6, LocalDateTime.class)))
-                .optional()
-                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "下载链接无效或已过期"));
-        if (row.expiresAt() == null || row.expiresAt().isBefore(LocalDateTime.now())) {
-            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "下载链接已过期，请登录系统在发送记录中下载");
-        }
-        return openStoredFile(row, kind);
-    }
-
     /** 站内「发送记录」下载：本人或管理员可随时下载。 */
     public DownloadFile openDownloadByRecord(long recordId, String fileKey, AuthenticatedUser principal) {
         requireGlobal(principal);
@@ -229,10 +207,6 @@ public class StatisticsExportMailService {
         if (row.createdBy() != principal.id() && !principal.isAdministrator()) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "无权下载其他人的统计导出表格");
         }
-        return openStoredFile(row, kind);
-    }
-
-    private DownloadFile openStoredFile(RecordRow row, FileKind kind) {
         String objectKey = row.objectPrefix() + "/" + kind.objectFileName();
         ObjectStorageService.ObjectInfo info = storage.find(objectKey)
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "导出文件不存在或已被清理"));
@@ -259,25 +233,25 @@ public class StatisticsExportMailService {
         }
     }
 
-    private ExcelLinks publicTokenLinks(String origin, String token, LocalDateTime expiresAt) {
-        String base = origin + "/api/v1/public/statistics-export-mails/" + token + "/";
-        return new ExcelLinks(
-                base + FileKind.ALL.key(),
-                base + FileKind.WORKLOG_RANKING.key(),
-                base + FileKind.ADOPTION_RANKING.key(),
-                base + FileKind.WITH_RECORDS.key(),
-                base + FileKind.WITHOUT_RECORDS.key(),
-                base + FileKind.WITHOUT_WORKLOG.key(),
-                expiresAt);
-    }
-
-    private ExcelLinks presignedLinks(String objectPrefix, LocalDate from, LocalDate to,
-                                      Duration ttl, LocalDateTime expiresAt) {
+    /**
+     * 通过 {@link ObjectStorageService#presignGet} 签发带有效期的下载链接：
+     * 生产启用 CDN 时自动生成带阿里云 CDN URL 鉴权与有效期的 CDN 链接；未启用 CDN 时签发对象存储临时链接。
+     */
+    private ExcelLinks presignedLinks(String objectPrefix, LocalDate from, LocalDate to, int ttlMinutes) {
+        Duration ttl = Duration.ofMinutes(ttlMinutes);
         Map<FileKind, String> urls = new EnumMap<>(FileKind.class);
+        Instant actualExpiresAt = null;
         for (FileKind kind : FileKind.values()) {
             String key = objectPrefix + "/" + kind.objectFileName();
-            urls.put(kind, storage.presignDirectGet(key, kind.downloadFileName(from, to), ttl).url().toString());
+            ObjectStorageService.SignedUrl signed = storage.presignGet(key, kind.downloadFileName(from, to), ttl);
+            urls.put(kind, signed.url().toString());
+            if (actualExpiresAt == null && signed.expiresAt() != null) {
+                actualExpiresAt = signed.expiresAt();
+            }
         }
+        LocalDateTime expiresLocal = actualExpiresAt != null
+                ? LocalDateTime.ofInstant(actualExpiresAt, ZoneId.systemDefault())
+                : LocalDateTime.now().plusMinutes(ttlMinutes);
         return new ExcelLinks(
                 urls.get(FileKind.ALL),
                 urls.get(FileKind.WORKLOG_RANKING),
@@ -285,11 +259,12 @@ public class StatisticsExportMailService {
                 urls.get(FileKind.WITH_RECORDS),
                 urls.get(FileKind.WITHOUT_RECORDS),
                 urls.get(FileKind.WITHOUT_WORKLOG),
-                expiresAt);
+                expiresLocal,
+                ttlMinutes);
     }
 
     private long insertRecord(String status, LocalDate from, LocalDate to, AuthenticatedUser principal,
-                              String recipientEmail, Summary summary, String objectPrefix, String token,
+                              String recipientEmail, Summary summary, String objectPrefix, int ttlMinutes,
                               LocalDateTime expiresAt, String subject, String errorMessage,
                               LocalDateTime createdAt, LocalDateTime sentAt) {
         KeyHolder keys = new GeneratedKeyHolder();
@@ -297,12 +272,12 @@ public class StatisticsExportMailService {
                 INSERT INTO statistics_export_mail(status, from_date, to_date, created_by, created_by_name,
                     recipient_email, selected_count, with_records_count, without_records_count,
                     without_worklog_count, worklog_ranked_count, adoption_ranked_count,
-                    total_confirmed_minutes, total_adopted_photos, object_prefix, download_token,
+                    total_confirmed_minutes, total_adopted_photos, object_prefix, download_ttl_minutes,
                     download_expires_at, subject, error_message, created_at, sent_at)
                 VALUES (:status, :fromDate, :toDate, :createdBy, :createdByName, :recipientEmail,
                     :selectedCount, :withRecordsCount, :withoutRecordsCount, :withoutWorklogCount,
                     :worklogRankedCount, :adoptionRankedCount, :totalConfirmedMinutes, :totalAdoptedPhotos,
-                    :objectPrefix, :downloadToken, :downloadExpiresAt, :subject, :errorMessage,
+                    :objectPrefix, :ttlMinutes, :downloadExpiresAt, :subject, :errorMessage,
                     :createdAt, :sentAt)
                 """)
                 .param("status", status)
@@ -320,7 +295,7 @@ public class StatisticsExportMailService {
                 .param("totalConfirmedMinutes", summary.totalConfirmedMinutes())
                 .param("totalAdoptedPhotos", summary.totalAdoptedPhotos())
                 .param("objectPrefix", objectPrefix)
-                .param("downloadToken", token)
+                .param("ttlMinutes", ttlMinutes)
                 .param("downloadExpiresAt", expiresAt)
                 .param("subject", subject.length() > 200 ? subject.substring(0, 200) : subject)
                 .param("errorMessage", errorMessage)
@@ -340,7 +315,8 @@ public class StatisticsExportMailService {
             SELECT id, status, from_date, to_date, created_by_name, recipient_email,
                    selected_count, with_records_count, without_records_count, without_worklog_count,
                    worklog_ranked_count, adoption_ranked_count, total_confirmed_minutes,
-                   total_adopted_photos, subject, error_message, download_expires_at, created_at, sent_at
+                   total_adopted_photos, subject, error_message, download_ttl_minutes,
+                   download_expires_at, created_at, sent_at
             FROM statistics_export_mail""";
 
     private static RecordView mapRecord(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
@@ -361,9 +337,10 @@ public class StatisticsExportMailService {
                 rs.getInt(14),
                 rs.getString(15),
                 rs.getString(16),
-                rs.getObject(17, LocalDateTime.class),
+                rs.getInt(17),
                 rs.getObject(18, LocalDateTime.class),
-                rs.getObject(19, LocalDateTime.class));
+                rs.getObject(19, LocalDateTime.class),
+                rs.getObject(20, LocalDateTime.class));
     }
 
     private String findOwnEmail(long userId) {
@@ -395,23 +372,6 @@ public class StatisticsExportMailService {
         }
     }
 
-    String siteOrigin() {
-        String raw = smtp.siteBaseUrl();
-        if (raw == null || raw.isBlank()) return null;
-        String url = raw.trim();
-        if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://" + url;
-        int hash = url.indexOf('#');
-        if (hash >= 0) url = url.substring(0, hash);
-        while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
-        return url.isBlank() ? null : url;
-    }
-
-    private static String generateDownloadToken() {
-        byte[] bytes = new byte[32];
-        RANDOM.nextBytes(bytes);
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-    }
-
     private static String clip(String value) {
         if (value == null) return null;
         return value.length() > 1000 ? value.substring(0, 1000) : value;
@@ -420,14 +380,15 @@ public class StatisticsExportMailService {
     private record RecordRow(long id, long createdBy, LocalDate from, LocalDate to,
                              String objectPrefix, LocalDateTime expiresAt) {}
 
-    public record Status(boolean configured, String fromAddress, String recipientEmail, boolean siteUrlConfigured) {}
+    public record Status(boolean configured, String fromAddress, String recipientEmail, boolean siteUrlConfigured,
+                         int downloadTtlMinutes, boolean cdnEnabled) {}
 
     public record RecordView(long id, String status, LocalDate from, LocalDate to, String createdByName,
                              String recipientEmail, int selectedCount, int withRecordsCount,
                              int withoutRecordsCount, int withoutWorklogCount, int worklogRankedCount,
                              int adoptionRankedCount, int totalConfirmedMinutes, int totalAdoptedPhotos,
-                             String subject, String errorMessage, LocalDateTime downloadExpiresAt,
-                             LocalDateTime createdAt, LocalDateTime sentAt) {}
+                             String subject, String errorMessage, int downloadTtlMinutes,
+                             LocalDateTime downloadExpiresAt, LocalDateTime createdAt, LocalDateTime sentAt) {}
 
     public record DownloadFile(InputStream stream, long size, String fileName, String contentType) {}
 }

@@ -49,6 +49,18 @@ export interface ExportMailStatus {
   fromAddress?: string | null
   recipientEmail?: string | null
   siteUrlConfigured: boolean
+  downloadTtlMinutes: number
+  cdnEnabled: boolean
+}
+
+export interface ExportMailSettings {
+  downloadTtlMinutes: number
+  minTtlMinutes: number
+  maxTtlMinutes: number
+  cdnEnabled: boolean
+  cdnDomain?: string | null
+  updatedByName?: string | null
+  updatedAt?: string | null
 }
 
 export interface ExportMailRecord {
@@ -68,6 +80,7 @@ export interface ExportMailRecord {
   totalAdoptedPhotos: number
   subject: string
   errorMessage?: string | null
+  downloadTtlMinutes?: number
   downloadExpiresAt?: string | null
   createdAt: string
   sentAt?: string | null
@@ -238,4 +251,40 @@ export function summarizeSelection(candidates: readonly ExportMailCandidate[]): 
 export const formatHoursShort = (minutes = 0) => {
   if (minutes <= 0) return '0 小时'
   return `${Number((minutes / 60).toFixed(2))} 小时`
+}
+
+export type TtlUnit = 'minute' | 'hour' | 'day'
+
+export const TTL_PRESETS: { label: string; minutes: number }[] = [
+  { label: '1 小时', minutes: 60 },
+  { label: '6 小时', minutes: 360 },
+  { label: '24 小时', minutes: 1440 },
+  { label: '3 天', minutes: 4320 },
+  { label: '7 天', minutes: 10080 },
+  { label: '15 天', minutes: 21600 },
+  { label: '30 天', minutes: 43200 },
+]
+
+export function formatTtlMinutes(minutes: number): string {
+  if (!Number.isFinite(minutes) || minutes <= 0) return '0 分钟'
+  const rounded = Math.round(minutes)
+  if (rounded % 1440 === 0) return `${rounded / 1440} 天`
+  if (rounded % 60 === 0) {
+    const hours = rounded / 60
+    if (hours > 24 && hours % 24 !== 0) return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`
+    return `${hours} 小时`
+  }
+  if (rounded > 60) return `${Math.floor(rounded / 60)} 小时 ${rounded % 60} 分钟`
+  return `${rounded} 分钟`
+}
+
+export function splitTtlMinutes(minutes: number): { value: number; unit: TtlUnit } {
+  if (minutes > 0 && minutes % 1440 === 0) return { value: minutes / 1440, unit: 'day' }
+  if (minutes > 0 && minutes % 60 === 0) return { value: minutes / 60, unit: 'hour' }
+  return { value: Math.max(1, Math.round(minutes)), unit: 'minute' }
+}
+
+export function toTtlMinutes(value: number, unit: TtlUnit): number {
+  const factor = unit === 'day' ? 1440 : unit === 'hour' ? 60 : 1
+  return Math.round(value * factor)
 }

@@ -51,9 +51,9 @@ public final class StatisticsExportMailRenderer {
 
     public record ExcelLinks(String allUrl, String worklogRankingUrl, String adoptionRankingUrl,
                              String withRecordsUrl, String withoutRecordsUrl, String withoutWorklogUrl,
-                             LocalDateTime expiresAt) {
-        public static ExcelLinks preview(LocalDateTime expiresAt) {
-            return new ExcelLinks(null, null, null, null, null, null, expiresAt);
+                             LocalDateTime expiresAt, int ttlMinutes) {
+        public static ExcelLinks preview(LocalDateTime expiresAt, int ttlMinutes) {
+            return new ExcelLinks(null, null, null, null, null, null, expiresAt, ttlMinutes);
         }
 
         public String urlFor(FileKind kind) {
@@ -79,6 +79,7 @@ public final class StatisticsExportMailRenderer {
         values.put("periodTo", DATE.format(report.to()));
         values.put("generatedAt", DATE_TIME.format(generatedAt));
         values.put("downloadExpiresAt", links.expiresAt() == null ? "" : DATE_TIME.format(links.expiresAt()));
+        values.put("downloadTtlLabel", StatisticsExportMailSettingService.formatTtlLabel(links.ttlMinutes()));
         values.put("siteUrl", nullToEmpty(siteUrl));
 
         values.put("selectedCount", String.valueOf(summary.selectedCount()));
@@ -168,10 +169,13 @@ public final class StatisticsExportMailRenderer {
                 .append(fileChip(links.withoutWorklogUrl(), "无工时名单（" + s.withoutWorklogCount() + " 人）", target))
                 .append("</div>");
         if (links.expiresAt() != null) {
+            String ttlText = StatisticsExportMailSettingService.formatTtlLabel(links.ttlMinutes());
             html.append("<div style=\"margin-top:6px;font-size:11px;color:").append(MUTED).append(";\">")
                     .append(target == Target.PREVIEW
-                            ? "预览模式下不生成真实文件链接；正式发送后链接有效期至 " + DATE_TIME.format(links.expiresAt()) + "。"
-                            : "下载链接有效期至 " + DATE_TIME.format(links.expiresAt()) + "，也可登录系统在「数据统计 → 发送导出信息 → 发送记录」随时重新下载。")
+                            ? "预览模式下不生成真实文件链接；正式发送后链接有效期 " + escape(ttlText)
+                              + "（预计至 " + DATE_TIME.format(links.expiresAt()) + " 自动失效）。"
+                            : "下载链接有效期 " + escape(ttlText) + "（至 " + DATE_TIME.format(links.expiresAt())
+                              + " 自动失效），过期后可登录系统在「数据统计 → 发送导出信息 → 发送记录」重新下载。")
                     .append("</div>");
         }
         html.append("</div>");
@@ -440,7 +444,10 @@ public final class StatisticsExportMailRenderer {
                 .append("已确认总工时：").append(formatHours(s.totalConfirmedMinutes()))
                 .append("；被引图片合计：").append(s.totalAdoptedPhotos()).append(" 张（共 ").append(s.totalAdoptionCount()).append(" 次）\n\n");
         if (links.allUrl() != null && !links.allUrl().isBlank()) {
-            text.append("【Excel 下载链接】\n")
+            text.append("【Excel 下载链接（有效期 ")
+                    .append(StatisticsExportMailSettingService.formatTtlLabel(links.ttlMinutes()))
+                    .append(links.expiresAt() == null ? "" : "，至 " + DATE_TIME.format(links.expiresAt()))
+                    .append("）】\n")
                     .append("- 完整统计报告：").append(links.allUrl()).append("\n")
                     .append("- 工时排名：").append(nullToEmpty(links.worklogRankingUrl())).append("\n")
                     .append("- 被引用排名：").append(nullToEmpty(links.adoptionRankingUrl())).append("\n")
@@ -534,6 +541,7 @@ public final class StatisticsExportMailRenderer {
         map.put("withoutRecordsExcelUrl", "无记录名单 Excel 下载链接");
         map.put("withoutWorklogExcelUrl", "无工时名单 Excel 下载链接");
         map.put("downloadExpiresAt", "Excel 下载链接有效期截止时间");
+        map.put("downloadTtlLabel", "Excel 下载链接有效时长（由管理员配置，如 24 小时、7 天）");
         map.put("generatedAt", "生成时间");
         map.put("siteUrl", "站点地址（未配置时为空；可用 {{#siteUrl}}…{{/siteUrl}} 包住）");
         return Collections.unmodifiableMap(map);

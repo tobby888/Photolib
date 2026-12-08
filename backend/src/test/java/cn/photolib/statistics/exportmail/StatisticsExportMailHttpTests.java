@@ -3,11 +3,13 @@ package cn.photolib.statistics.exportmail;
 import cn.photolib.auth.AuthService;
 import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.mail.MailSender;
+import cn.photolib.mail.OutgoingMail;
 import cn.photolib.permission.DataScope;
 import cn.photolib.permission.PermissionCode;
 import cn.photolib.user.model.UserRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
@@ -19,13 +21,19 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.WebApplicationContext;
 
+import java.net.URI;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -85,7 +93,21 @@ class StatisticsExportMailHttpTests {
         mvc.perform(as("minister", get("/api/v1/statistics-export-mails/status")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.configured").value(true))
-                .andExpect(jsonPath("$.data.recipientEmail").value("m-sem@example.cn"));
+                .andExpect(jsonPath("$.data.recipientEmail").value("m-sem@example.cn"))
+                .andExpect(jsonPath("$.data.downloadTtlMinutes").value(1440));
+        mvc.perform(as("minister", get("/api/v1/statistics-export-mails/settings")))
+                .andExpect(status().isForbidden());
+        mvc.perform(as("minister", put("/api/v1/statistics-export-mails/settings")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"downloadTtlMinutes\":720}")))
+                .andExpect(status().isForbidden());
+        mvc.perform(as("admin", get("/api/v1/statistics-export-mails/settings")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.downloadTtlMinutes").value(1440))
+                .andExpect(jsonPath("$.data.minTtlMinutes").value(5));
+        mvc.perform(as("admin", put("/api/v1/statistics-export-mails/settings")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"downloadTtlMinutes\":720}")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.downloadTtlMinutes").value(720));
         mvc.perform(as("minister", get("/api/v1/statistics-export-mails/candidates")
                         .param("from", "2026-10-01").param("to", "2026-10-31")))
                 .andExpect(status().isOk())
@@ -119,26 +141,28 @@ class StatisticsExportMailHttpTests {
     }
 
     @Test
-    void sendsAndServesPublicExcelDownloadWithoutAuthentication() throws Exception {
+    void sendsSignedStorageLinksInEmailThatDownloadExcelDirectly() throws Exception {
         String body = "{\"from\":\"2026-10-01\",\"to\":\"2026-10-31\",\"userIds\":[" + MINISTER_ID + "," + STATS_ONLY_ID + "]}";
         mvc.perform(as("minister", post("/api/v1/statistics-export-mails/send")
                         .contentType(MediaType.APPLICATION_JSON).content(body)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("SENT"))
                 .andExpect(jsonPath("$.data.recipientEmail").value("m-sem@example.cn"))
-                .andExpect(jsonPath("$.data.selectedCount").value(2));
+                .andExpect(jsonPath("$.data.selectedCount").value(2))
+                .andExpect(jsonPath("$.data.downloadTtlMinutes").value(1440));
 
-        String token = jdbc.sql("SELECT download_token FROM statistics_export_mail ORDER BY id DESC LIMIT 1")
-                .query(String.class).single();
+        ArgumentCaptor<OutgoingMail> captor = ArgumentCaptor.forClass(OutgoingMail.class);
+        verify(mailSender).send(captor.capture());
+        Matcher matcher = Pattern.compile("https?://[^\\s\"<>]+/api/v1/local-storage/objects/[A-Za-z0-9_-]+")
+                .matcher(captor.getValue().plainText());
+        assertThat(matcher.find()).isTrue();
+        String path = URI.create(matcher.group()).getPath();
 
-        // 邮件里的公开下载链接不带 Authorization 头也可直接下载
-        mvc.perform(get("/api/v1/public/statistics-export-mails/" + token + "/all"))
+        // 邮件里的签名直链（生产启用 CDN 时为 CDN 鉴权链接）无需登录即可下载 Excel
+        mvc.perform(get(path))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Content-Type", containsString("spreadsheetml.sheet")))
                 .andExpect(header().string("Content-Disposition", containsString("attachment")));
-
-        mvc.perform(get("/api/v1/public/statistics-export-mails/nonexistent-token/all"))
-                .andExpect(status().isNotFound());
     }
 
     private MockHttpServletRequestBuilder as(String token, MockHttpServletRequestBuilder builder) {
