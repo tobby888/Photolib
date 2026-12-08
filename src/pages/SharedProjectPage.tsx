@@ -11,6 +11,7 @@ import { Navigate, useParams } from 'react-router-dom'
 import { ApiError } from '../api'
 import { BrandGlyph, useBranding } from '../branding'
 import SiteFooter from '../SiteFooter'
+import LiquidGlassSurface from '../LiquidGlassSurface'
 import { PhotoPlaceholder, pickPlaceholderImage, usePlaceholderImages } from '../photoPlaceholder'
 import PreviewPhoto from '../PreviewPhoto'
 import { useRefreshOnResume } from '../hooks'
@@ -363,8 +364,13 @@ export default function SharedProjectPage() {
     }
   }
 
-  const header = <header className="share-header">
-    <Space size={12}>
+  const header = <header className="share-header liquid-glass-host liquid-glass-dark">
+    <LiquidGlassSurface
+      preset="darkHeader"
+      snapshot=".share-page"
+      refreshKey={`${session ? 'open' : 'locked'}:${access?.projectTitle ?? ''}`}
+    />
+    <Space size={12} className="glass-header-group" data-liquid-ignore="">
       <span className="brand-glyph"><BrandGlyph branding={branding} /></span>
       <div>
         <Typography.Title level={4} style={{ color: 'white', margin: 0 }}>
@@ -375,7 +381,7 @@ export default function SharedProjectPage() {
         </Typography.Text>
       </div>
     </Space>
-    {access && <Space wrap>
+    {access && <Space wrap className="glass-header-group" data-liquid-ignore="">
       {access.allowDownload && <Tag color="green">可下载</Tag>}
       {access.allowAdoption && <Tag color="gold">可标记被引</Tag>}
       {access.expiresAt && <Tag>有效期至 {dayjs(access.expiresAt).format('YYYY-MM-DD HH:mm')}</Tag>}

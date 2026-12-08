@@ -10,6 +10,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth'
 import { afterLoginRoute } from '../loginRedirect'
 import { BrandGlyph, useBranding } from '../branding'
+import LiquidGlassSurface from '../LiquidGlassSurface'
 import SiteFooter from '../SiteFooter'
 
 export default function LoginPage() {
@@ -84,9 +85,10 @@ export default function LoginPage() {
   }
   return <main className="login-page">
     <section className="login-story">
-      <div className="login-brand">
-        <span className="brand-glyph"><BrandGlyph branding={branding} /></span>
-        <span>{branding.title}</span>
+      <div className="login-brand liquid-glass-host liquid-glass-hero-pill">
+        <LiquidGlassSurface preset="heroBadge" snapshot=".login-story" refreshKey={branding.title} />
+        <span className="brand-glyph" data-liquid-ignore=""><BrandGlyph branding={branding} /></span>
+        <span data-liquid-ignore="">{branding.title}</span>
       </div>
       <div className="story-copy">
         <Typography.Text>{branding.slogan}</Typography.Text>

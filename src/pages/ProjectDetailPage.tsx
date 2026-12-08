@@ -52,6 +52,7 @@ import { describeRemovalResult, planPhotoRemoval } from '../projectPhotoRemoval'
 import type { RemovePhotosResult } from '../projectPhotoRemoval'
 import type { TransferMode } from '../projectPhotoTransfer'
 import ListPagination from '../ListPagination'
+import LiquidGlassSurface from '../LiquidGlassSurface'
 import {
   PROJECT_ALBUM_PAGE_SIZE, PROJECT_ALBUM_PAGE_SIZES, loadProjectAlbumView, pageContaining,
   projectPhotoDetailPath, saveProjectAlbumView,
@@ -799,6 +800,7 @@ export default function ProjectDetailPage() {
       data: { status: 'COMPLETED', version: data.project.version } })
   }
 
+  const clearAlbumSelection = () => setSelectedAlbumPhotoIds([])
   const project = data.project
   const isEvent = project?.type === 'EVENT'
   const canEdit = hasPermission(user, 'PROJECT_CREATE')
@@ -1028,6 +1030,38 @@ export default function ProjectDetailPage() {
             清空筛选</Button>}
         </div>}
       </Card>
+
+      {!!selectedAlbumPhotoIds.length && (
+        <div className="photo-selection-dock liquid-glass-host" role="region" aria-label="选题已选图片快捷操作">
+          <LiquidGlassSurface
+            preset="floatingDock"
+            snapshot=".app-shell-main"
+            refreshKey={`project:${projectId}:${selectedAlbumPhotoIds.length}:${currentPhotoPage}`}
+          />
+          <div className="photo-selection-dock-inner" data-liquid-ignore="">
+            <span className="photo-selection-dock-count">
+              已选 <strong>{selectedAlbumPhotoIds.length}</strong> 张
+            </span>
+            <Space size={8} wrap>
+              {canTag && <Button size="small" icon={<TagsOutlined />}
+                onClick={() => setTagMode('add')}>加标签</Button>}
+              {canTag && <Button size="small" icon={<MinusCircleOutlined />}
+                onClick={() => setTagMode('remove')}>删标签</Button>}
+              {canTransferPhotos && <Button size="small" icon={<SwapOutlined />} disabled={batchDownloading}
+                onClick={() => setTransferOpen(true)}>复制/移动</Button>}
+              {canShare && <Button size="small" icon={<ShareAltOutlined />}
+                onClick={() => { setShareSelectedOnOpen(true); setShareOpen(true) }}>分享所选</Button>}
+              {canBatchDownload && <Button size="small" type="primary" icon={<DownloadOutlined />}
+                loading={batchDownloading} onClick={() => void batchDownload()}>打包下载</Button>}
+              {canRemovePhotos && <Button size="small" danger icon={<DisconnectOutlined />}
+                loading={removingPhotos} disabled={batchDownloading}
+                onClick={confirmRemovePhotos}>移出</Button>}
+              <Button size="small" type="text" disabled={batchDownloading}
+                onClick={clearAlbumSelection}>清空</Button>
+            </Space>
+          </div>
+        </div>
+      )}
 
       <Modal title="新建图片需求" width={780} open={requestOpen} onCancel={() => setRequestOpen(false)}
         onOk={createRequest} okText={publishMode === 'publish' ? '创建并发布' : '保存草稿'} confirmLoading={saving}>

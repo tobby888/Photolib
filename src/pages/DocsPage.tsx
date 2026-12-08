@@ -6,6 +6,7 @@ import { BrandGlyph, useBranding } from '../branding'
 import DocFilesPanel from '../DocFilesPanel'
 import SiteFooter from '../SiteFooter'
 import DocsReader from '../DocsReader'
+import LiquidGlassSurface from '../LiquidGlassSurface'
 import { hasAnyPermission } from '../permissions'
 
 /**
@@ -24,15 +25,20 @@ export default function DocsPage({ section = 'docs' }: { section?: 'docs' | 'fil
   const { user } = useAuth()
 
   return <main className="docs-page">
-    <header className="docs-header">
-      <Space size={12}>
+    <header className="docs-header liquid-glass-host liquid-glass-dark">
+      <LiquidGlassSurface
+        preset="darkHeader"
+        snapshot=".docs-page"
+        refreshKey={`${section}:${publicId ?? ''}`}
+      />
+      <Space size={12} className="glass-header-group" data-liquid-ignore="">
         <span className="brand-glyph"><BrandGlyph branding={branding} /></span>
         <div>
           <Typography.Title level={4} style={{ color: 'white', margin: 0 }}>{branding.title} 文档中心</Typography.Title>
           <Typography.Text style={{ color: 'rgba(255,255,255,.62)' }}>使用说明、流程规范与常见问题</Typography.Text>
         </div>
       </Space>
-      <Space wrap>
+      <Space wrap className="glass-header-group" data-liquid-ignore="">
         <Segmented value={section}
           onChange={value => navigate(value === 'files' ? '/docs/files' : '/docs')}
           options={[

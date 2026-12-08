@@ -19,6 +19,8 @@ import { ADMIN_SECTION_ICONS as ICONS } from './adminIcons'
 import RouteErrorBoundary from './RouteErrorBoundary'
 import TwoFactorVerify from './TwoFactorVerify'
 import UserAvatar from './UserAvatar'
+import LiquidGlassSurface from './LiquidGlassSurface'
+import SlidingNavStage from './SlidingNavIndicator'
 import { api, withoutStepUpPrompt } from './api'
 
 const AdminDashboardPage = lazy(() => import('./pages/admin/AdminDashboardPage'))
@@ -149,9 +151,16 @@ export default function AdminShell() {
   const backToGallery = () => navigate('/')
 
   return <Layout className="app-shell admin-shell">
-    <Sider className="side-nav admin-side-nav" width={236} collapsedWidth={mobile ? 0 : 72}
+    <div className="app-shell-ambient admin-shell-ambient" aria-hidden="true" />
+    <Sider className="side-nav admin-side-nav liquid-glass-host liquid-glass-dark" width={236} collapsedWidth={mobile ? 0 : 72}
       collapsed={collapsed} breakpoint="md" trigger={null} theme="light">
-      <div className="brand" onClick={() => navigate('/admin')}>
+      <LiquidGlassSurface
+        preset="adminSidebar"
+        snapshot=".admin-shell-ambient"
+        refreshKey={collapsed ? 'collapsed' : 'expanded'}
+        disabled={mobile}
+      />
+      <div className="brand" data-liquid-ignore="" onClick={() => navigate('/admin')}>
         <div className={`brand-mark ${(branding.displayIconType ?? branding.iconType) === 'custom' ? 'brand-mark-custom' : ''}`}>
           <BrandGlyph branding={branding} />
         </div>
@@ -160,20 +169,28 @@ export default function AdminShell() {
           <span title={branding.title}>{branding.title}</span>
         </div>}
       </div>
-      <div className="side-nav-scroll">
-        <Menu theme="light" mode="inline" selectedKeys={current ? [adminPath(current.key)] : []} items={menuItems}
-          onClick={({ key }) => { navigate(key); if (mobile) setCollapsed(true) }} />
+      <div className="side-nav-scroll" data-liquid-ignore="">
+        <SlidingNavStage activeKey={current ? adminPath(current.key) : ''} collapsed={collapsed} variant="dark">
+          <Menu theme="light" mode="inline" selectedKeys={current ? [adminPath(current.key)] : []} items={menuItems}
+            onClick={({ key }) => { navigate(key); if (mobile) setCollapsed(true) }} />
+        </SlidingNavStage>
       </div>
-      <div className="side-foot">
+      <div className="side-foot" data-liquid-ignore="">
         <Button block className="admin-back-button" icon={<AppstoreOutlined />} onClick={backToGallery}
           aria-label="返回图库面板">
           {!collapsed && '返回图库面板'}
         </Button>
       </div>
     </Sider>
-    <Layout>
-      <Header className="topbar">
-        <div className="topbar-leading">
+    <Layout className="app-shell-main admin-shell-main">
+      <Header className="topbar liquid-glass-host">
+        <LiquidGlassSurface
+          preset="topbar"
+          snapshot=".admin-shell-main"
+          refreshKey={`${location.pathname}${location.search}:${collapsed}`}
+          disabled={mobile}
+        />
+        <div className="topbar-leading" data-liquid-ignore="">
           <Button type="text" className="collapse-button" aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
             icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
             onClick={() => setCollapsed(!collapsed)} />
@@ -182,7 +199,7 @@ export default function AdminShell() {
             <strong>{current?.label ?? '页面不存在'}</strong>
           </div>
         </div>
-        <div className="topbar-actions">
+        <div className="topbar-actions" data-liquid-ignore="">
           <Button icon={<AppstoreOutlined />} onClick={backToGallery}>{mobile ? '图库' : '返回图库面板'}</Button>
           <Dropdown menu={{ items: [
             { key: 'gallery', icon: <AppstoreOutlined />, label: '返回图库面板', onClick: backToGallery },
