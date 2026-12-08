@@ -84,7 +84,7 @@ export default function FeedbackDetailPage() {
             ))}
           </Space>}
           <div>
-            <div style={{ marginBottom: 20, paddingLeft: 14, borderLeft: '3px solid #4682B4' }}>
+            <div style={{ marginBottom: 20, paddingLeft: 14, borderLeft: '3px solid var(--v2-accent)' }}>
               <Space>
                 <Typography.Text strong>{data.submitterName}</Typography.Text>
                 <Typography.Text type="secondary">{dayjs(data.createdAt).format('MM-DD HH:mm')}</Typography.Text>
@@ -126,7 +126,7 @@ function buildTimeline(data: FeedbackDetail) {
   }))
   data.statusChanges.forEach((change) => items.push({
     time: change.createdAt,
-    node: <div key={`status-${change.id}`} style={{ marginBottom: 16, color: '#60798a' }}>
+    node: <div key={`status-${change.id}`} style={{ marginBottom: 16, color: 'var(--v2-muted)' }}>
       <Space>
         <Tag>状态</Tag>
         <span>{FEEDBACK_STATUS_LABEL[change.fromStatus ?? 'PENDING']} → {FEEDBACK_STATUS_LABEL[change.toStatus]}</span>

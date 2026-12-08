@@ -227,7 +227,7 @@ export default function StatisticsPage() {
               aria-pressed={active}
               onClick={() => patchFilter(active ? { citedMin: null, citedMax: null } : { citedMin: bucket.min, citedMax: bucket.max })}>
               <span>{bucket.label}</span>
-              <Progress percent={Math.round(bucket.count / maxBucket * 100)} showInfo={false} strokeColor="#4682B4" />
+              <Progress percent={Math.round(bucket.count / maxBucket * 100)} showInfo={false} strokeColor="var(--v2-accent)" />
               <strong>{bucket.count} 人</strong>
             </button>
           })}</div>
@@ -240,7 +240,7 @@ export default function StatisticsPage() {
                 <span className={`rank rank-${index + 1}`}>{index + 1}</span>
                 <span className="stat-ranking-name"><strong>{member.displayName}</strong>
                   <small title={member.campus}>{member.campus || '—'}</small></span>
-                <Progress percent={Math.round(member.adoptedCount / maxAdopted * 100)} showInfo={false} strokeColor="#4682B4" />
+                <Progress percent={Math.round(member.adoptedCount / maxAdopted * 100)} showInfo={false} strokeColor="var(--v2-accent)" />
                 <strong className="stat-ranking-value">{member.adoptedCount} 张</strong>
               </button>
             </li>)}</ol>

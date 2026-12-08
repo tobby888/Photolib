@@ -107,7 +107,8 @@ export default function DashboardPage() {
                   <Space wrap><Typography.Text strong>{item.title}</Typography.Text><StatusTag value={item.status} /></Space>
                   <Typography.Text type="secondary">{dayjs(item.deadline).format('M 月 D 日 HH:mm')} 截止</Typography.Text>
                 </div>
-                <Progress percent={requestProgress[item.status]} showInfo={false} strokeColor="#4682B4" />
+                <Progress percent={requestProgress[item.status]} showInfo={false} size="small"
+                  strokeColor="var(--v2-accent)" />
               </List.Item>} />
           </Card>
         </Col>
