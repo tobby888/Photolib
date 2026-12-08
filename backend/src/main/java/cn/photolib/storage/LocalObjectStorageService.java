@@ -94,13 +94,18 @@ public class LocalObjectStorageService implements ObjectStorageService {
 
     @Override
     public SignedUrl presignPut(String objectKey, String contentType, Duration ttl) {
-        return signed(objectKey, null, "PUT", contentType, ttl, null);
+        return signed(objectKey, null, "PUT", contentType, ttl, null, false);
     }
 
     @Override
     public SignedUrl presignGet(String objectKey, String downloadName, Duration ttl,
                                 String cacheControl) {
-        return signed(objectKey, downloadName, "GET", null, ttl, cacheControl);
+        return signed(objectKey, downloadName, "GET", null, ttl, cacheControl, true);
+    }
+
+    @Override
+    public SignedUrl presignExactGet(String objectKey, String downloadName, Duration ttl) {
+        return signed(objectKey, downloadName, "GET", null, ttl, null, false);
     }
 
     @Override
@@ -220,10 +225,10 @@ public class LocalObjectStorageService implements ObjectStorageService {
     }
 
     private SignedUrl signed(String objectKey, String downloadName, String method,
-                             String contentType, Duration ttl, String cacheControl) {
+                             String contentType, Duration ttl, String cacheControl, boolean quantise) {
         // GET signatures are quantised so repeat views of the same object produce
-        // the same URL and the browser cache can hit; uploads stay one-shot.
-        Instant expiresAt = "GET".equals(method)
+        // the same URL and the browser cache can hit; uploads and exact-TTL links stay unquantised.
+        Instant expiresAt = quantise && "GET".equals(method)
                 ? SignatureWindow.expiryFor(Instant.now(), ttl, signatureWindow)
                 : Instant.now().plus(ttl);
         String name = downloadName == null ? "" : downloadName.replace("\n", "_");

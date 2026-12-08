@@ -3,6 +3,7 @@ package cn.photolib.storage;
 import cn.photolib.performance.SnapshotRecorder;
 import cn.photolib.performance.TimedObjectStorageService;
 import com.aliyun.oss.OSS;
+import com.aliyun.oss.OSSClientBuilder;
 import com.aliyun.oss.model.GeneratePresignedUrlRequest;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -156,6 +157,52 @@ class AliyunObjectStorageCdnTests {
         ObjectStorageService.SignedUrl cdn = timed.presignGet(
                 "thumbnails/1.avif", null, props.downloadUrlTtl(), props.previewCacheControl());
         assertThat(cdn.url().getHost()).isEqualTo("cdn.photowarehouse.cn");
+    }
+
+    @Test
+    void presignExactGetEnforcesExactExpiryForBothOssOnlyAndCdnModes() throws Exception {
+        // 中途时刻（距离 5 分钟窗口起点 290 秒）：普通 presignGet 会被向下取整缩短近 5 分钟，
+        // presignExactGet 必须严格按 now + ttl 签发，保证管理员设置的短/长有效期均准确生效。
+        Instant now = WINDOW_START.plusSeconds(290);
+        Clock clock = Clock.fixed(now, ZoneOffset.UTC);
+
+        // 1) 未启用 CDN（仅 OSS）：用真实 OSSClient 验签，覆盖 10 分钟、6 小时、7 天、30 天
+        StorageProperties ossOnlyProps = ossProperties(null, null, null);
+        OSS realOss = new OSSClientBuilder().build(
+                ossOnlyProps.publicEndpoint(), ossOnlyProps.accessKeyId(), ossOnlyProps.accessKeySecret());
+        try {
+            AliyunObjectStorageService ossOnly = new AliyunObjectStorageService(ossOnlyProps, realOss, realOss, clock);
+            TimedObjectStorageService timedOssOnly = new TimedObjectStorageService(ossOnly, mock(SnapshotRecorder.class));
+            for (Duration ttl : List.of(Duration.ofMinutes(10), Duration.ofHours(6), Duration.ofDays(7), Duration.ofDays(30))) {
+                ObjectStorageService.SignedUrl signed = timedOssOnly.presignExactGet(
+                        "exports/statistics-mails/test/all.xlsx", "统计导出报告-2026-10-01至2026-10-31.xlsx", ttl);
+                Instant expectedExpiry = now.plus(ttl);
+                assertThat(signed.expiresAt()).isEqualTo(expectedExpiry);
+                String query = signed.url().getQuery();
+                assertThat(query)
+                        .contains("Expires=" + expectedExpiry.getEpochSecond())
+                        .contains("Signature=")
+                        .contains("response-content-disposition=");
+                assertThat(signed.url().getHost()).isEqualTo("private-bucket.oss-cn-hangzhou.aliyuncs.com");
+            }
+        } finally {
+            realOss.shutdown();
+        }
+
+        // 2) 启用 CDN：同样按精确 now + ttl 签发 CDN Type-A 鉴权链接，不因窗口缩短
+        StorageProperties cdnProps = ossProperties("https://cdn.photowarehouse.cn", "cdnSecretKey", Duration.ofMinutes(30));
+        OSS mockClient = mock(OSS.class);
+        AliyunObjectStorageService withCdn = new AliyunObjectStorageService(cdnProps, mockClient, mockClient, clock);
+        TimedObjectStorageService timedCdn = new TimedObjectStorageService(withCdn, mock(SnapshotRecorder.class));
+        Duration tenMinutes = Duration.ofMinutes(10);
+        ObjectStorageService.SignedUrl cdnSigned = timedCdn.presignExactGet(
+                "exports/statistics-mails/test/all.xlsx", "统计导出报告-2026-10-01至2026-10-31.xlsx", tenMinutes);
+        Instant expectedCdnExpiry = now.plus(tenMinutes);
+        long expectedTimestamp = expectedCdnExpiry.getEpochSecond() - cdnProps.cdnAuthTtl().getSeconds();
+        assertThat(cdnSigned.expiresAt()).isEqualTo(expectedCdnExpiry);
+        assertThat(cdnSigned.url().getHost()).isEqualTo("cdn.photowarehouse.cn");
+        assertThat(cdnSigned.url().getQuery()).contains("auth_key=" + expectedTimestamp + "-0-0-");
+        verifyNoInteractions(mockClient);
     }
 
     @Test

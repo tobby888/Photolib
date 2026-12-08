@@ -47,6 +47,16 @@ public interface ObjectStorageService {
         return presignGet(objectKey, downloadName, ttl, null);
     }
 
+    /**
+     * Signs a one-shot GET URL with exact expiry {@code now + ttl} (without
+     * {@link SignatureWindow} quantisation so short administrator-configured
+     * TTLs are never shortened). Routes through CDN when enabled, or directly
+     * through OSS / local storage otherwise.
+     */
+    default SignedUrl presignExactGet(String objectKey, String downloadName, Duration ttl) {
+        return presignGet(objectKey, downloadName, ttl, null);
+    }
+
     ObjectInfo stat(String objectKey);
 
     /**

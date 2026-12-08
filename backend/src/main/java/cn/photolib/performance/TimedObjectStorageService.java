@@ -87,6 +87,12 @@ public class TimedObjectStorageService implements ObjectStorageService, AutoClos
     }
 
     @Override
+    public SignedUrl presignExactGet(String objectKey, String downloadName, Duration ttl) {
+        return timed("presignExactGet", objectKey, null,
+                () -> delegate.presignExactGet(objectKey, downloadName, ttl));
+    }
+
+    @Override
     public ObjectInfo stat(String objectKey) {
         return timed("stat", objectKey, null, () -> delegate.stat(objectKey));
     }
