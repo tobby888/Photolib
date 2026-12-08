@@ -1,8 +1,13 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
-import { computeNavGlidePlan, type NavIndicatorRect } from './sideNavGlide'
+import {
+  computeLiquidPillTransform,
+  stepNavSpring,
+  type NavIndicatorRect,
+  type SpringAxisState,
+} from './sideNavGlide'
 
 export interface SlidingNavStageProps {
-  /** 当前选中菜单项的 key；变化时触发液态玻璃胶囊滑动。 */
+  /** 当前选中菜单项的 key；变化时触发液态玻璃胶囊平滑滑动。 */
   activeKey: string
   /** 侧栏折叠状态；切换时重新测量尺寸并平滑对齐。 */
   collapsed: boolean
@@ -28,9 +33,11 @@ function measureSelectedItem(stage: HTMLElement): NavIndicatorRect | null {
 /**
  * 苹果 Liquid Glass 风格的侧栏滑动选中胶囊容器。
  *
- * 将单个高光折射玻璃胶囊放在菜单项正后方；切换路由时自动读取旧胶囊的实时视觉位置，
- * 用纯 GPU 合成的 `transform` 弹性曲线平滑滑向目标按钮，并在高速滑动中附带轻微的
- * 液滴拉伸形变与掠光高光，即使连续快速点击也能随时中断并无缝转向。
+ * 采用真物理二阶阻尼弹簧（240Hz 子步积分）与瞬时速度耦合液滴形变：
+ * - 单条连续物理轨迹，无分段贝塞尔曲线的速度断层；
+ * - 连续快速点击时保留实时位置与动量无缝转向；
+ * - 首帧 dt 保护，避免路由页面挂载耗时造成胶囊跳帧；
+ * - 动画期间仅更新 GPU 合成属性 `transform` 与高光层 `opacity`，静止后立刻停掉 rAF。
  */
 export default function SlidingNavStage({
   activeKey,
@@ -40,8 +47,11 @@ export default function SlidingNavStage({
 }: SlidingNavStageProps) {
   const stageRef = useRef<HTMLDivElement>(null)
   const pillRef = useRef<HTMLDivElement>(null)
-  const lastRectRef = useRef<NavIndicatorRect | null>(null)
-  const activeAnimRef = useRef<Animation | null>(null)
+  const sheenRef = useRef<HTMLSpanElement>(null)
+  const springYRef = useRef<SpringAxisState | null>(null)
+  const targetRef = useRef<NavIndicatorRect | null>(null)
+  const rafRef = useRef<number | null>(null)
+  const lastFrameTimeRef = useRef<number | null>(null)
   const prevCollapsedRef = useRef(collapsed)
 
   useLayoutEffect(() => {
@@ -49,86 +59,97 @@ export default function SlidingNavStage({
     const pill = pillRef.current
     if (!stage || !pill) return
 
-    const applyStaticRect = (rect: NavIndicatorRect) => {
+    const applyBox = (rect: NavIndicatorRect) => {
       pill.style.left = `${rect.left}px`
       pill.style.width = `${rect.width}px`
       pill.style.height = `${rect.height}px`
-      pill.style.transform = `translate3d(0, ${rect.top}px, 0)`
+    }
+
+    const paintFrame = (y: number, velocity: number) => {
+      const { y: roundedY, scaleX, scaleY, sheenOpacity } = computeLiquidPillTransform(y, velocity)
+      pill.style.transform = `translate3d(0, ${roundedY}px, 0) scale3d(${scaleX}, ${scaleY}, 1)`
       pill.style.opacity = '1'
+      if (sheenRef.current) {
+        sheenRef.current.style.opacity = String(sheenOpacity)
+      }
       stage.setAttribute('data-sliding-indicator', 'ready')
+    }
+
+    const stopLoop = () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current)
+        rafRef.current = null
+      }
+      lastFrameTimeRef.current = null
+      pill.removeAttribute('data-gliding')
+    }
+
+    const runLoop = () => {
+      if (rafRef.current !== null) return
+      lastFrameTimeRef.current = null
+      pill.setAttribute('data-gliding', 'true')
+
+      const tick = (now: number) => {
+        const current = springYRef.current
+        const target = targetRef.current
+        if (!current || !target) {
+          stopLoop()
+          return
+        }
+
+        // 首帧使用标准 1/60s，避免点击当帧因新路由组件挂载耗时过长导致直接跳到动画中段。
+        const dtSec = lastFrameTimeRef.current === null
+          ? 1 / 60
+          : (now - lastFrameTimeRef.current) / 1000
+        lastFrameTimeRef.current = now
+
+        const result = stepNavSpring(current, target.top, dtSec)
+        springYRef.current = result.state
+        paintFrame(result.state.position, result.state.velocity)
+
+        if (result.settled) {
+          stopLoop()
+          return
+        }
+        rafRef.current = window.requestAnimationFrame(tick)
+      }
+
+      rafRef.current = window.requestAnimationFrame(tick)
     }
 
     const sync = (allowAnimate: boolean) => {
       const next = measureSelectedItem(stage)
       if (!next) {
+        stopLoop()
         pill.style.opacity = '0'
         stage.removeAttribute('data-sliding-indicator')
-        lastRectRef.current = null
+        springYRef.current = null
+        targetRef.current = null
         return
       }
 
-      const stageRect = stage.getBoundingClientRect()
-      const currentVisualTop = activeAnimRef.current
-        ? pill.getBoundingClientRect().top - stageRect.top
-        : lastRectRef.current?.top
-
-      const prev = currentVisualTop != null && lastRectRef.current
-        ? { ...lastRectRef.current, top: currentVisualTop }
-        : null
-
-      activeAnimRef.current?.cancel()
-      activeAnimRef.current = null
-      pill.classList.remove('is-gliding')
-
+      targetRef.current = next
+      applyBox(next)
       const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
-      if (!allowAnimate || !prev || reducedMotion || typeof pill.animate !== 'function') {
-        applyStaticRect(next)
-        lastRectRef.current = next
+      const prevSpring = springYRef.current
+
+      if (!allowAnimate || !prevSpring || reducedMotion) {
+        stopLoop()
+        springYRef.current = { position: next.top, velocity: 0 }
+        paintFrame(next.top, 0)
         return
       }
 
-      const plan = computeNavGlidePlan(prev, next)
-      applyStaticRect(next)
-      lastRectRef.current = next
-      if (!plan.shouldAnimate) return
-
-      pill.classList.add('is-gliding')
-      const anim = pill.animate(
-        [
-          {
-            transform: `translate3d(0, ${plan.fromY}px, 0) scaleX(1) scaleY(1)`,
-            offset: 0,
-            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-          },
-          {
-            transform: `translate3d(0, ${plan.midY}px, 0) scaleX(${plan.squeezeX}) scaleY(${plan.stretchY})`,
-            offset: 0.38,
-            easing: 'cubic-bezier(0.2, 0.9, 0.25, 1)',
-          },
-          {
-            transform: `translate3d(0, ${plan.overshootY}px, 0) scaleX(1.018) scaleY(0.972)`,
-            offset: 0.74,
-            easing: 'cubic-bezier(0.34, 1.2, 0.64, 1)',
-          },
-          {
-            transform: `translate3d(0, ${plan.toY}px, 0) scaleX(1) scaleY(1)`,
-            offset: 1,
-          },
-        ],
-        {
-          duration: plan.durationMs,
-          fill: 'none',
-        },
-      )
-      activeAnimRef.current = anim
-      const finish = () => {
-        if (activeAnimRef.current === anim) {
-          activeAnimRef.current = null
-          pill.classList.remove('is-gliding')
-        }
+      if (Math.abs(prevSpring.position - next.top) <= 0.5 && Math.abs(prevSpring.velocity) <= 1) {
+        stopLoop()
+        springYRef.current = { position: next.top, velocity: 0 }
+        paintFrame(next.top, 0)
+        return
       }
-      anim.onfinish = finish
-      anim.oncancel = finish
+
+      // 保留当前实时位置与速度，立即朝新目标启动/续跑弹簧，实现可打断的丝滑衔接。
+      paintFrame(prevSpring.position, prevSpring.velocity)
+      runLoop()
     }
 
     const collapsedChanged = prevCollapsedRef.current !== collapsed
@@ -137,13 +158,12 @@ export default function SlidingNavStage({
 
     let settleTimer: number | undefined
     if (collapsedChanged) {
-      // Ant Design Sider 宽度过渡约 200ms，过渡结束后补一次精确对齐。
       settleTimer = window.setTimeout(() => sync(false), 240)
     }
 
     const observer = typeof ResizeObserver !== 'undefined'
       ? new ResizeObserver(() => {
-        if (!activeAnimRef.current) sync(false)
+        if (rafRef.current === null) sync(false)
       })
       : null
     observer?.observe(stage)
@@ -151,6 +171,7 @@ export default function SlidingNavStage({
     return () => {
       if (settleTimer !== undefined) window.clearTimeout(settleTimer)
       observer?.disconnect()
+      stopLoop()
     }
   }, [activeKey, collapsed])
 
@@ -160,7 +181,9 @@ export default function SlidingNavStage({
         ref={pillRef}
         aria-hidden="true"
         className={`side-nav-glass-indicator side-nav-glass-indicator-${variant}`}
-      />
+      >
+        <span ref={sheenRef} className="side-nav-glass-sheen" />
+      </div>
       {children}
     </div>
   )
