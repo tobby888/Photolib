@@ -5,58 +5,101 @@ export interface NavIndicatorRect {
   height: number
 }
 
-export interface NavGlidePlan {
-  /** 是否需要执行滑动动画（位移极小时直接吸附）。 */
-  shouldAnimate: boolean
-  durationMs: number
-  fromY: number
-  midY: number
-  overshootY: number
-  toY: number
-  /** 液滴纵向拉伸比例（随滑动距离自适应，模拟液态玻璃惯性形变）。 */
-  stretchY: number
-  /** 体积守恒的横向微收窄比例。 */
-  squeezeX: number
+export interface SpringConfig {
+  /** 弹簧刚度 k，越大响应越干脆。 */
+  stiffness: number
+  /** 阻尼系数 c，配合 stiffness 决定约 0.78 阻尼比（轻柔弹性、无多余晃动）。 */
+  damping: number
+  /** 位置静止阈值（px）。 */
+  restDelta: number
+  /** 速度静止阈值（px/s）。 */
+  restSpeed: number
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value))
+export interface SpringAxisState {
+  position: number
+  velocity: number
+}
+
+export interface LiquidPillTransform {
+  y: number
+  scaleX: number
+  scaleY: number
+  /** 速度驱动的掠光强度 [0, 1]，只驱动合成层 opacity，零重绘。 */
+  sheenOpacity: number
 }
 
 /**
- * 计算侧边导航栏液态玻璃指示胶囊从旧按钮滑向新按钮的弹性运动参数。
- * 纯函数实现，便于单元测试与在连续快速点击时从实时位置无缝接续。
+ * 对齐 Apple iOS / macOS Liquid Glass 交互手感的参数：
+ * ζ = damping / (2 * sqrt(stiffness)) ≈ 0.782，单次丝滑加速并在终点带约 2% 柔和弹性吸附。
  */
-export function computeNavGlidePlan(from: NavIndicatorRect, to: NavIndicatorRect): NavGlidePlan {
-  const deltaY = to.top - from.top
-  const distance = Math.abs(deltaY)
-  if (distance < 2) {
-    return {
-      shouldAnimate: false,
-      durationMs: 0,
-      fromY: to.top,
-      midY: to.top,
-      overshootY: to.top,
-      toY: to.top,
-      stretchY: 1,
-      squeezeX: 1,
+export const DEFAULT_NAV_SPRING: SpringConfig = {
+  stiffness: 380,
+  damping: 30.5,
+  restDelta: 0.08,
+  restSpeed: 0.5,
+}
+
+const FIXED_SUBSTEP_SEC = 1 / 240
+const MAX_FRAME_DT_SEC = 1 / 30
+
+/**
+ * 固定微步长半隐式欧拉积分（240Hz 子步）：
+ * - 在 60Hz / 120Hz / 144Hz / 240Hz 刷新率下轨迹完全一致且数值稳定；
+ * - 帧间 dt 夹在 33.3ms 以内，避免路由挂载首帧长耗时导致胶囊瞬间“跳帧”。
+ */
+export function stepNavSpring(
+  state: SpringAxisState,
+  target: number,
+  dtSec: number,
+  config: SpringConfig = DEFAULT_NAV_SPRING,
+): { state: SpringAxisState; settled: boolean } {
+  const clampedDt = Math.min(Math.max(0, dtSec), MAX_FRAME_DT_SEC)
+  let position = state.position
+  let velocity = state.velocity
+
+  if (clampedDt > 0) {
+    let remaining = clampedDt
+    while (remaining > 0) {
+      const step = Math.min(remaining, FIXED_SUBSTEP_SEC)
+      const acceleration = -config.stiffness * (position - target) - config.damping * velocity
+      velocity += acceleration * step
+      position += velocity * step
+      remaining -= step
     }
   }
 
-  const direction = Math.sign(deltaY)
-  const durationMs = Math.round(clamp(320 + distance * 0.36, 330, 520))
-  const overshootPx = clamp(distance * 0.045, 2.5, 7)
-  const stretchY = Number((1 + clamp(distance / 320, 0.05, 0.22)).toFixed(3))
-  const squeezeX = Number((1 - clamp(distance / 1100, 0.015, 0.048)).toFixed(3))
+  const settled =
+    Math.abs(position - target) <= config.restDelta &&
+    Math.abs(velocity) <= config.restSpeed
+
+  if (settled) {
+    return {
+      state: { position: target, velocity: 0 },
+      settled: true,
+    }
+  }
 
   return {
-    shouldAnimate: true,
-    durationMs,
-    fromY: from.top,
-    midY: from.top + deltaY * 0.72,
-    overshootY: to.top + direction * overshootPx,
-    toY: to.top,
-    stretchY,
-    squeezeX,
+    state: { position, velocity },
+    settled: false,
+  }
+}
+
+/**
+ * 根据弹簧瞬时速度计算液态玻璃胶囊的连续形变：
+ * 使用 C∞ 平滑的 tanh 曲线，速度为 0（起点、过冲折返点、终点）时自然回到 (1, 1)，
+ * 彻底消除分段关键帧带来的“顿挫/变速断层”。
+ */
+export function computeLiquidPillTransform(positionY: number, velocityY: number): LiquidPillTransform {
+  const intensity = Math.tanh(Math.abs(velocityY) / 1700)
+  const scaleY = Number((1 + intensity * 0.14).toFixed(4))
+  const scaleX = Number((1 - intensity * 0.042).toFixed(4))
+  const sheenOpacity = Number((intensity * 0.85).toFixed(3))
+  return {
+    y: Number(positionY.toFixed(2)),
+    scaleX,
+    scaleY,
+    sheenOpacity,
   }
 }
