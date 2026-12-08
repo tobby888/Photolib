@@ -1,7 +1,7 @@
 import {
-  Alert, App, Button, Card, Col, DatePicker, Input, Popconfirm, Row, Select, Space, Tag, Tooltip, Typography,
+  Alert, App, Button, Card, Col, DatePicker, Input, InputNumber, Popconfirm, Row, Select, Space, Tag, Tooltip, Typography,
 } from 'antd'
-import { FileExcelOutlined, RollbackOutlined, SaveOutlined, SendOutlined, SnippetsOutlined } from '@ant-design/icons'
+import { ClockCircleOutlined, FileExcelOutlined, RollbackOutlined, SaveOutlined, SendOutlined, SnippetsOutlined } from '@ant-design/icons'
 import type { GetRef } from 'antd'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import dayjs from 'dayjs'
@@ -11,8 +11,12 @@ import { useLoad } from '../../hooks'
 import MailPreviewFrame from '../../MailPreviewFrame'
 import { insertVariable, unknownVariables } from '../../settlementMail'
 import type { MailTemplateView } from '../../settlementMail'
-import { hasCandidateRecords, userKey } from '../../statisticsExportMail'
-import type { ExportMailCandidatesPayload, ExportMailPreview, ExportMailStatus } from '../../statisticsExportMail'
+import {
+  TTL_PRESETS, formatTtlMinutes, hasCandidateRecords, splitTtlMinutes, toTtlMinutes, userKey,
+} from '../../statisticsExportMail'
+import type {
+  ExportMailCandidatesPayload, ExportMailPreview, ExportMailSettings, ExportMailStatus, TtlUnit,
+} from '../../statisticsExportMail'
 
 type TextAreaRef = GetRef<typeof Input.TextArea>
 
@@ -28,13 +32,110 @@ const lastMonth = (): [string, string] => [
 export default function StatisticsExportMailContentPanel({ layoutRevision, smtpRevision = 0 }: {
   layoutRevision: number; smtpRevision?: number
 }) {
+  const [settingsRevision, setSettingsRevision] = useState(0)
   const template = useLoad(() => api<MailTemplateView>({ url: '/statistics-export-mails/template' }),
     null as MailTemplateView | null, [])
-  return <DataState loading={template.loading} error={template.error} onRetry={template.reload}>
-    {template.data && <TemplateEditor key={`${template.data.template.version}-${template.data.template.customized}`}
-      view={template.data} layoutRevision={layoutRevision} smtpRevision={smtpRevision}
-      onSaved={next => template.setData(next)} />}
-  </DataState>
+  const settings = useLoad(() => api<ExportMailSettings>({ url: '/statistics-export-mails/settings' }),
+    null as ExportMailSettings | null, [])
+  return <Space orientation="vertical" size={16} style={{ width: '100%' }}>
+    {settings.data && <DownloadLinkTtlCard key={settings.data.downloadTtlMinutes}
+      settings={settings.data}
+      onSaved={next => {
+        settings.setData(next)
+        setSettingsRevision(rev => rev + 1)
+      }} />}
+    <DataState loading={template.loading} error={template.error} onRetry={template.reload}>
+      {template.data && <TemplateEditor key={`${template.data.template.version}-${template.data.template.customized}`}
+        view={template.data} layoutRevision={layoutRevision + settingsRevision} smtpRevision={smtpRevision}
+        onSaved={next => template.setData(next)} />}
+    </DataState>
+  </Space>
+}
+
+function DownloadLinkTtlCard({ settings, onSaved }: {
+  settings: ExportMailSettings; onSaved: (next: ExportMailSettings) => void
+}) {
+  const { message } = App.useApp()
+  const initial = splitTtlMinutes(settings.downloadTtlMinutes)
+  const [value, setValue] = useState<number>(initial.value)
+  const [unit, setUnit] = useState<TtlUnit>(initial.unit)
+  const [saving, setSaving] = useState(false)
+
+  const totalMinutes = toTtlMinutes(value || 0, unit)
+  const dirty = totalMinutes !== settings.downloadTtlMinutes
+  const outOfRange = !Number.isFinite(totalMinutes)
+    || totalMinutes < settings.minTtlMinutes
+    || totalMinutes > settings.maxTtlMinutes
+
+  const applyPreset = (minutes: number) => {
+    const next = splitTtlMinutes(minutes)
+    setValue(next.value)
+    setUnit(next.unit)
+  }
+
+  const save = async () => {
+    if (outOfRange) return
+    setSaving(true)
+    try {
+      const next = await api<ExportMailSettings>({
+        method: 'PUT',
+        url: '/statistics-export-mails/settings',
+        data: { downloadTtlMinutes: totalMinutes },
+      })
+      message.success(`Excel 下载链接有效期已更新为 ${formatTtlMinutes(next.downloadTtlMinutes)}`)
+      onSaved(next)
+    } catch (error) {
+      message.error((error as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return <Card size="small" title={<Space><ClockCircleOutlined />Excel 下载链接有效期</Space>} extra={<Space size={6} wrap>
+    {settings.cdnEnabled
+      ? <Tag color="green">CDN 鉴权链接{settings.cdnDomain ? ` · ${settings.cdnDomain}` : ''}</Tag>
+      : <Tag>对象存储签名链接</Tag>}
+    {settings.updatedByName && settings.updatedAt && <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+      {settings.updatedByName} 于 {dayjs(settings.updatedAt).format('MM-DD HH:mm')} 修改
+    </Typography.Text>}
+  </Space>}>
+    <Space orientation="vertical" size={10} style={{ width: '100%' }}>
+      <Space wrap align="center">
+        <span>下发给用户的链接有效时长</span>
+        <Space.Compact>
+          <InputNumber min={1} precision={0} style={{ width: 100 }} aria-label="链接有效期数值"
+            value={value} onChange={next => setValue(next ?? 1)} />
+          <Select<TtlUnit> style={{ width: 84 }} aria-label="链接有效期单位" value={unit} onChange={setUnit} options={[
+            { value: 'minute', label: '分钟' },
+            { value: 'hour', label: '小时' },
+            { value: 'day', label: '天' },
+          ]} />
+        </Space.Compact>
+        <Button type="primary" icon={<SaveOutlined />} loading={saving} disabled={!dirty || outOfRange}
+          onClick={() => void save()}>
+          保存有效期
+        </Button>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          当前生效：{formatTtlMinutes(settings.downloadTtlMinutes)}（允许范围：{formatTtlMinutes(settings.minTtlMinutes)} ～ {formatTtlMinutes(settings.maxTtlMinutes)}）
+        </Typography.Text>
+      </Space>
+      <Space wrap size={6}>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>快捷设置：</Typography.Text>
+        {TTL_PRESETS.filter(p => p.minutes >= settings.minTtlMinutes && p.minutes <= settings.maxTtlMinutes)
+          .map(preset => <Button key={preset.minutes} size="small"
+            type={totalMinutes === preset.minutes ? 'primary' : 'default'}
+            ghost={totalMinutes === preset.minutes}
+            onClick={() => applyPreset(preset.minutes)}>
+            {preset.label}
+          </Button>)}
+      </Space>
+      {outOfRange && <Alert type="warning" showIcon
+        title={`有效期必须在 ${formatTtlMinutes(settings.minTtlMinutes)} 至 ${formatTtlMinutes(settings.maxTtlMinutes)} 之间`} />}
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        邮件中的 Excel 表格下载链接将按此处设置的有效期签发（启用阿里云 CDN 时自动签发带到期时间的 CDN 鉴权链接）；到期后链接自动失效，用户仍可登录系统在「数据统计 → 发送导出信息 → 发送记录」重新下载。
+      </Typography.Text>
+    </Space>
+  </Card>
 }
 
 function TemplateEditor({ view, layoutRevision, smtpRevision, onSaved }: {

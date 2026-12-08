@@ -16,8 +16,8 @@ import { clientTablePagination } from './pagination'
 import { blobErrorMessage, fileNameFromContentDisposition, saveBlobAs } from './exportDownload'
 import {
   EMPTY_EXPORT_MAIL_FILTER, EXPORT_MAIL_FILES, distinctCandidateValues, filterExportCandidates, formatHoursShort,
-  groupPermissionOptions, hasCandidateRecords, isFilteringExportCandidates, keepExistingCandidateIds,
-  summarizeSelection, userKey,
+  formatTtlMinutes, groupPermissionOptions, hasCandidateRecords, isFilteringExportCandidates,
+  keepExistingCandidateIds, summarizeSelection, userKey,
 } from './statisticsExportMail'
 import type {
   CandidateRecordFilter, ExportMailCandidate, ExportMailCandidatesPayload, ExportMailFileKey, ExportMailFilter,
@@ -120,6 +120,9 @@ function StatisticsExportMailContent({ initialRange }: { initialRange: [string, 
         <p style={{ marginBottom: 8 }}>
           邮件将包含工时排名（{summary.worklogRanked} 人）、被引用排名（{summary.adoptionRanked} 人）、三份名单以及对应的 Excel 表格下载链接，发送到你的邮箱 <strong>{recipientEmail}</strong>。
         </p>
+        {status.data && <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          Excel {status.data.cdnEnabled ? 'CDN ' : ''}下载链接有效期：{formatTtlMinutes(status.data.downloadTtlMinutes)}（到期自动失效，可在发送记录中重新下载）。
+        </Typography.Text>}
       </div>,
       okText: '确认发送',
       onOk: async () => {
@@ -160,7 +163,9 @@ function StatisticsExportMailContent({ initialRange }: { initialRange: [string, 
       title="你的账号没有填写邮箱"
       description="统计导出信息会通过邮件发送到当前登录账号的邮箱，请先在个人资料或联系管理员补全邮箱。" />}
     {status.data && (configured || recipientEmail) && <Typography.Text type="secondary" className="settlement-mail-from">
-      收件邮箱：{recipientEmail || '未填写'}{status.data.fromAddress ? ` · 发信邮箱：${status.data.fromAddress}` : ''}
+      收件邮箱：{recipientEmail || '未填写'}
+      {status.data.fromAddress ? ` · 发信邮箱：${status.data.fromAddress}` : ''}
+      {` · 链接有效期：${formatTtlMinutes(status.data.downloadTtlMinutes)}${status.data.cdnEnabled ? '（CDN 鉴权链接）' : ''}`}
     </Typography.Text>}
 
     <Tabs activeKey={view} onChange={key => setView(key as View)} items={[
@@ -385,8 +390,13 @@ function ExportMailHistory({ revision }: { revision: number }) {
               : <Tooltip title={r.errorMessage || '发送失败'}><Tag color="error" icon={<CloseCircleOutlined />}>失败</Tag></Tooltip>,
           },
           {
-            title: '发送时间', dataIndex: 'createdAt', width: 140,
-            render: value => dayjs(value).format('YYYY-MM-DD HH:mm'),
+            title: '发送时间 / 链接有效至', dataIndex: 'createdAt', width: 170,
+            render: (value, r) => <div>
+              <div>{dayjs(value).format('YYYY-MM-DD HH:mm')}</div>
+              {r.downloadExpiresAt && <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                有效至 {dayjs(r.downloadExpiresAt).format('MM-DD HH:mm')}
+              </Typography.Text>}
+            </div>,
           },
           {
             title: '下载 Excel', key: 'download', fixed: 'right', width: 175,
