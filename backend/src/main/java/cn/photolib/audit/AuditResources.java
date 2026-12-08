@@ -48,6 +48,7 @@ public final class AuditResources {
             Map.entry("SETTLEMENT-MAILS", "清算单"),
             Map.entry("SMTP-ACCOUNTS", "发信邮箱"),
             Map.entry("STATISTICS", "数据统计"),
+            Map.entry("STATISTICS-EXPORT-MAILS", "统计导出邮件"),
             Map.entry("SURVEYS", "问卷"),
             Map.entry("TEACHING", "教学资料"),
             Map.entry("UPLOAD-LIMITS", "上传限额"),

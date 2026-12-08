@@ -68,7 +68,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/deplyt/token").permitAll()
                         .requestMatchers(HttpMethod.GET,
                                 "/api/v1/public/recruitments",
-                                "/api/v1/public/recruitments/*/drafts/*/batches/*").permitAll()
+                                "/api/v1/public/recruitments/*/drafts/*/batches/*",
+                                "/api/v1/public/statistics-export-mails/*/*").permitAll()
                         // 文档中心的阅读接口。permitAll 只表示"不带令牌也能调用"，
                         // 而不是"返回的都是公开内容"：需要登录的文档由 DocService
                         // 按 principal 是否为空再判一次，带令牌来的请求这里同样放行，

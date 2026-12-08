@@ -68,6 +68,8 @@ class PermissionGroupServiceTests {
                 PermissionCode.FILE_UPLOAD, PermissionCode.FILE_MANAGE,
                 // 邮件清算单由管理员和部长发送（V71）。
                 PermissionCode.SETTLEMENT_MAIL_SEND,
+                // 统计导出信息邮件由管理员和部长发送（V87）。
+                PermissionCode.STATISTICS_EXPORT_MAIL_SEND,
                 // 工资计算由管理员和部长使用（V73）。
                 PermissionCode.SALARY_CALCULATE);
         assertThat(manager.dataScope()).isEqualTo(DataScope.CAMPUS);
