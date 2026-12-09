@@ -54,6 +54,7 @@ photolib:
     access-ttl: 15m
     idle-ttl: 30m
     secure-cookie: false
+    session-cleanup-enabled: false
     mfa:
       encryption-key: dGVzdC1vbmx5LW1mYS1lbmNyeXB0aW9uLWtleS0zMmI=
   bootstrap:

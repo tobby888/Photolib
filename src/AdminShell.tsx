@@ -57,6 +57,7 @@ function OssAlerts() {
   const [alerts, setAlerts] = useState<{ id: string; message: string }[]>([])
   useEffect(() => {
     const controller = new AbortController()
+    let timer: number | undefined
     const refresh = () => {
       void api<typeof alerts>({
         ...withoutStepUpPrompt, url: '/admin-alerts/oss', signal: controller.signal,
@@ -64,9 +65,29 @@ function OssAlerts() {
         if (!controller.signal.aborted) setAlerts(result)
       }).catch(() => { /* 已经显示的告警保留到下一次成功核对。 */ })
     }
+    const start = () => {
+      timer ??= window.setInterval(refresh, 30_000)
+    }
+    const stop = () => {
+      if (timer !== undefined) window.clearInterval(timer)
+      timer = undefined
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stop()
+        return
+      }
+      refresh()
+      start()
+    }
     refresh()
-    const timer = window.setInterval(refresh, 30_000)
-    return () => { controller.abort(); window.clearInterval(timer) }
+    if (document.visibilityState !== 'hidden') start()
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      controller.abort()
+      stop()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
   }, [])
 
   return alerts.map(alert => <Alert key={alert.id} type="error" showIcon

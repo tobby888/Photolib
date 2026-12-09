@@ -31,6 +31,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -56,6 +57,7 @@ public class BatchUploadService {
     private final cn.photolib.photo.AbandonedUploadCleanupJob abandonedUploads;
     private final PhotoProcessingWorkspace workspace;
     private final UploadLimitService uploadLimits;
+    private final TransactionTemplate transactions;
 
     @Transactional
     public BatchTicket create(CreateBatch command, AuthenticatedUser user) {
@@ -121,7 +123,6 @@ public class BatchUploadService {
         return new BatchTicket(batchId, command.mode(), tickets);
     }
 
-    @Transactional
     public BatchView complete(String id, AuthenticatedUser user) {
         PhotoUploadBatchEntity batch = requireOwned(id, user);
         if (batch.getRequestId() == null && batch.getProjectId() != null) {
@@ -133,20 +134,57 @@ public class BatchUploadService {
         if (batch.getMode() == BatchMode.ZIP) {
             return completeZipBatch(id);
         }
-        transitionBatch(id, BatchStatus.UPLOADING, BatchStatus.PROCESSING);
-        for (PhotoUploadItemEntity item : items(id)) {
-            ObjectStorageService.ObjectInfo info = storage.stat(item.getTempObjectKey());
-            if (info.size() > imageMaxBytes()) {
-                item.setStatus(BatchItemStatus.FAILED);
-                item.setFailureReason("图片超过 " + uploadLimits.describe(UploadLimit.PHOTO_IMAGE_MAX_BYTES));
-            } else {
-                item.setStatus(BatchItemStatus.WAITING_METADATA);
-                item.setSize(info.size());
+        // 在数据库事务之外并发对对象存储执行 HEAD 校验，避免最多 100 次串行远程调用占用 DB 连接。
+        List<PhotoUploadItemEntity> batchItems = items(id);
+        Map<Long, ObjectStorageService.ObjectInfo> statByItemId = statItemsConcurrently(batchItems);
+        long maxBytes = imageMaxBytes();
+        String tooLargeReason = "图片超过 " + uploadLimits.describe(UploadLimit.PHOTO_IMAGE_MAX_BYTES);
+        return transactions.execute(status -> {
+            transitionBatch(id, BatchStatus.UPLOADING, BatchStatus.PROCESSING);
+            for (PhotoUploadItemEntity item : batchItems) {
+                ObjectStorageService.ObjectInfo info = statByItemId.get(item.getId());
+                if (info.size() > maxBytes) {
+                    item.setStatus(BatchItemStatus.FAILED);
+                    item.setFailureReason(tooLargeReason);
+                } else {
+                    item.setStatus(BatchItemStatus.WAITING_METADATA);
+                    item.setSize(info.size());
+                }
+                itemMapper.updateById(item);
             }
-            itemMapper.updateById(item);
+            transitionBatch(id, BatchStatus.PROCESSING, BatchStatus.WAITING_METADATA);
+            return view(batchMapper.selectById(id));
+        });
+    }
+
+    private Map<Long, ObjectStorageService.ObjectInfo> statItemsConcurrently(List<PhotoUploadItemEntity> batchItems) {
+        Map<Long, ObjectStorageService.ObjectInfo> result = new java.util.concurrent.ConcurrentHashMap<>(batchItems.size());
+        if (batchItems.size() <= 2) {
+            for (PhotoUploadItemEntity item : batchItems) {
+                result.put(item.getId(), storage.stat(item.getTempObjectKey()));
+            }
+            return result;
         }
-        transitionBatch(id, BatchStatus.PROCESSING, BatchStatus.WAITING_METADATA);
-        return view(batchMapper.selectById(id));
+        int threads = Math.min(8, batchItems.size());
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            List<java.util.concurrent.CompletableFuture<Void>> futures = batchItems.stream()
+                    .map(item -> java.util.concurrent.CompletableFuture.runAsync(
+                            () -> result.put(item.getId(), storage.stat(item.getTempObjectKey())), pool))
+                    .toList();
+            try {
+                java.util.concurrent.CompletableFuture.allOf(
+                        futures.toArray(java.util.concurrent.CompletableFuture[]::new)).join();
+            } catch (java.util.concurrent.CompletionException exception) {
+                if (exception.getCause() instanceof RuntimeException runtime) {
+                    throw runtime;
+                }
+                throw exception;
+            }
+        } finally {
+            pool.shutdown();
+        }
+        return result;
     }
 
     public BatchView get(String id, AuthenticatedUser user) {
@@ -250,7 +288,6 @@ public class BatchUploadService {
      * <p>签票据时那次校验信的是客户端自报的 size，这里问的是对象存储上真实躺着的
      * 东西——两者不一致正是"签一个小的、传一个大的"这条路。</p>
      */
-    @Transactional
     public BatchView completeZipBatch(String batchId) {
         PhotoUploadBatchEntity batch = batchMapper.selectById(batchId);
         if (batch == null || batch.getMode() != BatchMode.ZIP) {
@@ -259,13 +296,16 @@ public class BatchUploadService {
         if (batch.getStatus() != BatchStatus.UPLOADING) {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "批次不处于上传状态");
         }
+        // 在事务外执行远程 HEAD，避免占住数据库连接。
         ObjectStorageService.ObjectInfo info = storage.stat(batch.getArchiveObjectKey());
         if (info.size() > uploadLimits.value(UploadLimit.PHOTO_ZIP_MAX_BYTES)) {
             throw zipTooLarge();
         }
-        transitionBatch(batchId, BatchStatus.UPLOADING, BatchStatus.PROCESSING);
-        events.publishEvent(new BatchProcessingService.ZipProcessRequested(batchId));
-        return view(batchMapper.selectById(batchId));
+        return transactions.execute(status -> {
+            transitionBatch(batchId, BatchStatus.UPLOADING, BatchStatus.PROCESSING);
+            events.publishEvent(new BatchProcessingService.ZipProcessRequested(batchId));
+            return view(batchMapper.selectById(batchId));
+        });
     }
 
     /**

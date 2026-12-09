@@ -31,6 +31,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.text.Collator;
@@ -114,6 +115,7 @@ public class ProjectShareUploadService {
     private final Clock clock;
     private final UploadLimitService uploadLimits;
     private final WorklogService worklogService;
+    private final TransactionTemplate transactions;
 
     /**
      * 签一张上传票据，并在库里占好这一行（状态 UPLOADING）。
@@ -526,62 +528,69 @@ public class ProjectShareUploadService {
      * <p>删除走站内同一套（{@link PhotoService#deleteForShareUploader}）。链接的已收张数
      * （{@code upload_count}）不退：它是这个匿名写入口的硬上限，删了重传不该无限循环。</p>
      */
-    @Transactional
     public DeletedUploads deleteOwnUploads(ProjectShareService.GuestContext context, List<Long> photoIds) {
-        ProjectShareLinkEntity link = shareService.requireUploadLink(context.link());
-        requireOpenProject(link);
-        Uploader uploader = requireUploader(context);
-        if (uploader.isPublic()) {
-            throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
-                    "公共照片不属于任何人，不能在这里删除；要管理自己传的图片，请先切换成本人");
+        record DeleteOutcome(List<PhotoEntity> deletedPhotos, int skipped, int alreadyDeleted) {
         }
-        List<Long> ids = photoIds == null ? List.of()
-                : photoIds.stream().filter(Objects::nonNull).distinct().toList();
-        if (ids.isEmpty()) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "请先选择要删除的图片");
-        }
-        if (ids.size() > MAX_DELETE_PER_REQUEST) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
-                    "一次最多删除 " + MAX_DELETE_PER_REQUEST + " 张");
-        }
-        // 连已软删的行一起查：删过的再点一次算已删除，而不是报「不是你的」。
-        // 只查这条链接的行，别的链接 / 站内的图片和不存在的 id 一律落进「不是这条链接传的」，不区分。
-        List<OwnRow> rows = jdbc.sql("""
-                        SELECT id, photographer_student_id, photographer_name, status, deleted
-                        FROM photo WHERE share_link_id = :link AND id IN (:ids)
-                        """)
-                .param("link", link.getId()).param("ids", ids)
-                .query((rs, n) -> new OwnRow(rs.getLong("id"), rs.getString("photographer_student_id"),
-                        rs.getString("photographer_name"), rs.getString("status"), rs.getBoolean("deleted")))
-                .list();
-        if (rows.size() != ids.size()) {
-            throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
-                    "有图片不是通过这条链接上传的，请刷新列表后重试");
-        }
-        List<OwnRow> live = rows.stream().filter(row -> !row.deleted()).toList();
-        boolean someoneElses = live.stream().anyMatch(row ->
-                !uploader.studentId().equals(row.studentId()) || PublicPhoto.isPublic(row.name()));
-        if (someoneElses) {
-            throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
-                    "只能删除记在当前拍摄者名下的图片，请先切换到这些图片的拍摄者");
-        }
-        List<Long> liveIds = live.stream().map(OwnRow::id).toList();
-        Set<Long> adopted = adoptedAnywhere(liveIds);
-        Set<Long> elsewhere = inOtherAlbums(link.getProjectId(), liveIds);
-        int deleted = 0;
-        int skipped = 0;
-        for (OwnRow row : live) {
-            if (adopted.contains(row.id()) || elsewhere.contains(row.id())
-                    || !PhotoStatus.AVAILABLE.name().equals(row.status())) {
-                skipped++;
-                continue;
+        DeleteOutcome outcome = transactions.execute(status -> {
+            ProjectShareLinkEntity link = shareService.requireUploadLink(context.link());
+            requireOpenProject(link);
+            Uploader uploader = requireUploader(context);
+            if (uploader.isPublic()) {
+                throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
+                        "公共照片不属于任何人，不能在这里删除；要管理自己传的图片，请先切换成本人");
             }
-            PhotoEntity photo = photoMapper.selectById(row.id());
-            if (photo == null) continue;
-            photoService.deleteForShareUploader(photo);
-            deleted++;
-        }
-        return new DeletedUploads(deleted, skipped, rows.size() - live.size());
+            List<Long> ids = photoIds == null ? List.of()
+                    : photoIds.stream().filter(Objects::nonNull).distinct().toList();
+            if (ids.isEmpty()) {
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "请先选择要删除的图片");
+            }
+            if (ids.size() > MAX_DELETE_PER_REQUEST) {
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                        "一次最多删除 " + MAX_DELETE_PER_REQUEST + " 张");
+            }
+            // 连已软删的行一起查：删过的再点一次算已删除，而不是报「不是你的」。
+            // 只查这条链接的行，别的链接 / 站内的图片和不存在的 id 一律落进「不是这条链接传的」，不区分。
+            List<OwnRow> rows = jdbc.sql("""
+                            SELECT id, photographer_student_id, photographer_name, status, deleted
+                            FROM photo WHERE share_link_id = :link AND id IN (:ids)
+                            """)
+                    .param("link", link.getId()).param("ids", ids)
+                    .query((rs, n) -> new OwnRow(rs.getLong("id"), rs.getString("photographer_student_id"),
+                            rs.getString("photographer_name"), rs.getString("status"), rs.getBoolean("deleted")))
+                    .list();
+            if (rows.size() != ids.size()) {
+                throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
+                        "有图片不是通过这条链接上传的，请刷新列表后重试");
+            }
+            List<OwnRow> live = rows.stream().filter(row -> !row.deleted()).toList();
+            boolean someoneElses = live.stream().anyMatch(row ->
+                    !uploader.studentId().equals(row.studentId()) || PublicPhoto.isPublic(row.name()));
+            if (someoneElses) {
+                throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
+                        "只能删除记在当前拍摄者名下的图片，请先切换到这些图片的拍摄者");
+            }
+            List<Long> liveIds = live.stream().map(OwnRow::id).toList();
+            Set<Long> adopted = adoptedAnywhere(liveIds);
+            Set<Long> elsewhere = inOtherAlbums(link.getProjectId(), liveIds);
+            List<Long> toDeleteIds = new ArrayList<>();
+            int skipped = 0;
+            for (OwnRow row : live) {
+                if (adopted.contains(row.id()) || elsewhere.contains(row.id())
+                        || !PhotoStatus.AVAILABLE.name().equals(row.status())) {
+                    skipped++;
+                    continue;
+                }
+                toDeleteIds.add(row.id());
+            }
+            List<PhotoEntity> found = toDeleteIds.isEmpty() ? List.of() : photoMapper.selectByIds(toDeleteIds);
+            if (!found.isEmpty()) {
+                photoMapper.deleteByIds(found.stream().map(PhotoEntity::getId).toList());
+            }
+            return new DeleteOutcome(found, skipped, rows.size() - live.size());
+        });
+        // 事务提交释放连接后再并发清理对象存储文件，避免匿名批量删除占用数据库连接池。
+        photoService.deleteObjectsOf(outcome.deletedPhotos());
+        return new DeletedUploads(outcome.deletedPhotos().size(), outcome.skipped(), outcome.alreadyDeleted());
     }
 
     /** 本人在这条链接上已处理完的图片，只取 id 和标签（筛选、计数用），按上传时间倒序。 */

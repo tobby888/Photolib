@@ -29,16 +29,20 @@ import cn.photolib.uploadlimit.UploadLimitService;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.text.Collator;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -47,11 +51,21 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 @Service
-@RequiredArgsConstructor
 public class PhotoService {
     private static final Logger log = LoggerFactory.getLogger(PhotoService.class);
+    private static final AtomicInteger STORAGE_IO_THREAD_SEQ = new AtomicInteger(1);
+    private static final ExecutorService STORAGE_IO_POOL = Executors.newFixedThreadPool(8, runnable -> {
+        Thread thread = new Thread(runnable, "photo-storage-io-" + STORAGE_IO_THREAD_SEQ.getAndIncrement());
+        thread.setDaemon(true);
+        return thread;
+    });
     private final PhotoMapper mapper;
     private final PhotoFavoriteMapper favoriteMapper;
     private final RequestService requestService;
@@ -65,6 +79,45 @@ public class PhotoService {
     private final cn.photolib.directory.CampusMemberService campusMemberService;
     private final AbandonedUploadCleanupJob abandonedUploads;
     private final UploadLimitService uploadLimits;
+    private final TransactionTemplate transactions;
+
+    @Autowired
+    public PhotoService(PhotoMapper mapper, PhotoFavoriteMapper favoriteMapper, RequestService requestService,
+                        ProjectService projectService, RequestParticipantMapper participantMapper,
+                        ObjectStorageService storage, StorageProperties properties,
+                        ApplicationEventPublisher events, JdbcClient jdbc, CampusService campusService,
+                        cn.photolib.directory.CampusMemberService campusMemberService,
+                        AbandonedUploadCleanupJob abandonedUploads, UploadLimitService uploadLimits,
+                        TransactionTemplate transactions) {
+        this.mapper = mapper;
+        this.favoriteMapper = favoriteMapper;
+        this.requestService = requestService;
+        this.projectService = projectService;
+        this.participantMapper = participantMapper;
+        this.storage = storage;
+        this.properties = properties;
+        this.events = events;
+        this.jdbc = jdbc;
+        this.campusService = campusService;
+        this.campusMemberService = campusMemberService;
+        this.abandonedUploads = abandonedUploads;
+        this.uploadLimits = uploadLimits;
+        this.transactions = transactions;
+    }
+
+    public PhotoService(PhotoMapper mapper, PhotoFavoriteMapper favoriteMapper, RequestService requestService,
+                        ProjectService projectService, RequestParticipantMapper participantMapper,
+                        ObjectStorageService storage, StorageProperties properties,
+                        ApplicationEventPublisher events, JdbcClient jdbc, CampusService campusService,
+                        cn.photolib.directory.CampusMemberService campusMemberService,
+                        AbandonedUploadCleanupJob abandonedUploads, UploadLimitService uploadLimits) {
+        this(mapper, favoriteMapper, requestService, projectService, participantMapper, storage, properties,
+                events, jdbc, campusService, campusMemberService, abandonedUploads, uploadLimits, null);
+    }
+
+    private <T> T inTransaction(Supplier<T> action) {
+        return transactions == null ? action.get() : transactions.execute(status -> action.get());
+    }
 
     @Transactional
     public UploadTicket createTicket(CreateTicket command, AuthenticatedUser user) {
@@ -137,46 +190,55 @@ public class PhotoService {
                 command.contentType(), signed.expiresAt());
     }
 
-    @Transactional
     public PhotoView complete(Long id, CompleteUpload command, AuthenticatedUser user) {
-        PhotoEntity photo = require(id);
-        requireUploaderOrAdmin(photo, user);
-        requireUploadContext(photo, user);
-        if (photo.getStatus() != PhotoStatus.UPLOADING) {
+        PhotoEntity precheck = require(id);
+        requireUploaderOrAdmin(precheck, user);
+        requireUploadContext(precheck, user);
+        if (precheck.getStatus() != PhotoStatus.UPLOADING) {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "图片不处于待上传状态");
         }
         // 往选题（含其需求）里上传时，选题有预设标签就只能从预设里选；直接传图库不受限。
         List<String> tags = PhotoTags.normalize(command.tags());
-        projectService.requireAllowedPhotoTags(photo.getProjectId(), tags);
-        ObjectStorageService.ObjectInfo info = storage.stat(photo.getOriginalObjectKey());
+        projectService.requireAllowedPhotoTags(precheck.getProjectId(), tags);
+        // 远程 HEAD 校验移出数据库事务，避免对象存储抖动时长时间占用 HikariCP 连接。
+        ObjectStorageService.ObjectInfo info = storage.stat(precheck.getOriginalObjectKey());
         if (info.size() <= 0 || info.size() > uploadLimits.value(UploadLimit.PHOTO_IMAGE_MAX_BYTES)) {
             throw new BusinessException(ErrorCode.FILE_TOO_LARGE,
                     "图片为空或超过 " + uploadLimits.describe(UploadLimit.PHOTO_IMAGE_MAX_BYTES));
         }
-        photo.setTitle(command.title());
-        photo.setDescription(command.description());
-        photo.setTagsJson(PhotoTags.toJson(tags));
-        photo.setStatus(PhotoStatus.PROCESSING);
-        photo.setFailureReason(null);
-        // 这是一次新的处理，恢复任务的重提交次数从头算（Flyway V53）。
-        photo.setProcessingRecoveries(0);
+        PhotoEntity updatedPhoto = inTransaction(() -> {
+            PhotoEntity photo = require(id);
+            requireUploaderOrAdmin(photo, user);
+            requireUploadContext(photo, user);
+            if (photo.getStatus() != PhotoStatus.UPLOADING) {
+                throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "图片不处于待上传状态");
+            }
+            photo.setTitle(command.title());
+            photo.setDescription(command.description());
+            photo.setTagsJson(PhotoTags.toJson(tags));
+            photo.setStatus(PhotoStatus.PROCESSING);
+            photo.setFailureReason(null);
+            // 这是一次新的处理，恢复任务的重提交次数从头算（Flyway V53）。
+            photo.setProcessingRecoveries(0);
 
-        // Guard against concurrent completion: only the request that still sees
-        // UPLOADING wins. Optimistic version bump/check is applied automatically by
-        // the @Version OptimisticLockerInnerInterceptor (BaseEntity.version) — do NOT
-        // touch version by hand here. Manually setting version and adding an explicit
-        // version predicate double-applies the lock: the interceptor injects
-        // `WHERE version = <manual value>` which never matches the stored row, so the
-        // update silently affects 0 rows and every complete-upload 409s (H-3 regression).
-        int updated = mapper.update(photo, Wrappers.<PhotoEntity>lambdaUpdate()
-            .eq(PhotoEntity::getId, id)
-            .eq(PhotoEntity::getStatus, PhotoStatus.UPLOADING));
-        if (updated != 1) {
-            throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "图片状态已变更，请刷新后重试");
-        }
+            // Guard against concurrent completion: only the request that still sees
+            // UPLOADING wins. Optimistic version bump/check is applied automatically by
+            // the @Version OptimisticLockerInnerInterceptor (BaseEntity.version) — do NOT
+            // touch version by hand here. Manually setting version and adding an explicit
+            // version predicate double-applies the lock: the interceptor injects
+            // `WHERE version = <manual value>` which never matches the stored row, so the
+            // update silently affects 0 rows and every complete-upload 409s (H-3 regression).
+            int updated = mapper.update(photo, Wrappers.<PhotoEntity>lambdaUpdate()
+                    .eq(PhotoEntity::getId, id)
+                    .eq(PhotoEntity::getStatus, PhotoStatus.UPLOADING));
+            if (updated != 1) {
+                throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "图片状态已变更，请刷新后重试");
+            }
 
-        events.publishEvent(new PhotoProcessingService.PhotoProcessRequested(photo.getId()));
-        return toView(photo, user);
+            events.publishEvent(new PhotoProcessingService.PhotoProcessRequested(photo.getId()));
+            return photo;
+        });
+        return toView(updatedPhoto, user);
     }
 
     public PageResponse<PhotoView> list(int page, int pageSize, String keyword, Long projectId,
@@ -359,15 +421,15 @@ public class PhotoService {
                         library.takenFrom() == null ? null : library.takenFrom().atStartOfDay())
                 .lt(library.takenTo() != null, PhotoEntity::getTakenAt,
                         library.takenTo() == null ? null : library.takenTo().plusDays(1).atStartOfDay())
-                // 下面两组子查询是固定文本，不拼任何调用方传进来的值。
-                .inSql(Boolean.TRUE.equals(library.adopted()), PhotoEntity::getId,
-                        "SELECT photo_id FROM adoption WHERE deleted = 0")
-                .notInSql(Boolean.FALSE.equals(library.adopted()), PhotoEntity::getId,
-                        "SELECT photo_id FROM adoption WHERE deleted = 0")
-                .inSql(Boolean.TRUE.equals(library.inProject()), PhotoEntity::getId,
-                        "SELECT photo_id FROM photo_project")
-                .notInSql(Boolean.FALSE.equals(library.inProject()), PhotoEntity::getId,
-                        "SELECT photo_id FROM photo_project");
+                // 下面两组子查询是固定文本，不拼任何调用方传进来的值；NOT EXISTS 可直接命中 (photo_id, deleted) 索引。
+                .exists(Boolean.TRUE.equals(library.adopted()),
+                        "SELECT 1 FROM adoption a WHERE a.photo_id = photo.id AND a.deleted = 0")
+                .notExists(Boolean.FALSE.equals(library.adopted()),
+                        "SELECT 1 FROM adoption a WHERE a.photo_id = photo.id AND a.deleted = 0")
+                .exists(Boolean.TRUE.equals(library.inProject()),
+                        "SELECT 1 FROM photo_project pp WHERE pp.photo_id = photo.id")
+                .notExists(Boolean.FALSE.equals(library.inProject()),
+                        "SELECT 1 FROM photo_project pp WHERE pp.photo_id = photo.id");
     }
 
     /**
@@ -479,15 +541,31 @@ public class PhotoService {
             }
             projectService.getVisible(contextProjectId, user);
         }
-        List<PhotoEntity> photos = ids.stream().map(this::require).toList();
+        List<PhotoEntity> photos = requireAll(ids);
+        Set<Long> participatedRequests = participatedRequestIds(photos, user);
+        Set<Long> inProjectIds = contextProjectId == null ? Set.of()
+                : new HashSet<>(jdbc.sql("""
+                                SELECT photo_id FROM photo_project
+                                WHERE project_id = :projectId AND photo_id IN (:photoIds)
+                                """)
+                        .param("projectId", contextProjectId)
+                        .param("photoIds", ids)
+                        .query(Long.class).list());
+        Map<Long, Set<String>> newTagsByProject = contextProjectId == null ? new LinkedHashMap<>() : Map.of();
         for (PhotoEntity photo : photos) {
-            requireCanManageMetadata(photo, user);
-            if (contextProjectId != null && !inProject(photo.getId(), contextProjectId)) {
+            requireCanManageMetadata(photo, user, participatedRequests);
+            if (contextProjectId != null && !inProjectIds.contains(photo.getId())) {
                 throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "所选图片不在该选题中，请刷新后重试");
             }
-            if (contextProjectId == null) {
-                projectService.requireAllowedPhotoTags(photo.getProjectId(), newlyAdded(photo, add));
+            if (contextProjectId == null && photo.getProjectId() != null && !add.isEmpty()) {
+                List<String> newly = newlyAdded(photo, add);
+                if (!newly.isEmpty()) {
+                    newTagsByProject.computeIfAbsent(photo.getProjectId(), key -> new LinkedHashSet<>()).addAll(newly);
+                }
             }
+        }
+        for (Map.Entry<Long, Set<String>> entry : newTagsByProject.entrySet()) {
+            projectService.requireAllowedPhotoTags(entry.getKey(), List.copyOf(entry.getValue()));
         }
         List<TaggedPhoto> result = new ArrayList<>();
         for (PhotoEntity photo : photos) {
@@ -643,13 +721,30 @@ public class PhotoService {
         Long campusId = command.campus() == null ? null : command.campus().campusId();
         if (campusId != null) campusService.get(campusId);
 
-        List<PhotoEntity> photos = ids.stream().map(this::require).toList();
+        List<PhotoEntity> photos = requireAll(ids);
         photos.forEach(this::requireMetadataEditable);
         boolean toPublic = PublicPhoto.isPublic(name);
-        photos.forEach(photo -> requireMayBecomePublic(photo, toPublic));
+        if (toPublic) {
+            List<Long> nonPublicIds = photos.stream()
+                    .filter(photo -> !PublicPhoto.isPublic(photo))
+                    .map(PhotoEntity::getId)
+                    .toList();
+            if (!nonPublicIds.isEmpty()) {
+                long adoptedAny = jdbc.sql("""
+                                SELECT COUNT(*) FROM adoption
+                                WHERE deleted = FALSE AND photo_id IN (:photoIds)
+                                """)
+                        .param("photoIds", nonPublicIds)
+                        .query(Long.class).single();
+                if (adoptedAny > 0) {
+                    throw PublicPhoto.adoptedCannotBecomePublic();
+                }
+            }
+        }
         List<Map<String, Object>> previous = new ArrayList<>();
         int changed = 0;
-        int adoptions = 0;
+        List<Long> syncAdoptionPhotoIds = new ArrayList<>();
+        LocalDateTime now = LocalDateTime.now();
         for (PhotoEntity photo : photos) {
             var update = Wrappers.<PhotoEntity>lambdaUpdate();
             boolean dirty = false;
@@ -674,7 +769,7 @@ public class PhotoService {
             }
             if (!dirty) continue;
             int updated = mapper.update(null, update
-                    .set(PhotoEntity::getUpdatedAt, LocalDateTime.now())
+                    .set(PhotoEntity::getUpdatedAt, now)
                     .setSql("version = version + 1")
                     .eq(PhotoEntity::getId, photo.getId())
                     .eq(PhotoEntity::getVersion, photo.getVersion()));
@@ -685,9 +780,19 @@ public class PhotoService {
             previous.add(previousValues(photo));
             changed++;
             if (photographerChanged && command.syncAdoptions()) {
-                adoptions += syncAdoptionPhotographer(photo.getId(), studentId, name);
+                syncAdoptionPhotoIds.add(photo.getId());
             }
         }
+        int adoptions = syncAdoptionPhotoIds.isEmpty() ? 0
+                : jdbc.sql("""
+                        UPDATE adoption SET photographer_student_id = :sid, photographer_name = :name
+                        WHERE photo_id IN (:photoIds) AND deleted = FALSE
+                          AND (photographer_student_id <> :sid OR photographer_name <> :name)
+                        """)
+                .param("sid", studentId)
+                .param("name", name)
+                .param("photoIds", syncAdoptionPhotoIds)
+                .update();
         return new BatchMetadataResult(ids.size(), changed, adoptions, previous);
     }
 
@@ -780,18 +885,68 @@ public class PhotoService {
         return toView(photo, user);
     }
 
-    @Transactional
     public void delete(Long id, AuthenticatedUser user) {
-        PhotoEntity photo = require(id);
-        validateDelete(photo, user);
-        performDelete(photo);
+        PhotoEntity photo = inTransaction(() -> {
+            PhotoEntity target = require(id);
+            validateDelete(target, user);
+            mapper.deleteById(target.getId());
+            return target;
+        });
+        if (photo != null) {
+            deleteObjectsOf(List.of(photo));
+        }
     }
 
-    @Transactional
     public void batchDelete(List<Long> ids, AuthenticatedUser user) {
-        List<PhotoEntity> photos = ids.stream().distinct().map(this::require).toList();
-        photos.forEach(photo -> validateDelete(photo, user));
-        photos.forEach(this::performDelete);
+        List<Long> uniqueIds = ids == null ? List.of() : ids.stream().filter(Objects::nonNull).distinct().toList();
+        if (uniqueIds.isEmpty()) return;
+        List<PhotoEntity> photos = inTransaction(() -> {
+            List<PhotoEntity> found = mapper.selectByIds(uniqueIds);
+            Map<Long, PhotoEntity> byId = new HashMap<>(found.size());
+            for (PhotoEntity photo : found) {
+                byId.put(photo.getId(), photo);
+            }
+            List<PhotoEntity> ordered = new ArrayList<>(uniqueIds.size());
+            for (Long id : uniqueIds) {
+                PhotoEntity photo = byId.get(id);
+                if (photo == null) {
+                    throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "图片不存在");
+                }
+                ordered.add(photo);
+            }
+            Set<Long> participatedRequests = Set.of();
+            if (user.isCampusScoped()) {
+                List<Long> requestIds = ordered.stream()
+                        .map(PhotoEntity::getRequestId)
+                        .filter(Objects::nonNull)
+                        .distinct()
+                        .toList();
+                if (!requestIds.isEmpty()) {
+                    participatedRequests = new HashSet<>(jdbc.sql("""
+                                    SELECT request_id FROM request_participant
+                                    WHERE user_id = :userId AND request_id IN (:requestIds)
+                                    """)
+                            .param("userId", user.id())
+                            .param("requestIds", requestIds)
+                            .query(Long.class).list());
+                }
+            }
+            Set<Long> adoptedPhotoIds = Set.of();
+            if (!user.isAdministrator()) {
+                adoptedPhotoIds = new HashSet<>(jdbc.sql("""
+                                SELECT DISTINCT photo_id FROM adoption
+                                WHERE deleted = 0 AND photo_id IN (:photoIds)
+                                """)
+                        .param("photoIds", uniqueIds)
+                        .query(Long.class).list());
+            }
+            for (PhotoEntity photo : ordered) {
+                validateDelete(photo, user, participatedRequests, adoptedPhotoIds);
+            }
+            mapper.deleteByIds(uniqueIds);
+            return ordered;
+        });
+        deleteObjectsOf(photos);
     }
 
     private void validateDelete(PhotoEntity photo, AuthenticatedUser user) {
@@ -809,6 +964,22 @@ public class PhotoService {
             if (adopted > 0) {
                 throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "已被采用的图片只能归档");
             }
+        }
+    }
+
+    private void validateDelete(PhotoEntity photo, AuthenticatedUser user,
+                                Set<Long> participatedRequests, Set<Long> adoptedPhotoIds) {
+        requireVisible(photo, user);
+        boolean requestManage = photo.getRequestId() != null
+                && user.hasPermission(PermissionCode.REQUEST_PHOTO_MANAGE)
+                && (!user.isCampusScoped() || participatedRequests.contains(photo.getRequestId()));
+        boolean galleryDelete = user.hasPermission(PermissionCode.PHOTO_DELETE)
+                && (!user.isCampusScoped() || photo.getUploadedBy().equals(user.id()));
+        if (!requestManage && !galleryDelete) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "无权删除该图片");
+        }
+        if (!user.isAdministrator() && adoptedPhotoIds.contains(photo.getId())) {
+            throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "已被采用的图片只能归档");
         }
     }
 
@@ -970,6 +1141,41 @@ public class PhotoService {
         abandonedUploads.nudge();
         return new UploadTicket(pending.getId(), signed.url().toString(), signed.method(),
                 pending.getContentType(), signed.expiresAt());
+    }
+
+    private record ObjectRef(Long photoId, String objectType, String objectKey) {
+    }
+
+    /**
+     * 在数据库事务提交、连接归还后批量清理对象存储文件（成品图、缩略图、原图）。
+     * 单张直接同步删；多张走有界并发池（8 线程），避免在事务内或单线程串行阻塞几十秒。
+     */
+    public void deleteObjectsOf(Collection<PhotoEntity> photos) {
+        if (photos == null || photos.isEmpty()) return;
+        List<ObjectRef> refs = new ArrayList<>(photos.size() * 3);
+        for (PhotoEntity photo : photos) {
+            if (photo == null) continue;
+            if (StringUtils.hasText(photo.getObjectKey())) {
+                refs.add(new ObjectRef(photo.getId(), "成品图", photo.getObjectKey()));
+            }
+            if (StringUtils.hasText(photo.getThumbnailObjectKey())) {
+                refs.add(new ObjectRef(photo.getId(), "缩略图", photo.getThumbnailObjectKey()));
+            }
+            if (StringUtils.hasText(photo.getOriginalObjectKey())) {
+                refs.add(new ObjectRef(photo.getId(), "原图", photo.getOriginalObjectKey()));
+            }
+        }
+        if (refs.isEmpty()) return;
+        if (refs.size() <= 3) {
+            refs.forEach(ref -> deleteObject(ref.photoId(), ref.objectType(), ref.objectKey()));
+            return;
+        }
+        List<CompletableFuture<Void>> futures = refs.stream()
+                .map(ref -> CompletableFuture.runAsync(
+                        () -> deleteObject(ref.photoId(), ref.objectType(), ref.objectKey()),
+                        STORAGE_IO_POOL))
+                .toList();
+        CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
     }
 
     private void performDelete(PhotoEntity photo) {
@@ -1162,8 +1368,61 @@ public class PhotoService {
         }
     }
 
+    private List<PhotoEntity> requireAll(List<Long> uniqueIds) {
+        List<PhotoEntity> found = mapper.selectByIds(uniqueIds);
+        Map<Long, PhotoEntity> byId = new HashMap<>(found.size());
+        for (PhotoEntity photo : found) {
+            byId.put(photo.getId(), photo);
+        }
+        List<PhotoEntity> ordered = new ArrayList<>(uniqueIds.size());
+        for (Long id : uniqueIds) {
+            PhotoEntity photo = byId.get(id);
+            if (photo == null) {
+                throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "图片不存在");
+            }
+            ordered.add(photo);
+        }
+        return ordered;
+    }
+
+    private Set<Long> participatedRequestIds(Collection<PhotoEntity> photos, AuthenticatedUser user) {
+        if (!user.isCampusScoped()) return Set.of();
+        List<Long> requestIds = photos.stream()
+                .map(PhotoEntity::getRequestId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (requestIds.isEmpty()) return Set.of();
+        return new HashSet<>(jdbc.sql("""
+                        SELECT request_id FROM request_participant
+                        WHERE user_id = :userId AND request_id IN (:requestIds)
+                        """)
+                .param("userId", user.id())
+                .param("requestIds", requestIds)
+                .query(Long.class).list());
+    }
+
+    private void requireVisible(PhotoEntity photo, AuthenticatedUser user, Set<Long> participatedRequests) {
+        if (!user.canViewPhotoCampus(photo.getCampusId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "无权访问该图片");
+        }
+        if (user.isCampusScoped() && photo.getRequestId() != null
+                && !participatedRequests.contains(photo.getRequestId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "仅已接受需求的参与人可访问需求图片");
+        }
+    }
+
     private void requireCanManageMetadata(PhotoEntity photo, AuthenticatedUser user) {
         requireVisible(photo, user);
+        requireMetadataPermission(photo, user);
+    }
+
+    private void requireCanManageMetadata(PhotoEntity photo, AuthenticatedUser user, Set<Long> participatedRequests) {
+        requireVisible(photo, user, participatedRequests);
+        requireMetadataPermission(photo, user);
+    }
+
+    private void requireMetadataPermission(PhotoEntity photo, AuthenticatedUser user) {
         boolean requestManage = photo.getRequestId() != null
                 && user.hasPermission(PermissionCode.REQUEST_PHOTO_MANAGE);
         boolean galleryManage = user.hasPermission(PermissionCode.PHOTO_UPLOAD)

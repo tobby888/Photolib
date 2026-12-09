@@ -89,17 +89,14 @@ public class AdoptionAnalysisService {
         params.put("campusId", query.campusId() == null ? 0L : query.campusId());
         params.put("studentId", query.studentId() == null ? "" : query.studentId().strip());
 
-        long count = jdbc.sql("SELECT COUNT(*) " + where).params(params).query(Long.class).single();
-        if (count > MAX_ROWS) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
-                    "符合条件的被引有 " + count + " 条，超过单次分析上限 " + MAX_ROWS + " 条，请缩小日期范围或增加条件");
-        }
+        // 直接 LIMIT MAX_ROWS + 1 拉取，正常情况省去一整遍 6 表 JOIN 的 SELECT COUNT(*)；
+        // 仅在真正超过上限时补查一次精确总数用于报错提示。
         List<Row> rows = jdbc.sql("""
                         SELECT a.id, a.adopted_at, a.project_id, p.title, p.status, p.completed_at,
                                a.photo_id, COALESCE(ph.title, ph.stored_file_name), ph.taken_at,
                                ph.campus_id, c.name, a.photographer_student_id, a.photographer_name,
                                u.display_name, a.remark
-                        """ + where + "ORDER BY a.adopted_at DESC, a.id DESC")
+                        """ + where + "ORDER BY a.adopted_at DESC, a.id DESC LIMIT " + (MAX_ROWS + 1))
                 .params(params)
                 .query((rs, n) -> new Row(rs.getLong(1), rs.getObject(2, LocalDateTime.class),
                         rs.getLong(3), rs.getString(4), rs.getString(5), rs.getObject(6, LocalDateTime.class),
@@ -107,6 +104,11 @@ public class AdoptionAnalysisService {
                         rs.getObject(10, Long.class), rs.getString(11), rs.getString(12), rs.getString(13),
                         rs.getString(14), rs.getString(15)))
                 .list();
+        if (rows.size() > MAX_ROWS) {
+            long count = jdbc.sql("SELECT COUNT(*) " + where).params(params).query(Long.class).single();
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                    "符合条件的被引有 " + count + " 条，超过单次分析上限 " + MAX_ROWS + " 条，请缩小日期范围或增加条件");
+        }
 
         // 按选题结束时间取时，被引时间可能早于区间起点（选题进行中选的图、后来才结束），
         // 走势的横轴就跟着数据走，而不是硬套筛选区间、把这些点画到图外面去。

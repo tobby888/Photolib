@@ -11,7 +11,7 @@ import type { PageData, Photo, PhotoRequest, Project } from '../types'
 import { DataState, StatusTag } from '../components'
 import { useLoad, useRefreshOnResume } from '../hooks'
 import { canViewProjects, hasPermission } from '../permissions'
-import PreviewPhoto from '../PreviewPhoto'
+import { PreviewPhotoImg } from '../PreviewPhoto'
 import { refreshPhotoPreviewUrl } from '../previewRefresh'
 
 const requestProgress: Record<PhotoRequest['status'], number> = {
@@ -72,7 +72,7 @@ export default function DashboardPage() {
               {data.photos.items.slice(0, 8).map((photo) =>
                 <button key={photo.id} className="contact-frame" onClick={() => navigate('/photos')} aria-label={`查看图片：${photo.title}`}>
                   {photo.thumbnailUrl
-                    ? <PreviewPhoto preview={false}
+                    ? <PreviewPhotoImg
                         src={photo.thumbnailUrl} alt={photo.title}
                         refresh={() => refreshPhotoPreviewUrl(photo.id)} />
                     : <div className="contact-placeholder"><CameraOutlined /><span>{photo.title || '未命名图片'}</span></div>}

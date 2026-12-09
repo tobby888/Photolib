@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import {
   computeLiquidPillTransform,
   stepNavSpring,
@@ -53,6 +53,7 @@ export default function SlidingNavStage({
   const rafRef = useRef<number | null>(null)
   const lastFrameTimeRef = useRef<number | null>(null)
   const prevCollapsedRef = useRef(collapsed)
+  const syncNoAnimRef = useRef<(() => void) | null>(null)
 
   useLayoutEffect(() => {
     const stage = stageRef.current
@@ -152,6 +153,8 @@ export default function SlidingNavStage({
       runLoop()
     }
 
+    syncNoAnimRef.current = () => sync(false)
+
     const collapsedChanged = prevCollapsedRef.current !== collapsed
     prevCollapsedRef.current = collapsed
     sync(!collapsedChanged)
@@ -161,19 +164,30 @@ export default function SlidingNavStage({
       settleTimer = window.setTimeout(() => sync(false), 240)
     }
 
-    const observer = typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver(() => {
-        if (rafRef.current === null) sync(false)
-      })
-      : null
-    observer?.observe(stage)
-
     return () => {
       if (settleTimer !== undefined) window.clearTimeout(settleTimer)
-      observer?.disconnect()
       stopLoop()
     }
   }, [activeKey, collapsed])
+
+  // ResizeObserver 仅挂载一次并用 rAF 合帧，避免每次切导航都重建 observer，也消除侧栏折叠动画期每帧重排。
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage || typeof ResizeObserver === 'undefined') return
+    let resizeRaf: number | null = null
+    const observer = new ResizeObserver(() => {
+      if (rafRef.current !== null || resizeRaf !== null) return
+      resizeRaf = window.requestAnimationFrame(() => {
+        resizeRaf = null
+        if (rafRef.current === null) syncNoAnimRef.current?.()
+      })
+    })
+    observer.observe(stage)
+    return () => {
+      if (resizeRaf !== null) window.cancelAnimationFrame(resizeRaf)
+      observer.disconnect()
+    }
+  }, [])
 
   return (
     <div ref={stageRef} className={`side-nav-menu-stage side-nav-menu-stage-${variant}`}>

@@ -1181,7 +1181,7 @@ body {
 .login-brand { animation: content-rise 700ms 80ms var(--ease-out) both; }
 .story-copy { animation: content-rise 760ms 160ms var(--ease-out) both; }
 .story-meta { animation: content-rise 760ms 240ms var(--ease-out) both; }
-.frame-marks i { animation: corner-pulse 3s ease-in-out infinite; }
+.frame-marks i { animation: none; }
 .login-card { animation: content-rise 720ms 120ms var(--ease-out) both; }
 .login-card .ant-input-affix-wrapper { transition: transform var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) ease, border-color var(--motion-fast) ease; }
 .login-card .ant-input-affix-wrapper:hover { transform: translateY(-1px); }

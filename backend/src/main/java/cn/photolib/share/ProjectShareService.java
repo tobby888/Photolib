@@ -138,10 +138,7 @@ public class ProjectShareService {
         link.setUploadCount(0L);
         link.setCreatedBy(user.id());
         mapper.insert(link);
-        for (Long photoId : selectedPhotoIds) {
-            jdbc.sql("INSERT INTO project_share_link_photo (link_id, photo_id) VALUES (:linkId, :photoId)")
-                    .param("linkId", link.getId()).param("photoId", photoId).update();
-        }
+        insertShareLinkPhotos(link.getId(), selectedPhotoIds);
         // 明文只在这里回一次，数据库里只有哈希。要"再看一眼密码"只能重置。
         return new CreatedShareLink(view(mapper.selectById(link.getId())), password);
     }
@@ -545,12 +542,59 @@ public class ProjectShareService {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "批量下载需选择 1 至 200 张图片");
         }
         List<Long> distinct = photoIds.stream().distinct().toList();
-        // 逐张确认仍在这条链接的可见集合里：前端的选择可能来自一屏过期的列表，
-        // 而"打包"绝不能成为绕过可见范围把别的图片弄出去的路径。
-        for (Long photoId : distinct) {
-            requireSharedPhoto(link, photoId);
-        }
+        // 批量确认全部照片仍在这条链接的可见集合里（1 次 photo + 1 次 photo_project + 可选 1 次范围表），
+        // 避免最多 200 张图触发 600 次串行 SELECT，同时严守可见范围。
+        requireAllSharedPhotos(link, distinct);
         return exportService.createShareZip(distinct, link.getCreatedBy(), link.getId());
+    }
+
+    private void insertShareLinkPhotos(Long linkId, List<Long> photoIds) {
+        if (photoIds == null || photoIds.isEmpty()) return;
+        int chunkSize = 200;
+        for (int start = 0; start < photoIds.size(); start += chunkSize) {
+            List<Long> chunk = photoIds.subList(start, Math.min(photoIds.size(), start + chunkSize));
+            StringBuilder sql = new StringBuilder("INSERT INTO project_share_link_photo (link_id, photo_id) VALUES ");
+            for (int i = 0; i < chunk.size(); i++) {
+                if (i > 0) sql.append(", ");
+                sql.append("(:linkId, :p").append(i).append(')');
+            }
+            var spec = jdbc.sql(sql.toString()).param("linkId", linkId);
+            for (int i = 0; i < chunk.size(); i++) {
+                spec = spec.param("p" + i, chunk.get(i));
+            }
+            spec.update();
+        }
+    }
+
+    private void requireAllSharedPhotos(ProjectShareLinkEntity link, List<Long> distinctIds) {
+        List<PhotoEntity> found = photoMapper.selectByIds(distinctIds);
+        if (found.size() != distinctIds.size()
+                || found.stream().anyMatch(photo -> photo.getStatus() != PhotoStatus.AVAILABLE)) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "图片不存在或已不可用");
+        }
+        long inAlbumCount = jdbc.sql("""
+                        SELECT COUNT(*) FROM photo_project
+                        WHERE project_id = :projectId AND photo_id IN (:photoIds)
+                        """)
+                .param("projectId", link.getProjectId())
+                .param("photoIds", distinctIds)
+                .query(Long.class).single();
+        if (inAlbumCount != distinctIds.size()) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "图片不属于这条分享链接的项目");
+        }
+        Long scope = scopeOf(link);
+        if (scope != null) {
+            long scopedCount = jdbc.sql("""
+                            SELECT COUNT(*) FROM project_share_link_photo
+                            WHERE link_id = :linkId AND photo_id IN (:photoIds)
+                            """)
+                    .param("linkId", scope)
+                    .param("photoIds", distinctIds)
+                    .query(Long.class).single();
+            if (scopedCount != distinctIds.size()) {
+                throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "图片不属于这条分享链接的项目");
+            }
+        }
     }
 
     public ExportService.JobView batchDownloadStatus(ProjectShareLinkEntity link, String jobId) {

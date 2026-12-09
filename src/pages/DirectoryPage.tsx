@@ -1,6 +1,6 @@
 import { App, Button, Card, Empty, Form, Input, Modal, Select, Space, Tag } from 'antd'
 import { EditOutlined, PlusOutlined, StopOutlined, CheckCircleOutlined, DeleteOutlined, SearchOutlined } from '@ant-design/icons'
-import { useMemo, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { api, qs } from '../api'
 import { useAuth } from '../auth'
 import type { Campus, CampusMember, EntityId } from '../types'
@@ -22,7 +22,13 @@ export default function DirectoryPage() {
   const [selectedCampus, setSelectedCampus] = useState<EntityId | undefined>(
     user?.campusIds?.length === 1 ? user.campusIds[0] : undefined)
   const [keyword, setKeyword] = useState('')
-  const searching = normalizeKeyword(keyword) !== ''
+  const deferredKeyword = useDeferredValue(keyword)
+  const [tablePage, setTablePage] = useState(1)
+  const normalizedKeyword = normalizeKeyword(deferredKeyword)
+  const searching = normalizedKeyword !== ''
+  useEffect(() => {
+    setTablePage(1)
+  }, [normalizedKeyword, selectedCampus])
 
   const campusScoped = user?.dataScope === 'CAMPUS'
   const canManage = hasPermission(user, 'DIRECTORY_MANAGE')
@@ -46,10 +52,10 @@ export default function DirectoryPage() {
         : Promise.resolve([] as CampusMember[]),
     [] as CampusMember[], [showCampusPicker, selectedCampus, globalSearch],
   )
-  const filteredMembers = useMemo(() => filterMembers(members, keyword), [members, keyword])
+  const filteredMembers = useMemo(() => filterMembers(members, deferredKeyword), [members, deferredKeyword])
   const globalHits = useMemo(
-    () => globalSearch ? searchAcrossCampuses(members, visibleCampuses, keyword) : [],
-    [globalSearch, members, visibleCampuses, keyword],
+    () => globalSearch ? searchAcrossCampuses(members, visibleCampuses, deferredKeyword) : [],
+    [globalSearch, members, visibleCampuses, deferredKeyword],
   )
 
   // 从全局结果跳到某个校区：关键词换成这个人的学号。各校区录的姓名可能写法不同，
@@ -180,11 +186,13 @@ export default function DirectoryPage() {
                 emptyText="全部校区里都没有找到匹配的成员"
                 emptyHint="换个关键词试试，姓名和学号都支持只输入一部分。">
                 <ContentFitTable<DirectorySearchHit>
-                  key={normalizeKeyword(keyword)}
                   rowKey="key"
                   dataSource={globalHits}
-                  pagination={clientTablePagination(globalHits.length,
-                    { defaultPageSize: 12, sizes: GRID_PAGE_SIZES, showTotal: total => `共找到 ${total} 人` })}
+                  pagination={(() => {
+                    const base = clientTablePagination(globalHits.length,
+                      { defaultPageSize: 12, sizes: GRID_PAGE_SIZES, showTotal: total => `共找到 ${total} 人` })
+                    return base ? { ...base, current: tablePage, onChange: page => setTablePage(page) } : false
+                  })()}
                   columns={[
                     { title: '姓名', key: 'name', render: (_, hit) => hit.names.join(' / ') },
                     { title: '学号', dataIndex: 'studentId' },
@@ -214,11 +222,13 @@ export default function DirectoryPage() {
                 ? (showCampusPicker ? '换个关键词试试，或清空校区选择、在全部校区中搜索。' : '换个关键词试试，姓名和学号都支持只输入一部分。')
                 : '先把摄影人员加进来，上传图片选拍摄者、填报工时选成员时才有人可选。'}>
               <ContentFitTable
-                key={normalizeKeyword(keyword)}
                 rowKey="id"
                 dataSource={filteredMembers}
-                pagination={clientTablePagination(filteredMembers.length,
-                  { defaultPageSize: 12, sizes: GRID_PAGE_SIZES, showTotal: total => `共 ${total} 人` })}
+                pagination={(() => {
+                  const base = clientTablePagination(filteredMembers.length,
+                    { defaultPageSize: 12, sizes: GRID_PAGE_SIZES, showTotal: total => `共 ${total} 人` })
+                  return base ? { ...base, current: tablePage, onChange: page => setTablePage(page) } : false
+                })()}
                 columns={[
                   { title: '姓名', dataIndex: 'name' },
                   { title: '学号', dataIndex: 'studentId' },

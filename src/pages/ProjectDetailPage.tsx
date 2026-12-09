@@ -36,7 +36,7 @@ import PreviewPhoto from '../PreviewPhoto'
 import { refreshPhotoPreviewUrl } from '../previewRefresh'
 import { PhotoPlaceholder, pickPlaceholderImage, usePlaceholderImages } from '../photoPlaceholder'
 import { isPortalEvent, selectablePreview, usePhotoCardClick } from '../usePhotoCardClick'
-import { matchPhotoCardShortcut, photoCardHint, usePhotoCardShortcuts } from '../photoCardShortcuts'
+import { matchPhotoCardShortcut, photoCardHint, usePhotoCardShortcuts, type PhotoCardShortcuts } from '../photoCardShortcuts'
 import BatchTagModal from '../BatchTagModal'
 import type { BatchTagMode } from '../BatchTagModal'
 import type { SelectionCleanupMode } from '../SelectionCleanupModal'
@@ -107,6 +107,7 @@ interface ProjectPhotoCardProps {
   marking: boolean
   activeTags: string[]
   placeholderImages: string[]
+  shortcuts: PhotoCardShortcuts
   onToggleSelect: (photoId: string, checked: boolean) => void
   onSelectRange: (photoId: string) => void
   onOpenDetail?: (photo: Photo) => void
@@ -124,11 +125,10 @@ interface ProjectPhotoCardProps {
  */
 const ProjectPhotoCard = memo(function ProjectPhotoCard({
   photo, requestLabel, adopted, selected, selectable, selectDisabled, downloadable, canAdopt, adoptDisabled,
-  marking, activeTags, placeholderImages, onToggleSelect, onSelectRange, onOpenDetail,
+  marking, activeTags, placeholderImages, shortcuts, onToggleSelect, onSelectRange, onOpenDetail,
   onDownload, onToggleAdoption, onTagClick,
 }: ProjectPhotoCardProps) {
   const [previewOpen, setPreviewOpen] = useState(false)
-  const shortcuts = usePhotoCardShortcuts()
   // 动图：鼠标停住 3 秒播放（src/AnimatedPhoto.tsx）。
   const hoverPlayback = useHoverPlayback()
   const selecting = selectable && !selectDisabled
@@ -300,6 +300,7 @@ export default function ProjectDetailPage() {
   const canViewRequests = hasPermission(user, 'REQUEST_VIEW')
   const { message, modal } = App.useApp()
   const placeholderImages = usePlaceholderImages()
+  const shortcuts = usePhotoCardShortcuts()
   const [requestForm] = Form.useForm()
   const publishMode = Form.useWatch('publishMode', requestForm) || 'publish'
   const requestCampusIds = Form.useWatch('campusIds', requestForm)
@@ -361,27 +362,29 @@ export default function ProjectDetailPage() {
         ? Promise.resolve(emptyPage<Adoption>())
         : api<PageData<Adoption>>({ url: `/projects/${projectId}/adoptions`, params: { page: 1, pageSize: 100 } }),
     ])
-    const requestPages = await Promise.all(Array.from(
-      { length: Math.max(0, firstRequests.totalPages - 1) },
-      (_, index) => api<PageData<PhotoRequest>>({
-        url: '/requests',
-        params: { page: index + 2, pageSize: 100, projectId },
-      }),
-    ))
-    const photoPages = await Promise.all(Array.from(
-      { length: Math.max(0, firstPhotos.totalPages - 1) },
-      (_, index) => api<PageData<Photo>>({
-        url: '/photos',
-        params: { page: index + 2, pageSize: 100, projectId, includeAllStatuses: true },
-      }),
-    ))
-    const adoptionPages = await Promise.all(Array.from(
-      { length: Math.max(0, firstAdoptions.totalPages - 1) },
-      (_, index) => api<PageData<Adoption>>({
-        url: `/projects/${projectId}/adoptions`,
-        params: { page: index + 2, pageSize: 100 },
-      }),
-    ))
+    const [requestPages, photoPages, adoptionPages] = await Promise.all([
+      Promise.all(Array.from(
+        { length: Math.max(0, firstRequests.totalPages - 1) },
+        (_, index) => api<PageData<PhotoRequest>>({
+          url: '/requests',
+          params: { page: index + 2, pageSize: 100, projectId },
+        }),
+      )),
+      Promise.all(Array.from(
+        { length: Math.max(0, firstPhotos.totalPages - 1) },
+        (_, index) => api<PageData<Photo>>({
+          url: '/photos',
+          params: { page: index + 2, pageSize: 100, projectId, includeAllStatuses: true },
+        }),
+      )),
+      Promise.all(Array.from(
+        { length: Math.max(0, firstAdoptions.totalPages - 1) },
+        (_, index) => api<PageData<Adoption>>({
+          url: `/projects/${projectId}/adoptions`,
+          params: { page: index + 2, pageSize: 100 },
+        }),
+      )),
+    ])
     return {
       project,
       requests: [firstRequests, ...requestPages].flatMap(page => page.items),
@@ -1010,6 +1013,7 @@ export default function ProjectDetailPage() {
                   marking={markingPhotoId === photo.id}
                   activeTags={photoFilters.tags}
                   placeholderImages={placeholderImages}
+                  shortcuts={shortcuts}
                   onToggleSelect={onToggleAlbumPhoto}
                   onSelectRange={onSelectAlbumRange}
                   onOpenDetail={hasPermission(user, 'PHOTO_VIEW') ? onOpenPhotoDetail : undefined}

@@ -2,6 +2,7 @@ package cn.photolib;
 
 import cn.photolib.admin.BrandingController;
 import cn.photolib.auth.AuthProperties;
+import cn.photolib.auth.AuthSessionCleanupJob;
 import cn.photolib.auth.DeploymentSecurityValidator;
 import cn.photolib.auth.mfa.WebAuthnSupport;
 import cn.photolib.common.config.MybatisConfig;
@@ -96,6 +97,7 @@ class NativeRuntimeHintsTests {
 
         assertThat(RuntimeHintsPredicates.resource().forResource("static/index.html")).accepts(hints);
         assertThat(RuntimeHintsPredicates.resource().forResource("db/migration/V1__initial_schema.sql")).accepts(hints);
+        assertThat(RuntimeHintsPredicates.resource().forResource("db/migration/V88__performance_indexes.sql")).accepts(hints);
         assertThat(RuntimeHintsPredicates.resource().forResource("mail/settlement-default.html")).accepts(hints);
         assertThat(RuntimeHintsPredicates.resource().forResource("org/apache/poi/schemas/ooxml/system/ooxml/index.xsb")).accepts(hints);
         assertThat(RuntimeHintsPredicates.resource().forResource("org/apache/xmlbeans/metadata/system/sXMLLANG/index.xsb")).accepts(hints);
@@ -168,6 +170,7 @@ class NativeRuntimeHintsTests {
                 Collection.class, List.class, Set.class, Map.class,
                 Set.of().getClass(), Set.of(1L).getClass(), Set.of(1L, 2L, 3L).getClass(),
                 List.of(1L).getClass(), List.of(1L, 2L, 3L).getClass(),
+                new java.util.ArrayList<>(List.of(1L, 2L)).subList(0, 1).getClass(),
                 Collections.emptySet().getClass(), Collections.singleton(1L).getClass()}) {
             assertThat(RuntimeHintsPredicates.reflection().onType(ognlType)
                     .withMemberCategory(MemberCategory.INVOKE_PUBLIC_METHODS)).accepts(mybatisHints);
@@ -244,6 +247,7 @@ class NativeRuntimeHintsTests {
                 StorageConfigValidator.class,
                 DeploymentSecurityValidator.class,
                 AdminBootstrap.class,
+                AuthSessionCleanupJob.class,
                 FeaturedDeadlineJob.class,
                 SmtpMailSender.class,
                 SmtpAccountService.class,
@@ -290,6 +294,12 @@ class NativeRuntimeHintsTests {
         ReflectionTestUtils.setField(job, "enabled", false);
         ReflectionTestUtils.invokeMethod(job, "closeExpiredScheduled");
         verifyNoInteractions(featuredMapper);
+
+        org.springframework.jdbc.core.simple.JdbcClient cleanupJdbc = mock(org.springframework.jdbc.core.simple.JdbcClient.class);
+        AuthSessionCleanupJob sessionCleanupJob = new AuthSessionCleanupJob(cleanupJdbc, java.time.Clock.systemUTC());
+        ReflectionTestUtils.setField(sessionCleanupJob, "enabled", false);
+        sessionCleanupJob.cleanupScheduled();
+        verifyNoInteractions(cleanupJdbc);
     }
 
     @Test

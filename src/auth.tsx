@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type PropsWithChildren } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type PropsWithChildren } from 'react'
 import {
   api, MFA_ENROLLMENT_REQUIRED_EVENT, SESSION_EXPIRED_EVENT, type LoginResult, type PasswordLoginResult,
 } from './api'
@@ -45,8 +45,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [user, setUser] = useState<User | null>(readUser)
   const [sessionVerified, setSessionVerified] = useState(false)
   const storeUser = useCallback((current: User) => {
-    localStorage.setItem('photolib_user', JSON.stringify(current))
-    setUser(current)
+    const serialized = JSON.stringify(current)
+    const previous = localStorage.getItem('photolib_user')
+    localStorage.setItem('photolib_user', serialized)
+    setUser(prev => (prev && previous === serialized ? prev : current))
   }, [])
   useEffect(() => {
     // A failed token refresh (interceptor) means the session is unrecoverable.
@@ -79,11 +81,11 @@ export function AuthProvider({ children }: PropsWithChildren) {
     window.addEventListener(MFA_ENROLLMENT_REQUIRED_EVENT, onEnrollmentRequired)
     return () => window.removeEventListener(MFA_ENROLLMENT_REQUIRED_EVENT, onEnrollmentRequired)
   }, [refreshUser])
-  const updateSession = (result: LoginResult) => {
+  const updateSession = useCallback((result: LoginResult) => {
     localStorage.setItem('photolib_access_token', result.accessToken)
     storeUser(result.user)
     setSessionVerified(true)
-  }
+  }, [storeUser])
   // 保持引用稳定：弹窗会把它放进 effect 的依赖里，每次渲染换一个新函数会让 effect 反复执行。
   const updateUser = useCallback((updates: Partial<User>) => {
     setUser(current => {
@@ -93,22 +95,26 @@ export function AuthProvider({ children }: PropsWithChildren) {
       return next
     })
   }, [])
-  const login = async (identifier: string, password: string) => {
+  const login = useCallback(async (identifier: string, password: string) => {
     const result = await api<PasswordLoginResult>({
       method: 'POST', url: '/auth/login', data: { username: identifier, password },
     })
     if (!result.mfaRequired) updateSession(result)
     return result
-  }
-  const logout = async () => {
+  }, [updateSession])
+  const logout = useCallback(async () => {
     try { await api({ method: 'POST', url: '/auth/logout' }) } finally {
       localStorage.removeItem('photolib_access_token')
       localStorage.removeItem('photolib_user')
       setUser(null)
       setSessionVerified(false)
     }
-  }
-  return <AuthContext.Provider value={{ user, sessionVerified, login, updateSession, updateUser, refreshUser, logout }}>{children}</AuthContext.Provider>
+  }, [])
+  const contextValue = useMemo<AuthContextValue>(
+    () => ({ user, sessionVerified, login, updateSession, updateUser, refreshUser, logout }),
+    [user, sessionVerified, login, updateSession, updateUser, refreshUser, logout],
+  )
+  return <AuthContext.Provider value={contextValue}>{children}</AuthContext.Provider>
 }
 
 export function useAuth() {

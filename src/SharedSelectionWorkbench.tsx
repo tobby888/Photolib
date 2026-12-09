@@ -5,7 +5,7 @@ import {
   RightOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useRefreshOnResume } from './hooks'
 import { PreviewPhotoImg } from './PreviewPhoto'
@@ -26,6 +26,50 @@ type ViewMode = 'single' | 'grid'
 type PickFilter = 'ALL' | 'UNPICKED' | 'PICKED'
 
 type ListQuery = Omit<SharePhotoQuery, 'page' | 'pageSize'>
+
+const SharedSelectionThumb = memo(function SharedSelectionThumb({
+  photo, index, current, picked, quality, pickDisabled, onSelect, onOpenSingle, onTogglePick, onRefreshUrl,
+}: {
+  photo: SharePhoto
+  index: number
+  current: boolean
+  picked: boolean
+  quality: QualityMode
+  pickDisabled: boolean
+  onSelect: (id: string) => void
+  onOpenSingle: (id: string) => void
+  onTogglePick: (photo: SharePhoto) => void
+  onRefreshUrl: (photoId: string, original: boolean) => Promise<string | null | undefined>
+}) {
+  const original = quality === 'original' && !!photo.imageUrl
+  const src = original ? photo.imageUrl : photo.thumbnailUrl
+  const label = photo.title || '未命名图片'
+  return <div data-photo-id={photo.id} role="button" tabIndex={0}
+    className={`selection-thumb${current ? ' is-current' : ''}${picked ? ' is-picked' : ''}`}
+    onClick={() => onSelect(photo.id)}
+    onDoubleClick={() => onOpenSingle(photo.id)}
+    onKeyDown={event => {
+      if (event.key !== 'Enter' || event.target !== event.currentTarget) return
+      event.preventDefault()
+      onSelect(photo.id)
+    }}
+    aria-current={current ? 'true' : undefined}
+    aria-label={`第 ${index + 1} 张：${label}${picked ? '（已选中）' : ''}`}>
+    {src
+      ? <PreviewPhotoImg src={src} alt={label} loading="lazy" decoding="async"
+          refresh={() => onRefreshUrl(photo.id, original)} />
+      : <span className="selection-thumb-empty">无预览</span>}
+    <span className="selection-thumb-index">{index + 1}</span>
+    <button type="button" tabIndex={-1} className="selection-thumb-pick"
+      aria-pressed={picked} aria-label={`${picked ? '取消选中' : '选中'} ${label}`}
+      title={picked ? '取消选中' : '选中'}
+      disabled={pickDisabled}
+      onClick={event => { event.stopPropagation(); onTogglePick(photo) }}
+      onDoubleClick={event => event.stopPropagation()}>
+      <CheckOutlined />
+    </button>
+  </div>
+})
 
 interface SharedSelectionWorkbenchProps {
   token: string
@@ -79,11 +123,12 @@ export default function SharedSelectionWorkbench({
   loadedPagesRef.current = loadedPages
 
   const fetchPages = useCallback(async (pages: number) => {
+    const pageResults = await Promise.all(Array.from({ length: pages }, (_, idx) =>
+      shareApi.photos(token, session, { ...query, page: idx + 1, pageSize: PAGE_SIZE })))
     const loaded: SharePhoto[] = []
     const seen = new Set<string>()
     let latestTotal = 0
-    for (let page = 1; page <= pages; page += 1) {
-      const result = await shareApi.photos(token, session, { ...query, page, pageSize: PAGE_SIZE })
+    for (const result of pageResults) {
       for (const item of result.items) {
         if (!seen.has(item.id)) {
           seen.add(item.id)
@@ -169,8 +214,10 @@ export default function SharedSelectionWorkbench({
   const activeIndex = visible.findIndex(photo => photo.id === activeId)
   const active = activeIndex >= 0 ? visible[activeIndex] : visible[0]
   const focusOpen = focusRequested && !!active
-  const hasOriginals = photos.some(photo => !!photo.imageUrl)
-  const pickedLoaded = photos.filter(photo => selectedIds.has(photo.id)).length
+  const hasOriginals = useMemo(() => photos.some(photo => !!photo.imageUrl), [photos])
+  const pickedLoaded = useMemo(
+    () => photos.reduce((count, photo) => count + (selectedIds.has(photo.id) ? 1 : 0), 0),
+    [photos, selectedIds])
 
   useEffect(() => {
     if (activeIndex >= 0 && activeIndex >= visible.length - PREFETCH_MARGIN) void loadMore()
@@ -245,41 +292,35 @@ export default function SharedSelectionWorkbench({
     quality === 'original' && photo.imageUrl ? photo.imageUrl : photo.thumbnailUrl
   const usingOriginal = (photo: SharePhoto) => quality === 'original' && !!photo.imageUrl
 
+  const selectThumb = useCallback((id: string) => setActiveId(id), [])
+  const openThumbSingle = useCallback((id: string) => {
+    setActiveId(id)
+    setView('single')
+  }, [])
+  const selectionFull = selected.length >= MAX_SHARE_BATCH
+
   /*
     缩略图在逐张的左列、网格和弹窗底部那条里尺寸不同（由 CSS 决定），行为一致：
     点一下设为当前、双击进逐张细看、右上角的勾直接选中 / 取消。
-    右上角的勾不进 Tab 序列：键盘用户用空格选当前这张，免得空格在按钮上触发两次。
+    独立 memo 组件确保翻图或勾选单张时只重渲染状态变化的卡片。
   */
   const renderThumb = (photo: SharePhoto, index: number) => {
-    const current = !!active && photo.id === active.id
     const picked = selectedIds.has(photo.id)
-    const src = srcOf(photo)
-    const label = photo.title || '未命名图片'
-    return <div key={photo.id} data-photo-id={photo.id} role="button" tabIndex={0}
-      className={`selection-thumb${current ? ' is-current' : ''}${picked ? ' is-picked' : ''}`}
-      onClick={() => setActiveId(photo.id)}
-      onDoubleClick={() => { setActiveId(photo.id); setView('single') }}
-      onKeyDown={event => {
-        if (event.key !== 'Enter' || event.target !== event.currentTarget) return
-        event.preventDefault()
-        setActiveId(photo.id)
-      }}
-      aria-current={current ? 'true' : undefined}
-      aria-label={`第 ${index + 1} 张：${label}${picked ? '（已选中）' : ''}`}>
-      {src
-        ? <PreviewPhotoImg src={src} alt={label} loading="lazy" decoding="async"
-            refresh={() => refreshUrl(photo.id, usingOriginal(photo))} />
-        : <span className="selection-thumb-empty">无预览</span>}
-      <span className="selection-thumb-index">{index + 1}</span>
-      <button type="button" tabIndex={-1} className="selection-thumb-pick"
-        aria-pressed={picked} aria-label={`${picked ? '取消选中' : '选中'} ${label}`}
-        title={picked ? '取消选中' : '选中'}
-        disabled={batchDownloading || (!picked && selected.length >= MAX_SHARE_BATCH)}
-        onClick={event => { event.stopPropagation(); togglePick(photo) }}
-        onDoubleClick={event => event.stopPropagation()}>
-        <CheckOutlined />
-      </button>
-    </div>
+    return (
+      <SharedSelectionThumb
+        key={photo.id}
+        photo={photo}
+        index={index}
+        current={!!active && photo.id === active.id}
+        picked={picked}
+        quality={quality}
+        pickDisabled={batchDownloading || (!picked && selectionFull)}
+        onSelect={selectThumb}
+        onOpenSingle={openThumbSingle}
+        onTogglePick={togglePick}
+        onRefreshUrl={refreshUrl}
+      />
+    )
   }
 
   const pickButton = (photo: SharePhoto) => {
@@ -410,7 +451,7 @@ export default function SharedSelectionWorkbench({
     <div className="share-selection-actions">{downloadActions}</div>
 
     <div className={`selection-workspace view-${view}`}>
-      {view === 'single' && <aside className="selection-filmstrip" ref={browserRef}>
+      {view === 'single' && !focusOpen && <aside className="selection-filmstrip" ref={browserRef}>
         {visible.map((photo, index) => renderThumb(photo, index))}
         {loadMoreButton && <div className="selection-filmstrip-more">{loadMoreButton}</div>}
         {!loading && !visible.length && <div className="selection-filmstrip-more">
@@ -419,7 +460,7 @@ export default function SharedSelectionWorkbench({
       </aside>}
 
       <section className="selection-stage">
-        {view === 'grid' && <>
+        {view === 'grid' && !focusOpen && <>
           <div className="selection-grid" ref={browserRef}>
             {visible.map((photo, index) => renderThumb(photo, index))}
             {!loading && !visible.length && <div className="empty-state">{emptyText}</div>}

@@ -93,6 +93,9 @@ public class MybatisConfig {
     static final class Hints implements RuntimeHintsRegistrar {
         private static final List<String> OGNL_INTERNAL_COLLECTION_TYPES = List.of(
                 "java.util.Arrays$ArrayList",
+                "java.util.ArrayList$SubList",
+                "java.util.AbstractList$SubList",
+                "java.util.AbstractList$RandomAccessSubList",
                 "java.util.Collections$EmptyList",
                 "java.util.Collections$EmptySet",
                 "java.util.Collections$EmptyMap",
@@ -104,6 +107,9 @@ public class MybatisConfig {
                 "java.util.Collections$UnmodifiableRandomAccessList",
                 "java.util.Collections$UnmodifiableSet",
                 "java.util.Collections$UnmodifiableMap",
+                "java.util.Collections$SynchronizedList",
+                "java.util.Collections$SynchronizedSet",
+                "java.util.concurrent.ConcurrentHashMap$KeySetView",
                 "java.util.ImmutableCollections$AbstractImmutableCollection",
                 "java.util.ImmutableCollections$AbstractImmutableList",
                 "java.util.ImmutableCollections$AbstractImmutableSet",

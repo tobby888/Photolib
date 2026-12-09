@@ -69,14 +69,4 @@ function MarkdownRenderer({ value, className = '', allowLinks = true }: {
  * props 全是基本类型，正文不变就跳过重渲染，页面里勾选、筛选时不再反复解析。
  */
 export default memo(MarkdownRenderer)
-
-export function markdownExcerpt(value?: string | null) {
-  if (!value) return ''
-  return value
-    .replace(/!\[[^\]]*]\([^)]*\)/g, '[图片]')
-    .replace(/\[([^\]]+)]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/[*_~`>|-]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
+export { markdownExcerpt } from './markdownExcerpt'

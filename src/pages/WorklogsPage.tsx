@@ -178,7 +178,7 @@ export default function WorklogsPage() {
   }, [data.items])
   const { data: requestOptions, loading: requestsLoading } = useLoad(
     async () => {
-      if (!canSubmit || !user) return []
+      if (!open || !canSubmit || !user) return []
       if (canSubmitAny) {
         // 「向任意需求申报工时」不要求参与、也不看选题是否结束，所以列出所有看得到的需求；
         // 校区范围由 /requests 按授权校区裁剪，后端填报时也会再校验一次。
@@ -204,13 +204,13 @@ export default function WorklogsPage() {
       return requests.items.filter(item =>
         item.status !== 'CANCELLED' && !endedProjectIds.has(item.projectId))
     },
-    [] as PhotoRequest[], [user?.id, canSubmit, canSubmitAny],
+    [] as PhotoRequest[], [open, user?.id, canSubmit, canSubmitAny],
   )
   const { data: directory, loading: directoryLoading } = useLoad(
-    () => canSubmit
+    () => open && canSubmit
       ? api<CampusMember[]>({ url: '/campus-members', params: { enabled: true } })
       : Promise.resolve([]),
-    [] as CampusMember[], [user?.id, canSubmit],
+    [] as CampusMember[], [open, user?.id, canSubmit],
   )
   // 不带 enabled 过滤：只是拿来显示需求所属校区的名字，已停用校区也要叫得出名字。
   // 审核的人还拿它做校区筛选。

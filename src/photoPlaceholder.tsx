@@ -4,6 +4,8 @@ import { pickPlaceholderImage } from './placeholderImages'
 
 export { pickPlaceholderImage }
 
+const EMPTY_PLACEHOLDERS: string[] = []
+
 /**
  * 缺图占位图：管理员在系统管理里传若干张，前端在图片取不到时任取一张顶上。
  * 三种"取不到"都走这里——图片压根没有预览地址、预览地址加载失败（对象存储
@@ -12,7 +14,7 @@ export { pickPlaceholderImage }
  */
 export function usePlaceholderImages(): string[] {
   const branding = useBranding()
-  return branding.placeholderImageUrls ?? []
+  return branding.placeholderImageUrls ?? EMPTY_PLACEHOLDERS
 }
 
 export function usePlaceholderImage(seed?: string | number) {

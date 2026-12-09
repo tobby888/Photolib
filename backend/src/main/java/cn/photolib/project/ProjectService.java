@@ -32,8 +32,11 @@ import org.springframework.util.StringUtils;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -638,10 +641,11 @@ public class ProjectService {
         boolean publicOnly = Boolean.TRUE.equals(target.getPublicPhotosOnly());
 
         List<Long> distinctIds = photoIds.stream().distinct().toList();
+        Map<Long, PhotoEntity> photoById = loadPhotosById(distinctIds);
         if (publicOnly) {
             // 先整批查完再写：混进一张不是公共照片的，整批一张都不加。
             for (Long photoId : distinctIds) {
-                PhotoEntity photo = photoMapper.selectById(photoId);
+                PhotoEntity photo = photoById.get(photoId);
                 if (photo != null && !PublicPhoto.isPublic(photo)) {
                     throw new BusinessException(ErrorCode.VALIDATION_ERROR,
                             "本选题仅接收公共照片，所选图片中有不是公共照片的");
@@ -649,26 +653,19 @@ public class ProjectService {
             }
         }
         for (Long photoId : distinctIds) {
-            PhotoEntity photo = photoMapper.selectById(photoId);
+            PhotoEntity photo = photoById.get(photoId);
             if (photo == null || photo.getStatus() != PhotoStatus.AVAILABLE) {
                 throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "存在不可添加的图片");
             }
             if (user.isCampusScoped() && !photo.getUploadedBy().equals(user.id())) {
                 throw new BusinessException(ErrorCode.FORBIDDEN, "无权使用不可见的图库图片");
             }
-            // Adding photos to an album is an idempotent membership operation. The gallery
-            // can be stale by the time the user confirms a selection, so an already-linked
-            // photo must not roll back other new links in the same request.
-            // added_by：清算单「参与的选题」据此标出这张图是谁添加进来的（V73）。
-            jdbc.sql("""
-                    INSERT IGNORE INTO photo_project (photo_id, project_id, added_by)
-                    VALUES (:photoId, :projectId, :addedBy)
-                    """)
-                    .param("photoId", photoId)
-                    .param("projectId", projectId)
-                    .param("addedBy", user.id())
-                    .update();
         }
+        // Adding photos to an album is an idempotent membership operation. The gallery
+        // can be stale by the time the user confirms a selection, so an already-linked
+        // photo must not roll back other new links in the same request.
+        // added_by：清算单「参与的选题」据此标出这张图是谁添加进来的（V73）。
+        insertPhotoProjectLinks(projectId, distinctIds, user.id());
     }
 
     /**
@@ -694,11 +691,14 @@ public class ProjectService {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "仅进行中项目可移除图片");
         }
 
-        int removed = 0;
+        List<Long> distinctIds = photoIds.stream().distinct().toList();
+        Map<Long, PhotoEntity> photoById = loadPhotosById(distinctIds);
+        Set<Long> adoptedIds = adoptedPhotoIdsIn(projectId, distinctIds);
         int skippedAdopted = 0;
         int skippedUploadedHere = 0;
-        for (Long photoId : photoIds.stream().distinct().toList()) {
-            PhotoEntity photo = photoMapper.selectById(photoId);
+        List<Long> toDelete = new ArrayList<>(distinctIds.size());
+        for (Long photoId : distinctIds) {
+            PhotoEntity photo = photoById.get(photoId);
             if (photo == null) {
                 continue;
             }
@@ -709,15 +709,19 @@ public class ProjectService {
                 skippedUploadedHere++;
                 continue;
             }
-            if (adoptedIn(photoId, projectId)) {
+            if (adoptedIds.contains(photoId)) {
                 skippedAdopted++;
                 continue;
             }
-            removed += jdbc.sql("DELETE FROM photo_project WHERE photo_id=:photoId AND project_id=:projectId")
-                    .param("photoId", photoId)
-                    .param("projectId", projectId)
-                    .update();
+            toDelete.add(photoId);
         }
+        int removed = toDelete.isEmpty() ? 0 : jdbc.sql("""
+                        DELETE FROM photo_project
+                        WHERE project_id = :projectId AND photo_id IN (:photoIds)
+                        """)
+                .param("projectId", projectId)
+                .param("photoIds", toDelete)
+                .update();
         return new RemovePhotosResult(removed, skippedAdopted, skippedUploadedHere);
     }
 
@@ -755,55 +759,109 @@ public class ProjectService {
         if (target.getStatus() != ProjectStatus.ACTIVE) {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "只能复制或移动到进行中的选题");
         }
-        int copied = 0;
-        int alreadyInTarget = 0;
-        int skipped = 0;
-        int removed = 0;
-        int keptAdopted = 0;
-        int keptUploadedHere = 0;
         List<Long> distinctIds = photoIds.stream().distinct().toList();
+        Map<Long, PhotoEntity> photoById = loadPhotosById(distinctIds);
         if (Boolean.TRUE.equals(target.getPublicPhotosOnly())) {
             for (Long photoId : distinctIds) {
-                PhotoEntity photo = photoMapper.selectById(photoId);
+                PhotoEntity photo = photoById.get(photoId);
                 if (photo != null && !PublicPhoto.isPublic(photo)) {
                     throw new BusinessException(ErrorCode.VALIDATION_ERROR,
                             "目标选题仅接收公共照片，所选图片中有不是公共照片的");
                 }
             }
         }
+        Set<Long> sourceAlbumIds = albumPhotoIdsIn(sourceId, distinctIds);
+        Set<Long> targetAlbumIds = albumPhotoIdsIn(targetId, distinctIds);
+        Set<Long> adoptedInSource = move ? adoptedPhotoIdsIn(sourceId, distinctIds) : Set.of();
+
+        int skipped = 0;
+        int alreadyInTarget = 0;
+        int keptAdopted = 0;
+        int keptUploadedHere = 0;
+        List<Long> toInsert = new ArrayList<>(distinctIds.size());
+        List<Long> toDeleteFromSource = new ArrayList<>(distinctIds.size());
         for (Long photoId : distinctIds) {
-            PhotoEntity photo = photoMapper.selectById(photoId);
-            if (photo == null || photo.getStatus() != PhotoStatus.AVAILABLE || !inAlbum(photoId, sourceId)) {
+            PhotoEntity photo = photoById.get(photoId);
+            if (photo == null || photo.getStatus() != PhotoStatus.AVAILABLE || !sourceAlbumIds.contains(photoId)) {
                 skipped++;
                 continue;
             }
             if (user.isCampusScoped() && !photo.getUploadedBy().equals(user.id())) {
                 throw new BusinessException(ErrorCode.FORBIDDEN, "只能复制或移动本人上传的图片");
             }
-            int inserted = jdbc.sql("""
-                            INSERT IGNORE INTO photo_project (photo_id, project_id, added_by)
-                            VALUES (:photoId, :projectId, :addedBy)
-                            """)
-                    .param("photoId", photoId)
-                    .param("projectId", targetId)
-                    .param("addedBy", user.id())
-                    .update();
-            if (inserted > 0) copied++;
-            else alreadyInTarget++;
+            if (targetAlbumIds.contains(photoId)) {
+                alreadyInTarget++;
+            } else {
+                toInsert.add(photoId);
+            }
             if (!move) continue;
 
             if (sourceId.equals(photo.getProjectId())) {
                 keptUploadedHere++;
-            } else if (adoptedIn(photoId, sourceId)) {
+            } else if (adoptedInSource.contains(photoId)) {
                 keptAdopted++;
             } else {
-                removed += jdbc.sql("DELETE FROM photo_project WHERE photo_id=:photoId AND project_id=:projectId")
-                        .param("photoId", photoId)
-                        .param("projectId", sourceId)
-                        .update();
+                toDeleteFromSource.add(photoId);
             }
         }
+        int copied = insertPhotoProjectLinks(targetId, toInsert, user.id());
+        alreadyInTarget += toInsert.size() - copied;
+        int removed = toDeleteFromSource.isEmpty() ? 0 : jdbc.sql("""
+                        DELETE FROM photo_project
+                        WHERE project_id = :projectId AND photo_id IN (:photoIds)
+                        """)
+                .param("projectId", sourceId)
+                .param("photoIds", toDeleteFromSource)
+                .update();
         return new TransferPhotosResult(copied, alreadyInTarget, skipped, removed, keptAdopted, keptUploadedHere);
+    }
+
+    private Map<Long, PhotoEntity> loadPhotosById(List<Long> ids) {
+        if (ids.isEmpty()) return Map.of();
+        List<PhotoEntity> found = photoMapper.selectByIds(ids);
+        Map<Long, PhotoEntity> byId = new java.util.HashMap<>(found.size());
+        for (PhotoEntity photo : found) {
+            byId.put(photo.getId(), photo);
+        }
+        return byId;
+    }
+
+    private Set<Long> albumPhotoIdsIn(Long projectId, List<Long> photoIds) {
+        if (photoIds.isEmpty()) return Set.of();
+        return new java.util.HashSet<>(jdbc.sql("""
+                        SELECT photo_id FROM photo_project
+                        WHERE project_id = :projectId AND photo_id IN (:photoIds)
+                        """)
+                .param("projectId", projectId)
+                .param("photoIds", photoIds)
+                .query(Long.class).list());
+    }
+
+    private Set<Long> adoptedPhotoIdsIn(Long projectId, List<Long> photoIds) {
+        if (photoIds.isEmpty()) return Set.of();
+        return new java.util.HashSet<>(jdbc.sql("""
+                        SELECT DISTINCT photo_id FROM adoption
+                        WHERE project_id = :projectId AND deleted = FALSE AND photo_id IN (:photoIds)
+                        """)
+                .param("projectId", projectId)
+                .param("photoIds", photoIds)
+                .query(Long.class).list());
+    }
+
+    private int insertPhotoProjectLinks(Long projectId, List<Long> photoIds, Long addedBy) {
+        if (photoIds.isEmpty()) return 0;
+        StringBuilder sql = new StringBuilder("INSERT IGNORE INTO photo_project (photo_id, project_id, added_by) VALUES ");
+        for (int i = 0; i < photoIds.size(); i++) {
+            if (i > 0) sql.append(", ");
+            sql.append("(:p").append(i).append(", :projectId, :addedBy)");
+        }
+        var spec = jdbc.sql(sql.toString())
+                .param("projectId", projectId)
+                .param("addedBy", addedBy);
+        for (int i = 0; i < photoIds.size(); i++) {
+            spec = spec.param("p" + i, photoIds.get(i));
+        }
+        return spec.update();
     }
 
     private boolean inAlbum(Long photoId, Long projectId) {
