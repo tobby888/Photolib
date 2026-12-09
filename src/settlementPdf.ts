@@ -150,6 +150,8 @@ export async function statementPdf(html: string, options: PdfOptions = {}): Prom
             Math.min(link.height, bottom - link.top) * MM_PER_PX, { url: link.url })
         }
         options.onProgress?.(++done, starts.length)
+        // 每页编码后主动让出主线程，避免多页清算单导出时进度条冻结与页面假死。
+        await new Promise<void>(resolve => window.setTimeout(resolve, 0))
       }
     }
     return pdf.output('blob')

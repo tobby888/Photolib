@@ -68,8 +68,30 @@ public class AdoptionService {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "仅进行中项目可采用图片");
         }
         LocalDateTime now = LocalDateTime.now();
-        for (Long photoId : photoIds.stream().distinct().toList()) {
-            PhotoEntity photo = photoMapper.selectById(photoId);
+        List<Long> distinctIds = photoIds.stream().distinct().toList();
+        List<PhotoEntity> found = photoMapper.selectByIds(distinctIds);
+        java.util.Map<Long, PhotoEntity> photoById = new java.util.HashMap<>(found.size());
+        for (PhotoEntity photo : found) {
+            photoById.put(photo.getId(), photo);
+        }
+        java.util.Set<Long> inAlbumIds = new java.util.HashSet<>(jdbc.sql("""
+                        SELECT photo_id FROM photo_project
+                        WHERE project_id = :projectId AND photo_id IN (:photoIds)
+                        """)
+                .param("projectId", projectId)
+                .param("photoIds", distinctIds)
+                .query(Long.class).list());
+        java.util.Map<Long, Boolean> existingDeletedByPhoto = new java.util.HashMap<>();
+        jdbc.sql("SELECT photo_id, deleted FROM adoption WHERE project_id = :p AND photo_id IN (:ids)")
+                .param("p", projectId)
+                .param("ids", distinctIds)
+                .query((rs, n) -> {
+                    existingDeletedByPhoto.put(rs.getLong(1), rs.getBoolean(2));
+                    return null;
+                }).list();
+
+        for (Long photoId : distinctIds) {
+            PhotoEntity photo = photoById.get(photoId);
             if (photo == null || photo.getStatus() != PhotoStatus.AVAILABLE) {
                 throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "存在不可采用的图片");
             }
@@ -83,18 +105,12 @@ public class AdoptionService {
                     && !photo.getUploadedBy().equals(scopedUser.id())) {
                 throw new BusinessException(ErrorCode.FORBIDDEN, "无权使用不可见的图库图片");
             }
-            long membership = jdbc.sql("SELECT COUNT(*) FROM photo_project WHERE photo_id=:photoId AND project_id=:projectId")
-                    .param("photoId", photoId)
-                    .param("projectId", projectId)
-                    .query(Long.class)
-                    .single();
-            if (membership == 0) {
+            if (!inAlbumIds.contains(photoId)) {
                 throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "图片尚未加入项目相册");
             }
-            Integer existing = jdbc.sql("SELECT deleted FROM adoption WHERE project_id=:p AND photo_id=:f")
-                    .param("p", projectId).param("f", photoId).query(Integer.class).optional().orElse(null);
-            if (existing != null) {
-                if (existing == 0) throw new BusinessException(ErrorCode.DUPLICATE_RESOURCE, "图片已被该项目采用");
+            Boolean existingDeleted = existingDeletedByPhoto.get(photoId);
+            if (existingDeleted != null) {
+                if (!existingDeleted) throw new BusinessException(ErrorCode.DUPLICATE_RESOURCE, "图片已被该项目采用");
                 jdbc.sql("""
                         UPDATE adoption SET deleted=0, photographer_student_id=:sid,
                         photographer_name=:name, remark=:remark, adopted_by=:user, adopted_at=:at

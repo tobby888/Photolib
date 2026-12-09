@@ -225,27 +225,64 @@ public class SalaryCalculationService {
                 .param("now", LocalDateTime.now(ZONE))
                 .update(keys, "id");
         long id = keys.getKeyAs(Number.class).longValue();
-        for (Line line : lines) {
-            jdbc.sql("""
+        insertLinesInChunks(id, lines);
+        return summary(id);
+    }
+
+    /** 分批多值插入薪资明细，替代逐行单条 INSERT 往返。 */
+    private void insertLinesInChunks(long calculationId, List<Line> lines) {
+        if (lines.isEmpty()) return;
+        int chunkSize = 100;
+        for (int start = 0; start < lines.size(); start += chunkSize) {
+            List<Line> chunk = lines.subList(start, Math.min(lines.size(), start + chunkSize));
+            StringBuilder sql = new StringBuilder("""
                     INSERT INTO salary_calculation_line(calculation_id, project_id, project_title, project_completed_at,
                         member_key, student_id, member_name, campus, shooting_minutes, retouching_minutes,
                         confirmed_worklog_count, pending_worklog_count, pending_minutes, adopted_photos,
                         uploaded_photos, salary_amount, formula)
-                    VALUES (:calculationId, :projectId, :projectTitle, :completedAt, :memberKey, :studentId,
-                        :memberName, :campus, :shooting, :retouching, :confirmedCount, :pendingCount, :pendingMinutes,
-                        :adopted, :uploaded, :salary, :formula)
-                    """).param("calculationId", id).param("projectId", line.projectId())
-                    .param("projectTitle", line.projectTitle()).param("completedAt", line.projectCompletedAt())
-                    .param("memberKey", line.memberKey()).param("studentId", line.studentId())
-                    .param("memberName", line.memberName()).param("campus", line.campus())
-                    .param("shooting", line.shootingMinutes()).param("retouching", line.retouchingMinutes())
-                    .param("confirmedCount", line.confirmedWorklogCount())
-                    .param("pendingCount", line.pendingWorklogCount()).param("pendingMinutes", line.pendingMinutes())
-                    .param("adopted", line.adoptedPhotos()).param("uploaded", line.uploadedPhotos())
-                    .param("salary", line.salaryAmount()).param("formula", line.formula())
-                    .update();
+                    VALUES """);
+            for (int i = 0; i < chunk.size(); i++) {
+                if (i > 0) sql.append(", ");
+                sql.append("(:calculationId, :pid").append(i)
+                        .append(", :pt").append(i)
+                        .append(", :ca").append(i)
+                        .append(", :mk").append(i)
+                        .append(", :sid").append(i)
+                        .append(", :mn").append(i)
+                        .append(", :cp").append(i)
+                        .append(", :sh").append(i)
+                        .append(", :rt").append(i)
+                        .append(", :cc").append(i)
+                        .append(", :pc").append(i)
+                        .append(", :pm").append(i)
+                        .append(", :ad").append(i)
+                        .append(", :up").append(i)
+                        .append(", :sa").append(i)
+                        .append(", :fm").append(i).append(')');
+            }
+            var spec = jdbc.sql(sql.toString()).param("calculationId", calculationId);
+            for (int i = 0; i < chunk.size(); i++) {
+                Line line = chunk.get(i);
+                spec = spec
+                        .param("pid" + i, line.projectId())
+                        .param("pt" + i, line.projectTitle())
+                        .param("ca" + i, line.projectCompletedAt())
+                        .param("mk" + i, line.memberKey())
+                        .param("sid" + i, line.studentId())
+                        .param("mn" + i, line.memberName())
+                        .param("cp" + i, line.campus())
+                        .param("sh" + i, line.shootingMinutes())
+                        .param("rt" + i, line.retouchingMinutes())
+                        .param("cc" + i, line.confirmedWorklogCount())
+                        .param("pc" + i, line.pendingWorklogCount())
+                        .param("pm" + i, line.pendingMinutes())
+                        .param("ad" + i, line.adoptedPhotos())
+                        .param("up" + i, line.uploadedPhotos())
+                        .param("sa" + i, line.salaryAmount())
+                        .param("fm" + i, line.formula());
+            }
+            spec.update();
         }
-        return summary(id);
     }
 
     /**

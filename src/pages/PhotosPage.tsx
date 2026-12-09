@@ -8,7 +8,7 @@ import {
   MinusCircleOutlined,
   EyeOutlined, SearchOutlined, StarFilled, StarOutlined, TagsOutlined,
 } from '@ant-design/icons'
-import { useEffect, useReducer, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { api, emptyPage, qs } from '../api'
@@ -22,13 +22,12 @@ import type {
   CampusMember, DedupedMember, EntityId, PageData, Photo, Project, TaggedPhoto,
 } from '../types'
 import { DataState, PageTitle, PhotoStatusTag } from '../components'
-import { ContentFitTable } from '../ContentFitTable'
 import { useLoad, useRefreshOnResume } from '../hooks'
 import { useAuth } from '../auth'
 import { preparePhotoBatchDownload } from '../photoBatchDownload'
 import { photoTitleFromFileName } from '../photoTitle'
 import { hasPermission, isAdministrator } from '../permissions'
-import PreviewPhoto from '../PreviewPhoto'
+import { PreviewPhotoImg } from '../PreviewPhoto'
 import { refreshPhotoPreviewUrl } from '../previewRefresh'
 import { PhotoPlaceholder, pickPlaceholderImage, usePlaceholderImages } from '../photoPlaceholder'
 import {
@@ -57,6 +56,8 @@ import LiquidGlassSurface from '../LiquidGlassSurface'
 import { selectPhotoRange } from '../photoSelection'
 import { usePhotoCardClick } from '../usePhotoCardClick'
 import { matchPhotoCardShortcut, photoCardHint, usePhotoCardShortcuts } from '../photoCardShortcuts'
+
+const ProjectPickerTable = lazy(() => import('../ProjectPickerTable'))
 
 export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: boolean }) {
   const navigate = useNavigate()
@@ -122,7 +123,8 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
     if (added.length) recordTagSearch(tagHistoryScope, added)
     setTagFilters(tags)
   }
-  const selectedIds = selectedPhotos.map(photo => photo.id)
+  const selectedIds = useMemo(() => selectedPhotos.map(photo => photo.id), [selectedPhotos])
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const { data, setData, loading, error, reload, refresh } = useLoad(
     () => api<PageData<Photo>>({ url: '/photos', params: photoLibraryRequestParams(filters, { favoritesOnly }) }),
     emptyPage<Photo>(),
@@ -180,12 +182,12 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
     ...DEFAULT_PHOTO_LIBRARY_FILTERS, status: filters.status, pageSize: filters.pageSize,
   })
   const { data: photographers, loading: photographersLoading } = useLoad(
-    async () => !canUpload ? [] : user?.dataScope === 'CAMPUS'
+    async () => !canUpload || !uploadOpen ? [] : user?.dataScope === 'CAMPUS'
       ? (await api<CampusMember[]>({ url: '/campus-members', params: { enabled: true } }))
           .map(m => ({ value: m.id, label: `${m.name} · ${m.studentId}` }))
       : (await api<DedupedMember[]>({ url: '/campus-members/deduped' }))
           .map(m => ({ value: m.id, label: `${m.name} · ${m.studentId}` })),
-    [] as { value: EntityId; label: string }[], [user?.dataScope, canUpload],
+    [] as { value: EntityId; label: string }[], [user?.dataScope, canUpload, uploadOpen],
   )
   const {
     data: activeProjects,
@@ -586,11 +588,13 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
         : favoritesOnly ? '在图片上点收藏，之后就能在这里集中查看。'
           : filters.status === 'AVAILABLE' ? '上传的图片处理完成后会出现在这里。' : '换一个状态筛选试试。'}>
       <Row gutter={[16, 20]} className="photo-grid">
-        {data.items.map(photo => <Col xs={24} sm={12} lg={8} xxl={6} key={photo.id}>
-          <Card className={`photo-card${selectedIds.includes(photo.id) ? ' photo-card-selected' : ''}`} hoverable cover={<div
+        {data.items.map(photo => {
+          const isSelected = selectedIdSet.has(photo.id)
+          return <Col xs={24} sm={12} lg={8} xxl={6} key={photo.id}>
+          <Card className={`photo-card${isSelected ? ' photo-card-selected' : ''}`} hoverable cover={<div
             className="photo-cover" role="button" tabIndex={0}
             {...hoverPlayback.bind(String(photo.id), !!photo.animated && !!photo.animationUrl)}
-            aria-pressed={selectedIds.includes(photo.id)}
+            aria-pressed={isSelected}
             aria-label={`${canSelectPhoto(photo) ? '选择' : '查看'}图片：${photo.title || photo.id}`}
             title={canSelectPhoto(photo) ? photoCardHint(shortcuts, '查看详情') : '查看图片详情'}
             onClick={event => {
@@ -620,12 +624,12 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
               } else if (event.shiftKey) {
                 selectRangeTo(photo.id)
               } else {
-                toggleSelected(photo, !selectedIds.includes(photo.id))
+                toggleSelected(photo, !isSelected)
               }
             }}>
             {/* 取不回来时先向后端重取一次签名地址（见 src/previewRetry.ts），
-                仍然取不回来才让占位图顶上。 */}
-            {photo.thumbnailUrl ? <PreviewPhoto preview={false}
+                仍然取不回来才让占位图顶上；裸 <img> 让 loading="lazy" 真正生效。 */}
+            {photo.thumbnailUrl ? <PreviewPhotoImg
               src={photo.thumbnailUrl} alt={photo.title}
               refresh={() => refreshPhotoPreviewUrl(photo.id)}
               fallback={pickPlaceholderImage(placeholderImages, photo.id)} />
@@ -639,8 +643,8 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
               onKeyDown={event => event.stopPropagation()}>
               {(canAddToProject || canDownload || canDelete || canTag) && (photo.status === 'AVAILABLE' || photo.status === 'ARCHIVED') && <Checkbox
                 className="photo-select-checkbox"
-                checked={selectedIds.includes(photo.id)}
-                disabled={selectedIds.length >= MAX_LIBRARY_SELECTION && !selectedIds.includes(photo.id)}
+                checked={isSelected}
+                disabled={selectedIds.length >= MAX_LIBRARY_SELECTION && !isSelected}
                 onClick={event => event.stopPropagation()}
                 onChange={event => toggleSelected(photo, event.target.checked)}
                 aria-label={`选择图片 ${photo.title || photo.id}`} />}
@@ -670,11 +674,13 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
               {!!photo.adoptionCount && <Tag color="gold">已采纳 × {photo.adoptionCount}</Tag>}
             </Space></div>
           </div>}>
-            <Typography.Title level={5} ellipsis>{photo.title || '未命名图片'}</Typography.Title>
+            <Typography.Title level={5} className="photo-card-line" title={photo.title || '未命名图片'}>
+              {photo.title || '未命名图片'}</Typography.Title>
             <Space size={4} wrap>{photo.tags?.slice(0, 3).map(tag => <Tag variant="filled" key={tag}>{tag}</Tag>)}</Space>
             <div className="photo-meta"><span>{photo.photographerName}</span><span>{dayjs(photo.takenAt).format('YYYY.MM.DD')}</span></div>
           </Card>
-        </Col>)}
+        </Col>
+        })}
       </Row>
       {/* 勾选是跨页累加的（selectedPhotos 按图片本身存着），翻页和改每页张数都不清空。 */}
       <ListPagination page={filters.page} pageSize={filters.pageSize} total={data.total}
@@ -753,40 +759,23 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
             setProjectFilters({ page: 1, keyword })
           }} />
         {projectsError && <Typography.Text type="danger">项目加载失败：{projectsError}</Typography.Text>}
-        <ContentFitTable<Project> rowKey="id" size="small" loading={projectsLoading}
-          dataSource={activeProjects.items}
-          rowSelection={{
-            type: 'radio',
-            selectedRowKeys: selectedProjectId ? [selectedProjectId] : [],
-            onChange: keys => setSelectedProjectId(keys.length ? String(keys[0]) : null),
-            getCheckboxProps: project => ({
-              disabled: !!projectPickerPhotos.length
-                && projectPickerPhotos.every(photo => isLinkedToProject(photo, project.id)),
-              name: project.title,
-            }),
-          }}
-          pagination={{
-            current: activeProjects.page,
-            pageSize: activeProjects.pageSize,
-            total: activeProjects.total,
-            showSizeChanger: false,
-            onChange: page => {
-              setSelectedProjectId(null)
-              setProjectFilters(current => ({ ...current, page }))
-            },
-          }}
-          locale={{ emptyText: projectsError ? '暂时无法加载项目' : '没有匹配的进行中项目' }}
-          columns={[
-            { title: '选题项目', dataIndex: 'title', render: (title, project) =>
-              <div className="table-title"><strong>{title}</strong><span>项目 #{project.id}
-                {project.publicPhotosOnly && <Tag color="cyan" style={{ marginLeft: 8 }}>仅收公共照片</Tag>}</span></div> },
-            { title: '关联状态', width: 130, render: (_, project) => {
-              const linkedCount = projectPickerPhotos.filter(photo => isLinkedToProject(photo, project.id)).length
-              if (!linkedCount) return <Typography.Text type="secondary">可添加</Typography.Text>
-              if (linkedCount === projectPickerPhotos.length) return <Tag color="blue">已全部关联</Tag>
-              return <Tag color="orange">已关联 {linkedCount}/{projectPickerPhotos.length}</Tag>
-            } },
-          ]} />
+        <Suspense fallback={<div style={{ padding: '24px 0', textAlign: 'center' }}>正在加载项目列表…</div>}>
+          {projectPickerOpen && (
+            <ProjectPickerTable
+              loading={projectsLoading}
+              error={projectsError}
+              data={activeProjects}
+              photos={projectPickerPhotos}
+              selectedProjectId={selectedProjectId}
+              showPublicOnlyTag
+              onSelectProject={setSelectedProjectId}
+              onPageChange={page => {
+                setSelectedProjectId(null)
+                setProjectFilters(current => ({ ...current, page }))
+              }}
+            />
+          )}
+        </Suspense>
       </Space>
     </Modal>
     {batchProgress.modal}
@@ -795,7 +784,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
         <LiquidGlassSurface
           preset="floatingDock"
           snapshot=".app-shell-main"
-          refreshKey={`${selectedIds.length}:${location.search}`}
+          refreshKey={location.search}
         />
         <div className="photo-selection-dock-inner" data-liquid-ignore="">
           <span className="photo-selection-dock-count">

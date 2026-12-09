@@ -1,6 +1,7 @@
 package cn.photolib.permission;
 
 import cn.photolib.auth.AuthenticatedUser;
+import cn.photolib.auth.MfaSummary;
 import cn.photolib.auth.mfa.MfaPolicy;
 import cn.photolib.auth.mfa.MfaService;
 import cn.photolib.campus.mapper.CampusMapper;
@@ -270,6 +271,30 @@ public class PermissionGroupService {
         Set<Long> campusIds = new LinkedHashSet<>(jdbc.sql("""
                 SELECT campus_id FROM user_campus_permission WHERE user_id = :userId ORDER BY campus_id
                 """).param("userId", user.getId()).query(Long.class).list());
+        MfaSummary mfaSummary = mfa.summarize(user.getId(), group.getCode(),
+                effectiveMfaPolicy(group.getCode(), group.getMfaPolicy(), permissions));
+        return assemblePrincipal(user, group, permissions, campusIds, mfaSummary);
+    }
+
+    /**
+     * 使用单条鉴权 SQL 预取的校区权限与两步验证状态组装主体，避免每次请求额外发起 2 次串行 DB 查询。
+     */
+    public AuthenticatedUser toPrincipal(UserEntity user, Set<Long> preloadedCampusIds,
+                                         boolean mfaEnabled, boolean mfaEnrolled) {
+        PermissionGroupCache.Snapshot snapshot = principalGroup(user);
+        PermissionGroupEntity group = snapshot.group();
+        Set<PermissionCode> permissions = snapshot.permissions();
+        Set<Long> campusIds = new LinkedHashSet<>(preloadedCampusIds == null ? Set.of() : preloadedCampusIds);
+        MfaPolicy policy = "ADMIN".equals(group.getCode())
+                ? MfaPolicy.REQUIRED
+                : effectiveMfaPolicy(group.getCode(), group.getMfaPolicy(), permissions);
+        MfaSummary mfaSummary = MfaSummary.of(mfaEnabled, policy, mfaEnrolled);
+        return assemblePrincipal(user, group, permissions, campusIds, mfaSummary);
+    }
+
+    private AuthenticatedUser assemblePrincipal(UserEntity user, PermissionGroupEntity group,
+                                                Set<PermissionCode> permissions, Set<Long> campusIds,
+                                                MfaSummary mfaSummary) {
         if (campusIds.isEmpty() && user.getCampusId() != null && group.getDataScope() == DataScope.CAMPUS) {
             campusIds.add(user.getCampusId());
         }
@@ -283,8 +308,7 @@ public class PermissionGroupService {
                 compatibleRole, primaryCampusId, Boolean.TRUE.equals(user.getMustChangePassword()),
                 group.getId(), group.getCode(), group.getName(), group.getDataScope(),
                 photoVisibility(group), permissions, campusIds, UserAvatarService.avatarUrl(user),
-                mfa.summarize(user.getId(), group.getCode(),
-                        effectiveMfaPolicy(group.getCode(), group.getMfaPolicy(), permissions)));
+                mfaSummary);
     }
 
     /**
@@ -405,10 +429,11 @@ public class PermissionGroupService {
     }
 
     private GroupView toView(PermissionGroupEntity group) {
+        Set<PermissionCode> codes = permissionCodes(group.getId());
         return new GroupView(group.getId(), group.getCode(), group.getName(), group.getDescription(),
                 group.getDataScope(), photoVisibility(group), Boolean.TRUE.equals(group.getBuiltIn()),
-                Boolean.TRUE.equals(group.getLowest()), permissionCodes(group.getId()), memberCount(group.getId()),
-                effectiveMfaPolicy(group.getCode(), group.getMfaPolicy(), permissionCodes(group.getId())),
+                Boolean.TRUE.equals(group.getLowest()), codes, memberCount(group.getId()),
+                effectiveMfaPolicy(group.getCode(), group.getMfaPolicy(), codes),
                 group.getCreatedAt(), group.getUpdatedAt(), group.getVersion());
     }
 

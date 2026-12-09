@@ -19,6 +19,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
@@ -59,6 +60,7 @@ public class ProjectSelectionService {
     private final PhotoService photos;
     private final PhotoMapper photoMapper;
     private final JdbcClient jdbc;
+    private final TransactionTemplate transactions;
 
     /** 确认框里展示多少张待删图片。 */
     static final int CLEANUP_SAMPLE_SIZE = 24;
@@ -143,9 +145,36 @@ public class ProjectSelectionService {
         }
         projects.requireAllowedPhotoTags(projectId, add);
 
-        List<PhotoService.TaggedPhoto> result = new ArrayList<>();
+        List<PhotoEntity> found = photoMapper.selectByIds(ids);
+        java.util.Map<Long, PhotoEntity> photoById = new java.util.HashMap<>(found.size());
+        for (PhotoEntity photo : found) {
+            photoById.put(photo.getId(), photo);
+        }
+        Set<Long> inAlbumIds = new HashSet<>(jdbc.sql("""
+                        SELECT photo_id FROM photo_project
+                        WHERE project_id = :projectId AND photo_id IN (:photoIds)
+                        """)
+                .param("projectId", projectId)
+                .param("photoIds", ids)
+                .query(Long.class).list());
+        List<PhotoEntity> ordered = new ArrayList<>(ids.size());
         for (Long photoId : ids) {
-            PhotoEntity photo = requireAlbumPhoto(projectId, photoId);
+            PhotoEntity photo = photoById.get(photoId);
+            if (photo == null) {
+                throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "图片不存在");
+            }
+            if (!inAlbumIds.contains(photoId)) {
+                throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "所选图片不在该选题中，请刷新后重试");
+            }
+            if (photo.getStatus() != PhotoStatus.AVAILABLE && photo.getStatus() != PhotoStatus.ARCHIVED) {
+                throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "图片当前不可选片");
+            }
+            ordered.add(photo);
+        }
+
+        List<PhotoService.TaggedPhoto> result = new ArrayList<>(ordered.size());
+        LocalDateTime now = LocalDateTime.now();
+        for (PhotoEntity photo : ordered) {
             List<String> existing = PhotoTags.parse(photo.getTagsJson());
             Set<String> merged = new LinkedHashSet<>(existing);
             remove.forEach(merged::remove);
@@ -164,7 +193,7 @@ public class ProjectSelectionService {
             // 之后的 selectById 会读到改之前的标签。只写 tags_json 一列，版本条件手写。
             int updated = photoMapper.update(null, Wrappers.<PhotoEntity>lambdaUpdate()
                     .set(PhotoEntity::getTagsJson, PhotoTags.toJson(next))
-                    .set(PhotoEntity::getUpdatedAt, LocalDateTime.now())
+                    .set(PhotoEntity::getUpdatedAt, now)
                     .setSql("version = version + 1")
                     .eq(PhotoEntity::getId, photo.getId())
                     .eq(PhotoEntity::getVersion, photo.getVersion()));
@@ -208,30 +237,35 @@ public class ProjectSelectionService {
      *
      * <p>没有任何筛选条件时按「不可用」标签清理，与引入筛选之前的行为一致（MCP 工具仍然这样调）。</p>
      */
-    @Transactional
     public CleanupResult cleanup(Long projectId, CleanupFilter requested, String expectedPlanToken,
                                  AuthenticatedUser user) {
-        ProjectEntity project = projects.requireManageableEventProject(projectId, user);
-        if (project.getStatus() != ProjectStatus.COMPLETED) {
-            throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
-                    "选题完成之后才能清理图片");
+        record DeletedBatch(List<PhotoEntity> deletedPhotos, int adoptedSkipped, CleanupFilter filter) {
         }
-        CleanupFilter filter = CleanupFilter.orDefault(requested);
-        CleanupCandidates candidates = candidates(projectId, filter);
-        if (expectedPlanToken != null && !expectedPlanToken.equals(planToken(candidates.deletable()))) {
-            throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
-                    "确认之后有图片的标签或采用状态发生了变化，请重新预览后再删除");
-        }
-        int deleted = 0;
-        for (Long photoId : candidates.deletable()) {
-            PhotoEntity photo = photoMapper.selectById(photoId);
-            if (photo == null) continue;
-            photos.deleteForSelectionCleanup(photo);
-            deleted++;
-        }
+        DeletedBatch batch = transactions.execute(status -> {
+            ProjectEntity project = projects.requireManageableEventProject(projectId, user);
+            if (project.getStatus() != ProjectStatus.COMPLETED) {
+                throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
+                        "选题完成之后才能清理图片");
+            }
+            CleanupFilter filter = CleanupFilter.orDefault(requested);
+            CleanupCandidates candidates = candidates(projectId, filter);
+            if (expectedPlanToken != null && !expectedPlanToken.equals(planToken(candidates.deletable()))) {
+                throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
+                        "确认之后有图片的标签或采用状态发生了变化，请重新预览后再删除");
+            }
+            List<Long> deletableIds = candidates.deletable();
+            List<PhotoEntity> found = deletableIds.isEmpty() ? List.of() : photoMapper.selectByIds(deletableIds);
+            if (!found.isEmpty()) {
+                photoMapper.deleteByIds(found.stream().map(PhotoEntity::getId).toList());
+            }
+            return new DeletedBatch(found, candidates.adoptedSkipped(), filter);
+        });
+        // 事务提交并归还数据库连接后再并发清理对象存储文件，避免大批量清理长时间锁死连接池。
+        photos.deleteObjectsOf(batch.deletedPhotos());
+        int deleted = batch.deletedPhotos().size();
         log.info("活动选题清理完成: projectId={}, filter={}, deleted={}, skippedAdopted={}, operator={}",
-                projectId, filter, deleted, candidates.adoptedSkipped(), user.id());
-        return new CleanupResult(deleted, candidates.adoptedSkipped());
+                projectId, batch.filter(), deleted, batch.adoptedSkipped(), user.id());
+        return new CleanupResult(deleted, batch.adoptedSkipped());
     }
 
     /**

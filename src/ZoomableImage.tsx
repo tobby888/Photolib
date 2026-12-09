@@ -43,6 +43,9 @@ export default function ZoomableImage({ src, alt, refresh, resetKey, previewHint
   const [dragging, setDragging] = useState(false)
   const frameRef = useRef<HTMLDivElement>(null)
   const dragFrom = useRef<{ x: number; y: number } | null>(null)
+  const dragMeasureRef = useRef<{ viewport: { width: number; height: number }; content: { width: number; height: number } } | null>(null)
+  const dragPendingDeltaRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 })
+  const dragRafRef = useRef<number | null>(null)
   // 滚轮回调挂在原生监听上，拿不到最新的 state；用 ref 兜住当前值。
   const zoomRef = useRef(zoom)
   zoomRef.current = zoom
@@ -126,29 +129,52 @@ export default function ZoomableImage({ src, alt, refresh, resetKey, previewHint
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [zoomTo])
 
+  const flushDrag = useCallback(() => {
+    dragRafRef.current = null
+    const measured = dragMeasureRef.current
+    const delta = dragPendingDeltaRef.current
+    if (!measured || (delta.x === 0 && delta.y === 0)) return
+    dragPendingDeltaRef.current = { x: 0, y: 0 }
+    setZoom(current => panBy(current, delta, measured.viewport, measured.content))
+  }, [])
+
+  useEffect(() => () => {
+    if (dragRafRef.current !== null) window.cancelAnimationFrame(dragRafRef.current)
+  }, [])
+
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!isZoomed(zoom)) return
+    const measured = measure()
+    if (!measured) return
     try {
       event.currentTarget.setPointerCapture(event.pointerId)
     } catch {
       // 合成事件下可能没有这个 pointerId，拖动照常继续。
     }
+    dragMeasureRef.current = { viewport: measured.viewport, content: measured.content }
+    dragPendingDeltaRef.current = { x: 0, y: 0 }
     dragFrom.current = { x: event.clientX, y: event.clientY }
     setDragging(true)
   }
 
   const moveDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     const from = dragFrom.current
-    if (!from) return
-    const measured = measure()
-    if (!measured) return
-    const delta = { x: event.clientX - from.x, y: event.clientY - from.y }
+    if (!from || !dragMeasureRef.current) return
+    dragPendingDeltaRef.current.x += event.clientX - from.x
+    dragPendingDeltaRef.current.y += event.clientY - from.y
     dragFrom.current = { x: event.clientX, y: event.clientY }
-    setZoom(current => panBy(current, delta, measured.viewport, measured.content))
+    if (dragRafRef.current === null) {
+      dragRafRef.current = window.requestAnimationFrame(flushDrag)
+    }
   }
 
   const endDrag = () => {
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current)
+      flushDrag()
+    }
     dragFrom.current = null
+    dragMeasureRef.current = null
     setDragging(false)
   }
 

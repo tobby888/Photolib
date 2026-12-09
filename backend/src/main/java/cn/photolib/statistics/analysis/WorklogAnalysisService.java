@@ -71,18 +71,15 @@ public class WorklogAnalysisService {
         Map<String, Object> params = baseParams(request.from(), request.to(), principal);
         params.putAll(filter.params());
 
-        long count = jdbc.sql("SELECT COUNT(*) " + where).params(params).query(Long.class).single();
-        if (count > MAX_ROWS) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
-                    "符合条件的工时有 " + count + " 条，超过单次分析上限 " + MAX_ROWS + " 条，请缩小日期范围或增加条件");
-        }
+        // 直接 LIMIT MAX_ROWS + 1 拉取，正常情况省去一整遍 6 表 JOIN 的 SELECT COUNT(*)；
+        // 仅在真正超过上限时补查一次精确总数用于报错提示。
         List<Row> rows = jdbc.sql("""
                         SELECT w.id, w.work_date, w.member_student_id, w.member_name,
                                w.shooting_minutes, w.retouching_minutes, w.status,
                                w.request_id, r.title, p.id, COALESCE(w.custom_project_title, p.title),
                                r.campus_id, c.name,
                                w.user_id, u.display_name, w.remark, w.share_link_id, w.open_project_id
-                        """ + where + "ORDER BY w.work_date DESC, w.id DESC")
+                        """ + where + "ORDER BY w.work_date DESC, w.id DESC LIMIT " + (MAX_ROWS + 1))
                 .params(params)
                 .query((rs, n) -> new Row(rs.getLong(1), rs.getObject(2, LocalDate.class),
                         rs.getString(3), rs.getString(4), rs.getInt(5), rs.getInt(6), rs.getString(7),
@@ -90,6 +87,11 @@ public class WorklogAnalysisService {
                         rs.getObject(12, Long.class), rs.getString(13), rs.getLong(14), rs.getString(15),
                         rs.getString(16), rs.getObject(17, Long.class), rs.getObject(18, Long.class)))
                 .list();
+        if (rows.size() > MAX_ROWS) {
+            long count = jdbc.sql("SELECT COUNT(*) " + where).params(params).query(Long.class).single();
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                    "符合条件的工时有 " + count + " 条，超过单次分析上限 " + MAX_ROWS + " 条，请缩小日期范围或增加条件");
+        }
 
         Dimension groupBy = request.groupBy() == null ? Dimension.MEMBER : request.groupBy();
         Granularity granularity = resolve(request.granularity(), request.from(), request.to());

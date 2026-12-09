@@ -16,9 +16,10 @@ const appSourcePath = fileURLToPath(new URL('../src/App.tsx', import.meta.url))
 const adminShellSourcePath = fileURLToPath(new URL('../src/AdminShell.tsx', import.meta.url))
 const projectDetailSourcePath = fileURLToPath(new URL('../src/pages/ProjectDetailPage.tsx', import.meta.url))
 
-test('所有 liquidGL 预设都关闭持续高光动画与多余阴影层，控制分辨率与显存开销', () => {
+test('所有 liquidGL 预设都关闭持续高光、全局流体指针重绘与多余阴影层，控制分辨率与显存开销', () => {
   for (const [name, preset] of Object.entries(LIQUID_GLASS_PRESETS)) {
     assert.equal(preset.specular, false, `${name} 应关闭 specular，避免静止时每帧持续 GPU 重绘`)
+    assert.equal(preset.interaction, 'none', `${name} 应关闭 fluid 交互，避免鼠标在页面任意处移动触发全帧 GPU 重绘`)
     assert.equal(preset.shadow, false, `${name} 应关闭 liquidGL 内置 shadow DOM`)
     assert.equal(preset.reveal, 'none', `${name} 应采用即时切换，避免 1s 淡入闪烁`)
     assert.ok(

@@ -28,8 +28,8 @@ import { api, qs } from '../api'
 import { useAuth } from '../auth'
 import { DataState, PageTitle } from '../components'
 import { useLoad } from '../hooks'
-import MarkdownEditor from '../MarkdownEditor'
-import { markdownExcerpt } from '../MarkdownRenderer'
+import MarkdownEditor from '../LazyMarkdownEditor'
+import { markdownExcerpt } from '../markdownExcerpt'
 import RecruitmentFormEditor from '../RecruitmentFormEditor'
 import {
   EMPTY_RECRUITMENT_FORM,

@@ -5,12 +5,11 @@ import {
   ArrowLeftOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, FolderAddOutlined, LeftOutlined,
   RightOutlined, StarFilled, StarOutlined,
 } from '@ant-design/icons'
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { api, emptyPage, qs } from '../api'
 import { DataState, formatBytes, PageTitle, PhotoStatusTag } from '../components'
-import { ContentFitTable } from '../ContentFitTable'
 import { useAuth } from '../auth'
 import { useLoad, useRefreshOnResume } from '../hooks'
 import { hasPermission, isAdministrator } from '../permissions'
@@ -28,6 +27,15 @@ import { findPhotoNeighbors, pickEdgePhotoId } from '../photoNeighbors'
 import {
   neighborsInList, projectPhotoDetailPath, readProjectContext, readProjectNavState, rememberProjectAlbumFocus,
 } from '../projectPhotoContext'
+
+const ProjectPickerTable = lazy(() => import('../ProjectPickerTable'))
+
+/** 详情页连续翻「上一张 / 下一张」时复用同一屏图库列表，避免因路由重挂每翻一张都重拉整页 /photos。 */
+const LIBRARY_PAGE_CACHE_TTL_MS = 60_000
+let cachedLibraryPage: { key: string; at: number; data: PageData<Photo> } | null = null
+if (typeof window !== 'undefined') {
+  window.addEventListener('preview-generation-succeeded', () => { cachedLibraryPage = null })
+}
 import type { ProjectPhotoNavState } from '../projectPhotoContext'
 
 function isLinkedToProject(photo: Photo, projectId: EntityId) {
@@ -109,14 +117,23 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
   const libraryFilters = readPhotoLibraryFilters(new URLSearchParams(location.search))
   const libraryTagKey = JSON.stringify(libraryFilters.tags)
   const libraryPageParams = (page: number) => photoLibraryRequestParams(libraryFilters, { page, favoritesOnly })
+  const libraryPageCacheKey = JSON.stringify(libraryPageParams(libraryFilters.page))
   const { data: libraryPage } = useLoad(
-    () => projectContext
-      ? Promise.resolve(emptyPage<Photo>())
-      : api<PageData<Photo>>({ url: '/photos', params: libraryPageParams(libraryFilters.page) }),
+    async () => {
+      if (projectContext) return emptyPage<Photo>()
+      if (cachedLibraryPage && cachedLibraryPage.key === libraryPageCacheKey
+          && Date.now() - cachedLibraryPage.at < LIBRARY_PAGE_CACHE_TTL_MS) {
+        return cachedLibraryPage.data
+      }
+      const pageData = await api<PageData<Photo>>({ url: '/photos', params: libraryPageParams(libraryFilters.page) })
+      cachedLibraryPage = { key: libraryPageCacheKey, at: Date.now(), data: pageData }
+      return pageData
+    },
     emptyPage<Photo>(),
     [libraryFilters.page, libraryFilters.pageSize, libraryFilters.keyword, libraryFilters.status,
-      libraryTagKey, favoritesOnly, projectContext],
+      libraryTagKey, favoritesOnly, projectContext, libraryPageCacheKey],
   )
+  const photoAsList = useMemo(() => (photo ? [photo] : []), [photo])
   // 选题里的顺序优先用点进来时带的那一份（套过相册筛选）；直链或刷新丢了 state 时，
   // 退回按整个相册的顺序翻——和选题详情页不加筛选时看到的一样。
   const { data: fallbackProjectPhotoIds } = useLoad(async () => {
@@ -400,36 +417,22 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
             setProjectFilters({ page: 1, keyword })
           }} />
         {projectsError && <Typography.Text type="danger">项目加载失败：{projectsError}</Typography.Text>}
-        <ContentFitTable<Project> rowKey="id" size="small" loading={projectsLoading}
-          dataSource={activeProjects.items}
-          rowSelection={{
-            type: 'radio',
-            selectedRowKeys: selectedProjectId ? [selectedProjectId] : [],
-            onChange: keys => setSelectedProjectId(keys.length ? String(keys[0]) : null),
-            getCheckboxProps: project => ({
-              disabled: !!photo && isLinkedToProject(photo, project.id),
-              name: project.title,
-            }),
-          }}
-          pagination={{
-            current: activeProjects.page,
-            pageSize: activeProjects.pageSize,
-            total: activeProjects.total,
-            showSizeChanger: false,
-            onChange: page => {
-              setSelectedProjectId(null)
-              setProjectFilters(current => ({ ...current, page }))
-            },
-          }}
-          locale={{ emptyText: projectsError ? '暂时无法加载项目' : '没有匹配的进行中项目' }}
-          columns={[
-            { title: '选题项目', dataIndex: 'title', render: (title, project) =>
-              <div className="table-title"><strong>{title}</strong><span>项目 #{project.id}</span></div> },
-            { title: '关联状态', width: 130, render: (_, project) =>
-              photo && isLinkedToProject(photo, project.id)
-                ? <Tag color="blue">已关联</Tag>
-                : <Typography.Text type="secondary">可添加</Typography.Text> },
-          ]} />
+        <Suspense fallback={<div style={{ padding: '24px 0', textAlign: 'center' }}>正在加载项目列表…</div>}>
+          {projectPickerOpen && (
+            <ProjectPickerTable
+              loading={projectsLoading}
+              error={projectsError}
+              data={activeProjects}
+              photos={photoAsList}
+              selectedProjectId={selectedProjectId}
+              onSelectProject={setSelectedProjectId}
+              onPageChange={page => {
+                setSelectedProjectId(null)
+                setProjectFilters(current => ({ ...current, page }))
+              }}
+            />
+          )}
+        </Suspense>
       </Space>
     </Modal>
   </>

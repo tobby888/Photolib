@@ -146,9 +146,17 @@ export default function PhotoCropEditor({
   const crop = dragging ?? edits.crop
   const result = natural ? outputSize(natural.width, natural.height, { ...edits, crop }) : null
 
-  /** 指针位置 → 归一化裁切坐标。量的是画布本身，所以它在容器里怎么居中都不影响。 */
-  const pointToCrop = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const rect = canvasRef.current?.getBoundingClientRect()
+  const dragRectRef = useRef<DOMRect | null>(null)
+  const dragPendingCropRef = useRef<CropRect | null>(null)
+  const dragRafRef = useRef<number | null>(null)
+
+  useEffect(() => () => {
+    if (dragRafRef.current !== null) window.cancelAnimationFrame(dragRafRef.current)
+  }, [])
+
+  /** 指针位置 → 归一化裁切坐标。拖动开始时缓存画布 rect，避免每次 pointermove 强制同步重排。 */
+  const pointToCrop = (event: ReactPointerEvent<HTMLDivElement>, cachedRect?: DOMRect | null) => {
+    const rect = cachedRect ?? canvasRef.current?.getBoundingClientRect()
     if (!rect || !rect.width || !rect.height) return null
     return {
       x: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)),
@@ -158,8 +166,9 @@ export default function PhotoCropEditor({
 
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (saving || !natural) return
-    const point = pointToCrop(event)
-    if (!point) return
+    const rect = canvasRef.current?.getBoundingClientRect() ?? null
+    const point = pointToCrop(event, rect)
+    if (!point || !rect) return
     // 指针捕获只是让指针滑出画布之后还能继续收到 move；拿不到就照常拖，
     // 不要让整个裁切功能因为它抛异常而失效。
     try {
@@ -167,26 +176,43 @@ export default function PhotoCropEditor({
     } catch {
       // 某些浏览器/合成事件下没有这个 pointerId，忽略即可。
     }
+    dragRectRef.current = rect
     dragStart.current = point
-    setDragging({ x: point.x, y: point.y, width: 0, height: 0 })
+    const initial = { x: point.x, y: point.y, width: 0, height: 0 }
+    dragPendingCropRef.current = initial
+    setDragging(initial)
   }
 
   const moveDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     const origin = dragStart.current
     if (!origin) return
-    const point = pointToCrop(event)
+    const point = pointToCrop(event, dragRectRef.current)
     if (!point) return
-    setDragging({
+    dragPendingCropRef.current = {
       x: Math.min(origin.x, point.x),
       y: Math.min(origin.y, point.y),
       width: Math.abs(point.x - origin.x),
       height: Math.abs(point.y - origin.y),
-    })
+    }
+    if (dragRafRef.current === null) {
+      dragRafRef.current = window.requestAnimationFrame(() => {
+        dragRafRef.current = null
+        if (dragPendingCropRef.current) {
+          setDragging(dragPendingCropRef.current)
+        }
+      })
+    }
   }
 
   const endDrag = () => {
-    const pending = dragging
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current)
+      dragRafRef.current = null
+    }
+    const pending = dragPendingCropRef.current ?? dragging
     dragStart.current = null
+    dragRectRef.current = null
+    dragPendingCropRef.current = null
     setDragging(null)
     if (!pending) return
     // 只是点了一下（没拖出可用的框）就当成「取消裁切」，不要留下一个看不见的小方块。

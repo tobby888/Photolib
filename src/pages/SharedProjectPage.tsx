@@ -539,7 +539,8 @@ export default function SharedProjectPage() {
                   {photo.adopted && <div className="photo-badges"><Tag color="gold">已被引</Tag></div>}
                 </div>}
               >
-                <Typography.Title level={5} ellipsis>{photo.title || '未命名图片'}</Typography.Title>
+                <Typography.Title level={5} className="photo-card-line" title={photo.title || '未命名图片'}>
+                  {photo.title || '未命名图片'}</Typography.Title>
                 <div className="photo-card-tags">
                   {photo.tags?.length
                     ? photo.tags.map(tag => <Tag key={tag} variant="filled" className="clickable-tag"

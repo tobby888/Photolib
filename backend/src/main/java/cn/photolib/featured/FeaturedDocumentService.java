@@ -75,14 +75,24 @@ public class FeaturedDocumentService {
             log.warn("好图精选已不存在，跳过文档生成 collectionId={}", collectionId);
             return;
         }
+        java.nio.file.Path tempFile = null;
         try {
-            byte[] content = render(collection, collections.entriesForDocument(collectionId));
+            // 先流式落盘到临时文件再上传，避免 ByteArrayOutputStream + toByteArray() 在堆上复制两份大 Word 文档。
+            tempFile = java.nio.file.Files.createTempFile("photolib-featured-" + collectionId + "-", ".docx");
+            try (java.io.OutputStream out = new java.io.BufferedOutputStream(
+                    java.nio.file.Files.newOutputStream(tempFile))) {
+                renderToStream(collection, collections.entriesForDocument(collectionId), out);
+            }
+            long size = java.nio.file.Files.size(tempFile);
             String objectKey = "featured/" + collectionId + "/"
                     + FILE_STAMP.format(LocalDateTime.now()) + "-" + System.currentTimeMillis() + ".docx";
-            storage.put(objectKey, new ByteArrayInputStream(content), content.length,
-                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+            try (java.io.InputStream in = new java.io.BufferedInputStream(
+                    java.nio.file.Files.newInputStream(tempFile))) {
+                storage.put(objectKey, in, size,
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+            }
             if (!collections.finishDocument(collectionId, FeaturedDocumentStatus.READY, objectKey,
-                    (long) content.length, null)) {
+                    size, null)) {
                 // 另一次生成已经先写回了结果。删掉这次多余的对象，不要留孤儿。
                 log.info("好图精选文档结果已被其他任务写回，清理本次对象 collectionId={}", collectionId);
                 deleteQuietly(objectKey);
@@ -91,16 +101,31 @@ public class FeaturedDocumentService {
             log.error("好图精选文档生成失败 collectionId={}", collectionId, failure);
             collections.finishDocument(collectionId, FeaturedDocumentStatus.FAILED, null, null,
                     truncate(failure.getMessage()));
+        } finally {
+            if (tempFile != null) {
+                try {
+                    java.nio.file.Files.deleteIfExists(tempFile);
+                } catch (Exception ignored) {
+                    // 临时目录清理失败不影响结果。
+                }
+            }
         }
     }
 
     byte[] render(FeaturedCollectionEntity collection, List<FeaturedEntryEntity> entries) throws Exception {
+        try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            renderToStream(collection, entries, out);
+            return out.toByteArray();
+        }
+    }
+
+    private void renderToStream(FeaturedCollectionEntity collection, List<FeaturedEntryEntity> entries,
+                                java.io.OutputStream out) throws Exception {
         Map<Long, PhotoEntity> photos = collections
                 .photosForDocument(entries.stream().map(FeaturedEntryEntity::getPhotoId).distinct().toList())
                 .stream().collect(Collectors.toMap(PhotoEntity::getId, Function.identity(),
                         (left, right) -> left));
-        try (XWPFDocument document = new XWPFDocument();
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+        try (XWPFDocument document = new XWPFDocument()) {
             writeCover(document, collection, entries.size());
             if (entries.isEmpty()) {
                 paragraph(document, "本次精选没有收到任何投稿。", false, ParagraphAlignment.LEFT);
@@ -111,7 +136,6 @@ public class FeaturedDocumentService {
                 writeChapter(document, chapter.getKey(), chapter.getValue(), photos);
             }
             document.write(out);
-            return out.toByteArray();
         }
     }
 

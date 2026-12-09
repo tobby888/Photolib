@@ -32,7 +32,10 @@ public class LatencyStatsStore {
     private final Clock clock;
     private final PerformanceProperties properties;
 
-    private final Object lock = new Object();
+    /** 只保护内存 {@link #pending}，绝不在持此锁时做数据库 I/O，避免刷盘或读快照阻塞全站 HTTP 请求线程。 */
+    private final Object pendingLock = new Object();
+    /** 串行化落库与读快照，保证"已从内存取走、还没写进库"的瞬间读不到半截数据；锁定顺序恒为 ioLock -> pendingLock。 */
+    private final Object ioLock = new Object();
     private Map<Key, Entry> pending = new HashMap<>();
 
     public LatencyStatsStore(JdbcClient jdbc, Clock clock, PerformanceProperties properties) {
@@ -69,7 +72,7 @@ public class LatencyStatsStore {
         if (opKey == null) return;
         LocalDateTime hour = LocalDateTime.ofInstant(Instant.ofEpochMilli(atMillis), clock.getZone())
                 .truncatedTo(ChronoUnit.HOURS);
-        synchronized (lock) {
+        synchronized (pendingLock) {
             Entry entry = pending.computeIfAbsent(new Key(hour, kind, truncate(opKey, 255)),
                     key -> new Entry(label, module, new LatencyHistogram()));
             if (label != null) entry.label = label;
@@ -98,10 +101,13 @@ public class LatencyStatsStore {
     }
 
     public void flush() {
-        synchronized (lock) {
-            if (pending.isEmpty()) return;
-            Map<Key, Entry> batch = pending;
-            pending = new HashMap<>();
+        synchronized (ioLock) {
+            Map<Key, Entry> batch;
+            synchronized (pendingLock) {
+                if (pending.isEmpty()) return;
+                batch = pending;
+                pending = new HashMap<>();
+            }
             Map<Key, Entry> unwritten = new HashMap<>(batch);
             try {
                 for (Map.Entry<Key, Entry> item : batch.entrySet()) {
@@ -110,12 +116,14 @@ public class LatencyStatsStore {
                 }
             } catch (RuntimeException failure) {
                 // 没写进去的放回内存，和这期间新记的合并，下轮再试。
-                unwritten.forEach((key, entry) -> pending.merge(key, entry, (fresh, old) -> {
-                    old.histogram.merge(fresh.histogram);
-                    if (fresh.label != null) old.label = fresh.label;
-                    if (fresh.module != null) old.module = fresh.module;
-                    return old;
-                }));
+                synchronized (pendingLock) {
+                    unwritten.forEach((key, entry) -> pending.merge(key, entry, (fresh, old) -> {
+                        old.histogram.merge(fresh.histogram);
+                        if (fresh.label != null) old.label = fresh.label;
+                        if (fresh.module != null) old.module = fresh.module;
+                        return old;
+                    }));
+                }
                 throw failure;
             }
         }
@@ -211,7 +219,7 @@ public class LatencyStatsStore {
 
     private List<Snapshot> snapshot(LocalDateTime from) {
         List<Snapshot> result = new ArrayList<>();
-        synchronized (lock) {
+        synchronized (ioLock) {
             List<Row> rows = jdbc.sql("""
                             SELECT id, kind, op_key, label, module, sample_count, error_count, total_micros,
                                    max_micros, buckets, hour_start
@@ -224,12 +232,14 @@ public class LatencyStatsStore {
                 result.add(new Snapshot(row.hourStart(), row.kind(), row.opKey(), row.label(), row.module(),
                         row.histogram()));
             }
-            pending.forEach((key, entry) -> {
-                if (!key.hour().isBefore(from)) {
-                    result.add(new Snapshot(key.hour(), key.kind(), key.opKey(), entry.label, entry.module,
-                            entry.histogram.copy()));
-                }
-            });
+            synchronized (pendingLock) {
+                pending.forEach((key, entry) -> {
+                    if (!key.hour().isBefore(from)) {
+                        result.add(new Snapshot(key.hour(), key.kind(), key.opKey(), entry.label, entry.module,
+                                entry.histogram.copy()));
+                    }
+                });
+            }
         }
         return result;
     }

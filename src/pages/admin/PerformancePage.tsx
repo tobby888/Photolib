@@ -123,8 +123,28 @@ function LiveTab() {
 
   useEffect(() => {
     if (!auto) return
-    const timer = window.setInterval(() => { void refresh() }, LIVE_REFRESH_MS)
-    return () => window.clearInterval(timer)
+    let timer: number | undefined
+    const start = () => {
+      timer ??= window.setInterval(() => { void refresh() }, LIVE_REFRESH_MS)
+    }
+    const stop = () => {
+      if (timer !== undefined) window.clearInterval(timer)
+      timer = undefined
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stop()
+        return
+      }
+      void refresh()
+      start()
+    }
+    if (document.visibilityState !== 'hidden') start()
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      stop()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
   }, [auto, refresh])
 
   const preset = LIVE_WINDOWS.some(option => option.value === windowSeconds) && !custom ? windowSeconds : 'custom'

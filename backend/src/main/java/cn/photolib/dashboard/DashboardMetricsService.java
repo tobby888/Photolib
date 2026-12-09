@@ -4,6 +4,7 @@ import cn.photolib.dashboard.mapper.DashboardStatsMapper;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
@@ -34,6 +35,7 @@ public class DashboardMetricsService {
     private static final int TOP_ENDPOINTS = 20;
 
     private final DashboardStatsMapper stats;
+    private final JdbcClient jdbc;
     private final RequestMetrics requests;
     private final Clock clock;
 
@@ -62,15 +64,53 @@ public class DashboardMetricsService {
         LocalDateTime current = LocalDateTime.now(clock);
         LocalDate today = current.toLocalDate();
         LocalDateTime seriesStart = today.minusDays(DAILY_SERIES_DAYS - 1L).atStartOfDay();
+
+        // 合并同表多条计数为单次扫描条件聚合，减少对 app_user / photo / project 的重复全表或大范围扫描。
+        record UserSummary(long total, long enabled, long last7d, long last30d) {
+        }
+        UserSummary users = jdbc.sql("""
+                        SELECT COUNT(*),
+                               COALESCE(SUM(CASE WHEN enabled = TRUE THEN 1 ELSE 0 END), 0),
+                               COALESCE(SUM(CASE WHEN created_at >= :since7d THEN 1 ELSE 0 END), 0),
+                               COALESCE(SUM(CASE WHEN created_at >= :since30d THEN 1 ELSE 0 END), 0)
+                        FROM app_user
+                        WHERE deleted = FALSE
+                        """)
+                .param("since7d", today.minusDays(6).atStartOfDay())
+                .param("since30d", today.minusDays(29).atStartOfDay())
+                .query((rs, n) -> new UserSummary(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4)))
+                .single();
+
+        record PhotoSummary(long total, long bytes, long todayCount) {
+        }
+        PhotoSummary photos = jdbc.sql("""
+                        SELECT COUNT(*),
+                               COALESCE(SUM(size), 0),
+                               COALESCE(SUM(CASE WHEN created_at >= :todayStart THEN 1 ELSE 0 END), 0)
+                        FROM photo
+                        WHERE deleted = FALSE AND status = 'AVAILABLE'
+                        """)
+                .param("todayStart", today.atStartOfDay())
+                .query((rs, n) -> new PhotoSummary(rs.getLong(1), rs.getLong(2), rs.getLong(3)))
+                .single();
+
+        record ProjectSummary(long total, long active) {
+        }
+        ProjectSummary projects = jdbc.sql("""
+                        SELECT COUNT(*),
+                               COALESCE(SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END), 0)
+                        FROM project
+                        WHERE deleted = FALSE
+                        """)
+                .query((rs, n) -> new ProjectSummary(rs.getLong(1), rs.getLong(2)))
+                .single();
+
         cached = new BusinessStats(
                 now,
-                new UserStats(stats.countUsers(), stats.countEnabledUsers(),
-                        stats.countUsersCreatedSince(today.minusDays(6).atStartOfDay()),
-                        stats.countUsersCreatedSince(today.minusDays(29).atStartOfDay()),
+                new UserStats(users.total(), users.enabled(), users.last7d(), users.last30d(),
                         stats.countPendingRegistrations(), stats.countLiveSessions(current)),
-                new ContentStats(stats.countPhotos(), stats.sumPhotoBytes(),
-                        stats.countPhotosCreatedSince(today.atStartOfDay()),
-                        stats.countProjects(), stats.countActiveProjects(), stats.countOpenRequests(),
+                new ContentStats(photos.total(), photos.bytes(), photos.todayCount(),
+                        projects.total(), projects.active(), stats.countOpenRequests(),
                         stats.countUnresolvedAlerts()),
                 daily(stats.dailyUsers(seriesStart), today),
                 daily(stats.dailyPhotos(seriesStart), today));

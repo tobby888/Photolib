@@ -174,8 +174,82 @@ public class SettlementStatementService {
     }
 
     public Recipient recipient(long userId, LocalDate from, LocalDate to) {
-        return recipients(from, to).stream().filter(r -> r.userId() == userId).findFirst()
+        validateRange(from, to);
+        record AccountInfo(long id, String username, String displayName, String email, String campusName,
+                           String groupName) {
+        }
+        AccountInfo account = jdbc.sql("""
+                        SELECT u.id, u.username, TRIM(u.display_name), u.email, c.name, g.name
+                        FROM app_user u
+                        LEFT JOIN campus c ON c.id = u.campus_id
+                        LEFT JOIN permission_group g ON g.id = u.permission_group_id
+                        WHERE u.id = :userId AND u.deleted = 0 AND u.enabled = TRUE
+                        """)
+                .param("userId", userId)
+                .query((rs, n) -> new AccountInfo(rs.getLong(1), rs.getString(2), rs.getString(3),
+                        blankToNull(rs.getString(4)), rs.getString(5), rs.getString(6)))
+                .optional()
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "账号不存在或已停用"));
+
+        String name = account.displayName();
+        LocalDate toExclusive = to.plusDays(1);
+        record WorklogCounts(int cnt, int confirmedMinutes, int pendingCount, int rejectedCount) {
+        }
+        WorklogCounts wl = jdbc.sql("""
+                        SELECT COUNT(*),
+                               COALESCE(SUM(CASE WHEN w.status='CONFIRMED' THEN w.shooting_minutes + w.retouching_minutes ELSE 0 END), 0),
+                               COALESCE(SUM(CASE WHEN w.status='SUBMITTED' THEN 1 ELSE 0 END), 0),
+                               COALESCE(SUM(CASE WHEN w.status='REJECTED' THEN 1 ELSE 0 END), 0)
+                        FROM worklog w
+                        %1$s
+                        WHERE w.deleted=0 AND w.status<>'DRAFT' AND TRIM(w.member_name)=:name AND %2$s
+                        """.formatted(WorklogProjectSql.joins(), WorklogProjectSql.settled()))
+                .param("name", name).param("fromDate", from).param("toExclusive", toExclusive)
+                .query((rs, n) -> new WorklogCounts(rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getInt(4)))
+                .single();
+
+        record AdoptionCounts(int photos, int adoptions) {
+        }
+        AdoptionCounts ad = jdbc.sql("""
+                        SELECT COUNT(DISTINCT a.photo_id), COUNT(*)
+                        FROM adoption a JOIN project p ON p.id=a.project_id
+                        WHERE a.deleted=0 AND TRIM(a.photographer_name)=:name AND %1$s
+                        """.formatted(SETTLED_PROJECT))
+                .param("name", name).param("fromDate", from).param("toExclusive", toExclusive)
+                .query((rs, n) -> new AdoptionCounts(rs.getInt(1), rs.getInt(2)))
+                .single();
+
+        record UploadCounts(int photos, int projects, int ongoingPhotos, int ongoingProjects) {
+        }
+        UploadCounts up = jdbc.sql("""
+                        SELECT COALESCE(SUM(y.ended), 0),
+                               COUNT(DISTINCT CASE WHEN y.ended=1 THEN y.project_id END),
+                               COALESCE(SUM(1 - y.ended), 0),
+                               COUNT(DISTINCT CASE WHEN y.ended=0 THEN y.project_id END)
+                        FROM (
+                            SELECT p.id AS project_id,
+                                   CASE WHEN %1$s THEN 1 ELSE 0 END AS ended
+                            FROM (%3$s) x
+                            JOIN project p ON p.id=x.project_id
+                            WHERE %2$s
+                        ) y
+                        """.formatted(SETTLED_PROJECT, PARTICIPATION,
+                        projectPhotos(UPLOADED_PHOTO + " AND TRIM(ph.photographer_name)=:name")))
+                .param("name", name).param("fromDate", from).param("toExclusive", toExclusive)
+                .query((rs, n) -> new UploadCounts(rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getInt(4)))
+                .single();
+
+        int sameNameCount = jdbc.sql("""
+                        SELECT COUNT(*) FROM app_user
+                        WHERE deleted=0 AND enabled=TRUE AND TRIM(display_name)=:name
+                        """)
+                .param("name", name).query(Integer.class).single();
+
+        return new Recipient(account.id(), account.username(), account.displayName(), account.email(),
+                account.campusName(), account.groupName(),
+                wl.cnt(), wl.confirmedMinutes(), wl.pendingCount(), wl.rejectedCount(),
+                ad.photos(), ad.adoptions(), Math.max(0, sameNameCount - 1),
+                up.photos(), up.projects(), up.ongoingPhotos(), up.ongoingProjects());
     }
 
     /** 某个账号的清算单明细。调用方负责先确认这个账号能收（有邮箱、不重名）。 */

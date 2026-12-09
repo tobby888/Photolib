@@ -336,11 +336,27 @@ public class StatisticsService {
                 """).param("p", projectId == null ? 0L : projectId)
                 .param("campusScoped", campusScoped).param("campusIds", scopedIds)
                 .query(Long.class).single();
-        List<MemberStatistics> members = members(from, to, projectId, null, null, allowedCampusIds);
-        long shooting = members.stream().mapToLong(MemberStatistics::shootingMinutes).sum();
-        long retouching = members.stream().mapToLong(MemberStatistics::retouchingMinutes).sum();
+        record WorklogMinutes(long shooting, long retouching) {
+        }
+        WorklogMinutes minutes = jdbc.sql("""
+                        SELECT COALESCE(SUM(w.shooting_minutes), 0),
+                               COALESCE(SUM(w.retouching_minutes), 0)
+                        FROM worklog w
+                        %1$s
+                        WHERE w.deleted=0 AND w.status='CONFIRMED' AND %2$s
+                          AND (:projectId=0 OR p.id=:projectId)
+                          AND (:campusScoped=FALSE OR r.campus_id IN (:campusIds))
+                        """.formatted(WorklogProjectSql.joins(), WorklogProjectSql.settled()))
+                .param("fromDate", from == null ? LocalDate.of(1900, 1, 1) : from)
+                .param("toExclusive", to == null ? LocalDate.of(3000, 1, 1) : to.plusDays(1))
+                .param("projectId", projectId == null ? 0L : projectId)
+                .param("campusScoped", campusScoped)
+                .param("campusIds", scopedIds)
+                .query((rs, n) -> new WorklogMinutes(rs.getLong(1), rs.getLong(2)))
+                .single();
         return Map.of("projects", projects, "requests", requests, "photos", photos,
-                "adoptions", adoptions, "shootingMinutes", shooting, "retouchingMinutes", retouching);
+                "adoptions", adoptions, "shootingMinutes", minutes.shooting(),
+                "retouchingMinutes", minutes.retouching());
     }
 
     /**

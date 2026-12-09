@@ -5,7 +5,7 @@ import {
   AppstoreOutlined, ArrowLeftOutlined, BlockOutlined, CheckCircleOutlined, CloseOutlined, CompressOutlined,
   ExpandOutlined, FullscreenOutlined, LeftOutlined, PictureOutlined, RightOutlined, ScissorOutlined, StopOutlined,
 } from '@ant-design/icons'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate, useParams } from 'react-router-dom'
 import dayjs from 'dayjs'
@@ -51,6 +51,37 @@ function matchesFilter(photo: SelectionPhoto, filter: SelectionFilter) {
   if (filter === 'PENDING') return !dropped && !picked
   return true
 }
+
+const SelectionThumb = memo(function SelectionThumb({
+  photo, index, current, quality, onSelect, onOpenSingle, onRefreshImageUrl,
+}: {
+  photo: SelectionPhoto
+  index: number
+  current: boolean
+  quality: QualityMode
+  onSelect: (id: string) => void
+  onOpenSingle: (id: string) => void
+  onRefreshImageUrl: (id: string) => Promise<string | undefined>
+}) {
+  const dropped = isDeprecated(photo.tags)
+  const src = quality === 'original' ? photo.imageUrl : photo.thumbnailUrl
+  const photoId = String(photo.id)
+  return <button type="button" data-photo-id={photo.id}
+    className={`selection-thumb${current ? ' is-current' : ''}${dropped ? ' is-dropped' : ''}`}
+    onClick={() => onSelect(photoId)}
+    onDoubleClick={() => onOpenSingle(photoId)}
+    aria-current={current ? 'true' : undefined}
+    aria-label={`第 ${index + 1} 张：${photo.title || '未命名图片'}`}>
+    {src
+      ? <PreviewPhotoImg src={src} alt={photo.title || '选片图片'} loading="lazy" decoding="async"
+          refresh={() => onRefreshImageUrl(photoId)} />
+      : <span className="selection-thumb-empty">无预览</span>}
+    <span className="selection-thumb-index">{index + 1}</span>
+    {!!photo.tags.length && <span className="selection-thumb-mark">
+      {dropped ? <StopOutlined /> : <CheckCircleOutlined />}
+    </span>}
+  </button>
+})
 
 /**
  * 选题的选片工作台（issue #94；创作选题也用这一页，只是结束时不清理图片）。
@@ -98,20 +129,29 @@ export default function PhotoSelectionPage() {
 
   const { data: project, loading, error, reload, refresh } = useLoad(
     async () => {
-      const detail = await api<Project>({ url: `/projects/${projectId}` })
       // 重取已经加载过的那几页，而不是退回第一页：`useRefreshOnResume` 会在页面切回
       // 前台时静默跑这个 loader（为的是换一批新的签名地址），而选片的人可能已经翻到
       // 第 400 张——把他扔回第 1 张，比过期的图片地址更让人火大。
+      // 首屏将选题详情与第 1 页并行发起，恢复多页时并发重取，避免串行瀑布流。
       const pages = Math.max(1, loadedPagesRef.current)
+      const [detail, ...pageResults] = await Promise.all([
+        api<Project>({ url: `/projects/${projectId}` }),
+        ...Array.from({ length: pages }, (_, idx) => api<PageData<SelectionPhoto>>({
+          url: `/projects/${projectId}/selection/photos`,
+          params: { page: idx + 1, pageSize: PAGE_SIZE },
+        })),
+      ])
+      const seen = new Set<string>()
       const loaded: SelectionPhoto[] = []
       let latestTotal = 0
-      for (let page = 1; page <= pages; page += 1) {
-        const result = await api<PageData<SelectionPhoto>>({
-          url: `/projects/${projectId}/selection/photos`,
-          params: { page, pageSize: PAGE_SIZE },
-        })
-        loaded.push(...result.items)
+      for (const result of pageResults) {
         latestTotal = result.total
+        for (const item of result.items) {
+          const key = String(item.id)
+          if (seen.has(key)) continue
+          seen.add(key)
+          loaded.push(item)
+        }
         if (loaded.length >= result.total) break
       }
       setPhotos(loaded)
@@ -169,7 +209,25 @@ export default function PhotoSelectionPage() {
     () => freeTagging ? usedTags : project?.tags || [],
     [freeTagging, project?.tags, usedTags])
   const [newTag, setNewTag] = useState('')
-  const decided = photos.filter(photo => photo.tags.length > 0).length
+  const selectionStats = useMemo(() => {
+    let decidedCount = 0
+    let pendingCount = 0
+    let pickedCount = 0
+    let droppedCount = 0
+    for (const photo of photos) {
+      if (photo.tags.length > 0) decidedCount += 1
+      const dropped = isDeprecated(photo.tags)
+      const picked = photo.tags.some(tag => tag.toLowerCase() !== DEPRECATED_TAG)
+      if (dropped) droppedCount += 1
+      else if (picked) pickedCount += 1
+      else pendingCount += 1
+    }
+    return {
+      decided: decidedCount,
+      counts: { ALL: photos.length, PENDING: pendingCount, PICKED: pickedCount, DROPPED: droppedCount },
+    }
+  }, [photos])
+  const decided = selectionStats.decided
 
   // 翻到接近末尾就把下一页续上，不用用户自己去点「加载更多」。
   useEffect(() => {
@@ -309,14 +367,20 @@ export default function PhotoSelectionPage() {
     }
   }
 
-  const refreshImageUrl = async (photoId: string) => {
+  const refreshImageUrl = useCallback(async (photoId: string) => {
     const fresh = await api<{ downloadUrl: string }>({
       url: `/projects/${projectId}/selection/photos/${photoId}/image-url`,
     })
     setPhotos(current => current.map(photo => photo.id === photoId
       ? { ...photo, imageUrl: fresh.downloadUrl } : photo))
     return fresh.downloadUrl
-  }
+  }, [projectId])
+
+  const selectThumb = useCallback((id: string) => setActiveId(id), [])
+  const openThumbSingle = useCallback((id: string) => {
+    setActiveId(id)
+    setView('single')
+  }, [])
 
   const stageSrc = active ? (quality === 'original' ? active.imageUrl : active.thumbnailUrl) : undefined
   const editable = project?.status === 'ACTIVE'
@@ -324,28 +388,20 @@ export default function PhotoSelectionPage() {
   /*
     缩略图在「逐张」的左列和「网格」里长得不一样（尺寸、排布由 CSS 决定），
     但行为完全一致：点一下选中、双击进逐张细看、当前这张描深色边、
-    打过标签的角上挂个记号。所以只写一份。
+    打过标签的角上挂个记号。独立 memo 组件确保翻图只重渲染新旧两张。
   */
-  const renderThumb = (photo: SelectionPhoto, index: number) => {
-    const dropped = isDeprecated(photo.tags)
-    const current = !!active && String(photo.id) === String(active.id)
-    const src = quality === 'original' ? photo.imageUrl : photo.thumbnailUrl
-    return <button type="button" key={photo.id} data-photo-id={photo.id}
-      className={`selection-thumb${current ? ' is-current' : ''}${dropped ? ' is-dropped' : ''}`}
-      onClick={() => setActiveId(photo.id as string)}
-      onDoubleClick={() => { setActiveId(photo.id as string); setView('single') }}
-      aria-current={current ? 'true' : undefined}
-      aria-label={`第 ${index + 1} 张：${photo.title || '未命名图片'}`}>
-      {src
-        ? <PreviewPhotoImg src={src} alt={photo.title || '选片图片'} loading="lazy" decoding="async"
-            refresh={() => refreshImageUrl(photo.id as string)} />
-        : <span className="selection-thumb-empty">无预览</span>}
-      <span className="selection-thumb-index">{index + 1}</span>
-      {!!photo.tags.length && <span className="selection-thumb-mark">
-        {dropped ? <StopOutlined /> : <CheckCircleOutlined />}
-      </span>}
-    </button>
-  }
+  const renderThumb = (photo: SelectionPhoto, index: number) => (
+    <SelectionThumb
+      key={photo.id}
+      photo={photo}
+      index={index}
+      current={!!active && String(photo.id) === String(active.id)}
+      quality={quality}
+      onSelect={selectThumb}
+      onOpenSingle={openThumbSingle}
+      onRefreshImageUrl={refreshImageUrl}
+    />
+  )
 
   const renderTagRow = (photo: SelectionPhoto) => <>
     <div className="selection-tag-row">
@@ -482,7 +538,7 @@ export default function PhotoSelectionPage() {
           <Segmented<SelectionFilter> value={filter} onChange={setFilter}
             options={filterOptions.map(option => ({
               value: option.value,
-              label: `${option.label}（${photos.filter(p => matchesFilter(p, option.value)).length}）`,
+              label: `${option.label}（${selectionStats.counts[option.value]}）`,
             }))} />
           <Tooltip title="逐张：左边缩略图列 + 右边大图，适合细看；网格：整墙小图，适合快速扫一遍">
             <Segmented<ViewMode> value={view} onChange={setView} options={[
@@ -506,7 +562,7 @@ export default function PhotoSelectionPage() {
         不会打断手上的活；网格里点一下是选中（不是跳走），双击才进逐张细看。
       */}
       <div className={`selection-workspace view-${view}`}>
-        {view === 'single' && <aside className="selection-filmstrip" ref={browserRef}>
+        {view === 'single' && !focusOpen && <aside className="selection-filmstrip" ref={browserRef}>
           {visible.map((photo, index) => renderThumb(photo, index))}
           {photos.length < total && <div className="selection-filmstrip-more">
             <Button type="link" loading={loadingMore} onClick={() => void loadMore()}>
@@ -518,7 +574,7 @@ export default function PhotoSelectionPage() {
         </aside>}
 
         <section className="selection-stage">
-          {view === 'grid' && <>
+          {view === 'grid' && !focusOpen && <>
             <div className="selection-grid" ref={browserRef}>
               {visible.map((photo, index) => renderThumb(photo, index))}
               {!visible.length && <div className="empty-state">

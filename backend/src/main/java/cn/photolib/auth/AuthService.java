@@ -11,11 +11,14 @@ import cn.photolib.user.mapper.UserMapper;
 import cn.photolib.user.model.UserEntity;
 import cn.photolib.user.UserAvatarService;
 import cn.photolib.permission.PermissionGroupService;
+import cn.photolib.user.model.UserRole;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -37,22 +40,30 @@ public class AuthService {
     private final AuthProperties properties;
     private final PermissionGroupService permissionGroups;
     private final MfaService mfa;
+    private final JdbcClient jdbc;
 
     @Autowired
     public AuthService(UserMapper userMapper, AuthSessionMapper sessionMapper,
                        PasswordEncoder passwordEncoder, AuthProperties properties,
-                       PermissionGroupService permissionGroups, MfaService mfa) {
+                       PermissionGroupService permissionGroups, MfaService mfa, JdbcClient jdbc) {
         this.userMapper = userMapper;
         this.sessionMapper = sessionMapper;
         this.passwordEncoder = passwordEncoder;
         this.properties = properties;
         this.permissionGroups = permissionGroups;
         this.mfa = mfa;
+        this.jdbc = jdbc;
+    }
+
+    public AuthService(UserMapper userMapper, AuthSessionMapper sessionMapper,
+                       PasswordEncoder passwordEncoder, AuthProperties properties,
+                       PermissionGroupService permissionGroups, MfaService mfa) {
+        this(userMapper, sessionMapper, passwordEncoder, properties, permissionGroups, mfa, null);
     }
 
     public AuthService(UserMapper userMapper, AuthSessionMapper sessionMapper,
                        PasswordEncoder passwordEncoder, AuthProperties properties) {
-        this(userMapper, sessionMapper, passwordEncoder, properties, null, null);
+        this(userMapper, sessionMapper, passwordEncoder, properties, null, null, null);
     }
 
     /**
@@ -198,8 +209,12 @@ public class AuthService {
     }
 
     public SessionAuthentication authenticate(String rawAccessToken) {
+        String tokenHash = TokenSupport.hash(rawAccessToken);
+        if (jdbc != null && permissionGroups != null) {
+            return authenticateFast(tokenHash);
+        }
         AuthSessionEntity session = sessionMapper.selectOne(Wrappers.<AuthSessionEntity>lambdaQuery()
-                .eq(AuthSessionEntity::getAccessTokenHash, TokenSupport.hash(rawAccessToken)));
+                .eq(AuthSessionEntity::getAccessTokenHash, tokenHash));
         LocalDateTime now = LocalDateTime.now();
         if (session == null || session.getRevokedAt() != null || !session.getAccessExpiresAt().isAfter(now)
                 || !session.getIdleExpiresAt().isAfter(now)) {
@@ -209,6 +224,95 @@ public class AuthService {
         AuthenticatedUser principal = toPrincipal(user);
         if (!secondFactorSatisfied(principal, session)) return null;
         return new SessionAuthentication(session.getId(), principal, renewalDue(session.getIdleExpiresAt(), now));
+    }
+
+    /**
+     * 单条 SQL 合并鉴权路径所需的会话、账号、两步验证开关/绑定状态和校区权限列表，
+     * 将每个带令牌 API 请求的公共鉴权往返从 4 次串行 SQL 压为 1 次，且不缓存安全开关，保持实时强一致。
+     */
+    private SessionAuthentication authenticateFast(String tokenHash) {
+        record AuthRow(Long sessionId, LocalDateTime accessExpiresAt, LocalDateTime idleExpiresAt,
+                       LocalDateTime revokedAt, Boolean mfaVerified, Long userId, String username,
+                       String displayName, String role, Long campusId, Long permissionGroupId,
+                       Boolean enabled, Boolean mustChangePassword, String avatarObjectKey, Integer version,
+                       boolean mfaEnabled, boolean mfaEnrolled, String campusIdsCsv) {
+        }
+        AuthRow row = jdbc.sql("""
+                        SELECT s.id AS session_id, s.access_expires_at, s.idle_expires_at, s.revoked_at, s.mfa_verified,
+                               u.id AS user_id, u.username, u.display_name, u.role, u.campus_id, u.permission_group_id,
+                               u.enabled, u.must_change_password, u.avatar_object_key, u.version,
+                               (SELECT enabled FROM mfa_setting WHERE id = 1) AS mfa_enabled,
+                               EXISTS (SELECT 1 FROM mfa_device d
+                                       WHERE d.user_id = s.user_id AND d.confirmed_at IS NOT NULL) AS mfa_enrolled,
+                               (SELECT GROUP_CONCAT(ucp.campus_id ORDER BY ucp.campus_id SEPARATOR ',')
+                                FROM user_campus_permission ucp WHERE ucp.user_id = s.user_id) AS campus_ids_csv
+                        FROM auth_session s
+                        LEFT JOIN app_user u ON u.id = s.user_id AND u.deleted = FALSE
+                        WHERE s.access_token_hash = :tokenHash
+                        """)
+                .param("tokenHash", tokenHash)
+                .query((rs, n) -> new AuthRow(
+                        rs.getLong("session_id"),
+                        rs.getObject("access_expires_at", LocalDateTime.class),
+                        rs.getObject("idle_expires_at", LocalDateTime.class),
+                        rs.getObject("revoked_at", LocalDateTime.class),
+                        rs.getObject("mfa_verified", Boolean.class),
+                        rs.getObject("user_id", Long.class),
+                        rs.getString("username"),
+                        rs.getString("display_name"),
+                        rs.getString("role"),
+                        rs.getObject("campus_id", Long.class),
+                        rs.getObject("permission_group_id", Long.class),
+                        rs.getObject("enabled", Boolean.class),
+                        rs.getObject("must_change_password", Boolean.class),
+                        rs.getString("avatar_object_key"),
+                        rs.getObject("version", Integer.class),
+                        rs.getBoolean("mfa_enabled"),
+                        rs.getBoolean("mfa_enrolled"),
+                        rs.getString("campus_ids_csv")))
+                .optional().orElse(null);
+        LocalDateTime now = LocalDateTime.now();
+        if (row == null || row.revokedAt() != null || !row.accessExpiresAt().isAfter(now)
+                || !row.idleExpiresAt().isAfter(now)) {
+            return null;
+        }
+        if (row.userId() == null || !Boolean.TRUE.equals(row.enabled())) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "用户已停用");
+        }
+        UserEntity user = new UserEntity();
+        user.setId(row.userId());
+        user.setUsername(row.username());
+        user.setDisplayName(row.displayName());
+        if (row.role() != null) {
+            user.setRole(UserRole.valueOf(row.role()));
+        }
+        user.setCampusId(row.campusId());
+        user.setPermissionGroupId(row.permissionGroupId());
+        user.setEnabled(row.enabled());
+        user.setMustChangePassword(row.mustChangePassword());
+        user.setAvatarObjectKey(row.avatarObjectKey());
+        user.setVersion(row.version());
+
+        Set<Long> campusIds = parseCampusIdsCsv(row.campusIdsCsv());
+        AuthenticatedUser principal = permissionGroups.toPrincipal(
+                user, campusIds, row.mfaEnabled(), row.mfaEnrolled());
+        AuthSessionEntity session = new AuthSessionEntity();
+        session.setId(row.sessionId());
+        session.setMfaVerified(row.mfaVerified());
+        if (!secondFactorSatisfied(principal, session)) return null;
+        return new SessionAuthentication(row.sessionId(), principal, renewalDue(row.idleExpiresAt(), now));
+    }
+
+    private static Set<Long> parseCampusIdsCsv(String csv) {
+        Set<Long> result = new LinkedHashSet<>();
+        if (!StringUtils.hasText(csv)) return result;
+        for (String part : csv.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                result.add(Long.valueOf(trimmed));
+            }
+        }
+        return result;
     }
 
     /**

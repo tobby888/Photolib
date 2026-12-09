@@ -116,27 +116,15 @@ function BrandCopy({ title, slogan }: Pick<BrandingSettings, 'title' | 'slogan'>
   </div>
 }
 
-function Shell() {
-  const { user, logout } = useAuth()
-  const { message } = AntApp.useApp()
+const notificationLoading = <div className="notification-panel notification-loading">正在加载消息…</div>
+
+function ShellNotificationBell({ shellPollingEnabled }: { shellPollingEnabled: boolean }) {
   const navigate = useNavigate()
-  const location = useLocation()
-  const screens = Grid.useBreakpoint()
-  const [collapsed, setCollapsed] = useState(false)
-  const branding = useBranding()
   // 列表只在铃铛面板打开时才取；在此之前是 null，面板显示"正在加载"而不是"暂无消息"。
   const [notifications, setNotifications] = useState<Notification[] | null>(null)
   const [unreadCount, setUnreadCount] = useState(0)
   const [notificationOpen, setNotificationOpen] = useState(false)
-  const [avatarSettingsOpen, setAvatarSettingsOpen] = useState(false)
-  const [shortcutSettingsOpen, setShortcutSettingsOpen] = useState(false)
-  const [twoFactorOpen, setTwoFactorOpen] = useState(false)
-  const [previewStatus, setPreviewStatus] = useState<PreviewGenerationStatus | null>(null)
-  const previousPreviewState = useRef<PreviewGenerationStatus['status'] | undefined>(undefined)
-  const mobile = !screens.md
-  useEffect(() => {
-    setCollapsed(mobile)
-  }, [mobile])
+
   const loadNotifications = async () => {
     try {
       const [items, unread] = await Promise.all([
@@ -157,10 +145,7 @@ function Shell() {
       // 同上：角标取不到就先保持原样。
     }
   }
-  // 未登录时外壳只是"马上跳登录页"的一层壳（早退发生在下面的 Navigate），但 Hook
-  // 已经跑过了：不挡住下面两个轮询，匿名访客每次落到外壳（首页，或路径式深链被
-  // 弹回来的那一下）都会去打需要鉴权的接口，连带触发一次注定失败的 /auth/refresh。
-  const shellPollingEnabled = !!user && user.dataScope !== 'NONE'
+
   // 轮询只为铃铛上的角标，所以只取未读数；整张列表等面板打开时再取（见 Popover 的 onOpenChange）。
   // 标签页在后台时停掉：一个人常常开着好几个标签页，看不见的角标没必要每 30 秒各问一次，
   // 切回来时立刻补一次。
@@ -190,6 +175,58 @@ function Shell() {
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [shellPollingEnabled])
+
+  const markRead = async (item: Notification) => {
+    if (!item.readAt) {
+      await api<void>({ method: 'post', url: `/notifications/${item.id}/read` })
+      setNotifications((current) => current?.map((value) =>
+        value.id === item.id ? { ...value, readAt: new Date().toISOString() } : value) ?? current)
+      setUnreadCount((count) => Math.max(0, count - 1))
+    }
+    const feedbackUrl = feedbackThreadUrl(item)
+    if (feedbackUrl) {
+      setNotificationOpen(false)
+      navigate(feedbackUrl)
+    } else if (item.contentHtml) {
+      setNotificationOpen(false)
+      navigate(`/notifications/${item.id}`)
+    } else if (item.actionUrl) {
+      setNotificationOpen(false)
+      navigate(item.actionUrl)
+    }
+  }
+  const markAllRead = async () => {
+    await api<void>({ method: 'post', url: '/notifications/read-all' })
+    setNotifications((current) => current?.map((item) => ({ ...item, readAt: item.readAt || new Date().toISOString() })) ?? current)
+    setUnreadCount(0)
+  }
+
+  return (
+    <Popover open={notificationOpen} onOpenChange={(open) => {
+      setNotificationOpen(open)
+      if (open) void loadNotifications()
+    }} trigger="click" placement="bottomRight" content={
+      // The element itself must stay truthy even while closed: antd keeps a popover with
+      // empty content shut, which would leave the bell dead until the panel loads.
+      <Suspense fallback={notificationLoading}>
+        {notificationOpen && (notifications
+          ? <NotificationPanel notifications={notifications} unreadCount={unreadCount}
+            onOpen={(item) => void markRead(item)} onMarkAllRead={() => void markAllRead()}
+            onViewAll={() => { setNotificationOpen(false); navigate('/notifications') }} />
+          : notificationLoading)}
+      </Suspense>}>
+      <Badge count={unreadCount} size="small" overflowCount={99} offset={[-2, 4]}>
+        <Button aria-label="消息通知" type="text" shape="circle" icon={<BellOutlined />} />
+      </Badge>
+    </Popover>
+  )
+}
+
+function PreviewGenerationBanner({ shellPollingEnabled }: { shellPollingEnabled: boolean }) {
+  const { message } = AntApp.useApp()
+  const [previewStatus, setPreviewStatus] = useState<PreviewGenerationStatus | null>(null)
+  const previousPreviewState = useRef<PreviewGenerationStatus['status'] | undefined>(undefined)
+
   useEffect(() => {
     if (!shellPollingEnabled) return
     let cancelled = false
@@ -217,32 +254,49 @@ function Shell() {
       if (timer !== undefined) window.clearTimeout(timer)
     }
   }, [message, shellPollingEnabled])
-  const markRead = async (item: Notification) => {
-    if (!item.readAt) {
-      await api<void>({ method: 'post', url: `/notifications/${item.id}/read` })
-      setNotifications((current) => current?.map((value) =>
-        value.id === item.id ? { ...value, readAt: new Date().toISOString() } : value) ?? current)
-      setUnreadCount((count) => Math.max(0, count - 1))
-    }
-    const feedbackUrl = feedbackThreadUrl(item)
-    if (feedbackUrl) {
-      setNotificationOpen(false)
-      navigate(feedbackUrl)
-    } else if (item.contentHtml) {
-      setNotificationOpen(false)
-      navigate(`/notifications/${item.id}`)
-    } else if (item.actionUrl) {
-      setNotificationOpen(false)
-      navigate(item.actionUrl)
-    }
+
+  if (previewStatus?.status === 'PENDING' || previewStatus?.status === 'GENERATING') {
+    return (
+      <Alert className="preview-generation-alert" type="info" showIcon
+        message="预览图正在后台生成"
+        description={<div>
+          <div>您可以正常使用系统；生成期间部分图片可能暂时没有预览图。</div>
+          {previewStatus.status === 'GENERATING' && previewStatus.total > 0 &&
+            <Progress size="small" percent={previewStatus.percentage}
+              format={() => `${previewStatus.processed}/${previewStatus.total}`} />}
+        </div>} />
+    )
   }
+  if (previewStatus?.status === 'FAILED') {
+    return (
+      <Alert className="preview-generation-alert" type="warning" showIcon
+        message={previewStatus.message} description={previewStatus.errorMessage} />
+    )
+  }
+  return null
+}
+
+function Shell() {
+  const { user, logout } = useAuth()
+  const { message } = AntApp.useApp()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const screens = Grid.useBreakpoint()
+  const [collapsed, setCollapsed] = useState(false)
+  const branding = useBranding()
+  const [avatarSettingsOpen, setAvatarSettingsOpen] = useState(false)
+  const [shortcutSettingsOpen, setShortcutSettingsOpen] = useState(false)
+  const [twoFactorOpen, setTwoFactorOpen] = useState(false)
+  const mobile = !screens.md
+  useEffect(() => {
+    setCollapsed(mobile)
+  }, [mobile])
+  // 未登录时外壳只是"马上跳登录页"的一层壳（早退发生在下面的 Navigate），但 Hook
+  // 已经跑过了：不挡住下面两个轮询，匿名访客每次落到外壳（首页，或路径式深链被
+  // 弹回来的那一下）都会去打需要鉴权的接口，连带触发一次注定失败的 /auth/refresh。
+  const shellPollingEnabled = !!user && user.dataScope !== 'NONE'
   // 原「系统管理」已经搬进独立的管理员面板；图库这边只留入口（顶栏按钮 + 头像菜单）。
   const isAdmin = user?.permissionGroupCode === 'ADMIN'
-  const markAllRead = async () => {
-    await api<void>({ method: 'post', url: '/notifications/read-all' })
-    setNotifications((current) => current?.map((item) => ({ ...item, readAt: item.readAt || new Date().toISOString() })) ?? current)
-    setUnreadCount(0)
-  }
   const nav = useMemo(() => {
     const common = [{ key: '/', icon: <DashboardOutlined />, label: '工作台' }]
     if (canViewProjects(user)) common.push(
@@ -308,7 +362,6 @@ function Shell() {
     : location.pathname.startsWith('/survey-responses/')
       ? '/surveys'
       : location.pathname === '/' ? '/' : `/${location.pathname.split('/')[1]}`
-  const notificationLoading = <div className="notification-panel notification-loading">正在加载消息…</div>
   return <Layout className="app-shell">
     <div className="app-shell-ambient" aria-hidden="true" />
     <Sider className="side-nav liquid-glass-host" width={236} collapsedWidth={mobile ? 0 : 72}
@@ -360,23 +413,7 @@ function Shell() {
             aria-label="进入管理员面板" onClick={() => navigate('/admin')}>
             {!mobile && '管理员面板'}
           </Button>}
-          <Popover open={notificationOpen} onOpenChange={(open) => {
-            setNotificationOpen(open)
-            if (open) void loadNotifications()
-          }} trigger="click" placement="bottomRight" content={
-            // The element itself must stay truthy even while closed: antd keeps a popover with
-            // empty content shut, which would leave the bell dead until the panel loads.
-            <Suspense fallback={notificationLoading}>
-              {notificationOpen && (notifications
-                ? <NotificationPanel notifications={notifications} unreadCount={unreadCount}
-                  onOpen={(item) => void markRead(item)} onMarkAllRead={() => void markAllRead()}
-                  onViewAll={() => { setNotificationOpen(false); navigate('/notifications') }} />
-                : notificationLoading)}
-            </Suspense>}>
-            <Badge count={unreadCount} size="small" overflowCount={99} offset={[-2, 4]}>
-              <Button aria-label="消息通知" type="text" shape="circle" icon={<BellOutlined />} />
-            </Badge>
-          </Popover>
+          <ShellNotificationBell shellPollingEnabled={shellPollingEnabled} />
           <Dropdown menu={{ items: [
             { key: 'profile', icon: <UserOutlined />, label: '个人头像', onClick: () => setAvatarSettingsOpen(true) },
             { key: 'shortcuts', icon: <KeyOutlined />, label: '图片快捷键', onClick: () => setShortcutSettingsOpen(true) },
@@ -397,18 +434,7 @@ function Shell() {
         </div>
       </Header>
       <Content className="content">
-        {(previewStatus?.status === 'PENDING' || previewStatus?.status === 'GENERATING') &&
-          <Alert className="preview-generation-alert" type="info" showIcon
-            message="预览图正在后台生成"
-            description={<div>
-              <div>您可以正常使用系统；生成期间部分图片可能暂时没有预览图。</div>
-              {previewStatus.status === 'GENERATING' && previewStatus.total > 0 &&
-                <Progress size="small" percent={previewStatus.percentage}
-                  format={() => `${previewStatus.processed}/${previewStatus.total}`} />}
-            </div>} />}
-        {previewStatus?.status === 'FAILED' &&
-          <Alert className="preview-generation-alert" type="warning" showIcon
-            message={previewStatus.message} description={previewStatus.errorMessage} />}
+        <PreviewGenerationBanner shellPollingEnabled={shellPollingEnabled} />
         <div className="route-stage" key={location.pathname}>
           <RouteErrorBoundary><Suspense fallback={<div className="route-loading">正在整理工作台…</div>}><Routes>
             <Route path="/" element={<DashboardPage />} />

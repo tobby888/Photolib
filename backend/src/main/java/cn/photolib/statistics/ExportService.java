@@ -79,7 +79,7 @@ public class ExportService {
     @Transactional
     public ExportJobEntity createPhotoZip(List<Long> photoIds, AuthenticatedUser user) {
         List<PhotoEntity> photos = requireZippablePhotos(photoIds);
-        if (photos.stream().anyMatch(photo -> !canDownload(photo, user))) {
+        if (!canDownloadAll(photos, user)) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "无权下载所选图片中的部分内容");
         }
         ExportJobEntity job = newJob("PHOTO_BATCH", user.id());
@@ -178,34 +178,68 @@ public class ExportService {
         return new JobView(job, url, expires);
     }
 
-    private boolean canDownload(PhotoEntity photo, AuthenticatedUser user) {
-        // 与 PhotoService.download 的逐张判断保持一致：打包下载不能比单张下载更宽，
-        // 也不能更窄（否则 ZIP 会静默漏掉用户在图库里看得见的图片）。
-        if (!user.canViewPhotoCampus(photo.getCampusId())) return false;
+    private boolean canDownloadAll(List<PhotoEntity> photos, AuthenticatedUser user) {
+        // 与 PhotoService.download 的逐张判断保持一致，同时将 N+1 权限检查合并为最多 2 条批量 IN 查询。
+        for (PhotoEntity photo : photos) {
+            if (!user.canViewPhotoCampus(photo.getCampusId())) return false;
+        }
         if (!user.seesOnlyOwnPhotos() && user.hasPermission(PermissionCode.PHOTO_DOWNLOAD)) {
             return true;
         }
-        boolean requestParticipant = photo.getRequestId() != null && (!user.isCampusScoped()
-                || jdbc.sql("""
-                        SELECT COUNT(*) FROM request_participant
-                        WHERE request_id=:requestId AND user_id=:userId
-                        """).param("requestId", photo.getRequestId()).param("userId", user.id())
-                        .query(Long.class).single() > 0);
-        boolean requestAllowed = requestParticipant
-                && user.hasPermission(PermissionCode.REQUEST_PHOTO_MANAGE);
-        boolean galleryAllowed = user.hasPermission(PermissionCode.PHOTO_DOWNLOAD)
-                && (!user.seesOnlyOwnPhotos() || photo.getUploadedBy().equals(user.id()));
-        boolean projectAllowed = user.hasPermission(PermissionCode.PROJECT_DOWNLOAD)
-                && jdbc.sql("""
-                        SELECT COUNT(*) FROM photo_project pp
-                        WHERE pp.photo_id=:photoId
-                          AND (:globalScope=TRUE OR EXISTS (
+        List<PhotoEntity> remaining = new java.util.ArrayList<>();
+        for (PhotoEntity photo : photos) {
+            boolean galleryAllowed = user.hasPermission(PermissionCode.PHOTO_DOWNLOAD)
+                    && (!user.seesOnlyOwnPhotos() || photo.getUploadedBy().equals(user.id()));
+            if (!galleryAllowed) {
+                remaining.add(photo);
+            }
+        }
+        if (remaining.isEmpty()) return true;
+
+        java.util.Set<Long> participatedRequests = java.util.Set.of();
+        if (user.isCampusScoped() && user.hasPermission(PermissionCode.REQUEST_PHOTO_MANAGE)) {
+            List<Long> requestIds = remaining.stream()
+                    .map(PhotoEntity::getRequestId)
+                    .filter(java.util.Objects::nonNull)
+                    .distinct()
+                    .toList();
+            if (!requestIds.isEmpty()) {
+                participatedRequests = new java.util.HashSet<>(jdbc.sql("""
+                                SELECT request_id FROM request_participant
+                                WHERE user_id = :userId AND request_id IN (:requestIds)
+                                """)
+                        .param("userId", user.id())
+                        .param("requestIds", requestIds)
+                        .query(Long.class).list());
+            }
+        }
+
+        List<Long> needProjectCheck = new java.util.ArrayList<>();
+        for (PhotoEntity photo : remaining) {
+            boolean requestParticipant = photo.getRequestId() != null
+                    && (!user.isCampusScoped() || participatedRequests.contains(photo.getRequestId()));
+            boolean requestAllowed = requestParticipant
+                    && user.hasPermission(PermissionCode.REQUEST_PHOTO_MANAGE);
+            if (!requestAllowed) {
+                needProjectCheck.add(photo.getId());
+            }
+        }
+        if (needProjectCheck.isEmpty()) return true;
+        if (!user.hasPermission(PermissionCode.PROJECT_DOWNLOAD)) return false;
+
+        java.util.Set<Long> projectAllowedIds = new java.util.HashSet<>(jdbc.sql("""
+                        SELECT DISTINCT pp.photo_id FROM photo_project pp
+                        WHERE pp.photo_id IN (:photoIds)
+                          AND (:globalScope = TRUE OR EXISTS (
                               SELECT 1 FROM photo_request r
-                              JOIN request_participant rp ON rp.request_id=r.id
-                              WHERE r.project_id=pp.project_id AND r.deleted=FALSE AND rp.user_id=:userId))
-                        """).param("photoId", photo.getId()).param("globalScope", !user.isCampusScoped())
-                .param("userId", user.id()).query(Long.class).single() > 0;
-        return requestAllowed || galleryAllowed || projectAllowed;
+                              JOIN request_participant rp ON rp.request_id = r.id
+                              WHERE r.project_id = pp.project_id AND r.deleted = FALSE AND rp.user_id = :userId))
+                        """)
+                .param("photoIds", needProjectCheck)
+                .param("globalScope", !user.isCampusScoped())
+                .param("userId", user.id())
+                .query(Long.class).list());
+        return projectAllowedIds.size() == needProjectCheck.size();
     }
 
     private void requirePermission(AuthenticatedUser user, PermissionCode permission) {

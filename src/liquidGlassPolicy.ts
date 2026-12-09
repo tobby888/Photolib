@@ -29,10 +29,12 @@ export interface LiquidGlassPresetConfig {
 
 /**
  * 面向 PhotoLib 性能与视觉平衡的 liquidGL 预设：
- * - 全部关闭 `specular`：liquidGL 在 `specular: true` 时会因为高光时间动画每帧持续重绘；
- *   关闭后依赖 `_renderSignature` 在静止时 0 GPU 绘制，改由 CSS 内描边提供静态玻璃高光。
+ * - 全部关闭 `specular` 与常驻外壳的 `fluid` 流体交互：liquidGL 开启 `specular` 会每帧动画重绘，
+ *   开启 `interaction: 'fluid'` 会在 window 捕获全局 pointermove 并写入渲染签名，导致鼠标在主内容区
+ *   任意移动时侧栏/悬浮栏持续 60~240fps GPU 重绘；全部改为 `'none'` 后，真正兑现静止与普通鼠标移动时
+ *   0 GPU 绘制，同时完整保留边缘折射、微色散与柔焦质感。
  * - 全部关闭 `shadow`：避免 liquidGL 额外挂 DOM 阴影层，阴影由宿主容器 CSS 统一绘制。
- * - `resolution` 控制在 1.0~1.25（低于默认 2.0），在柔焦折射下画质几乎无损，但显存与光栅化耗时降低约 75%。
+ * - `resolution` 控制在 0.75~1.25（低于默认 2.0），在柔焦折射下画质几乎无损，但显存与光栅化耗时降低约 75%。
  * - `reveal: 'none'`：初始化前由 CSS `backdrop-filter` 顶上，就绪后无缝接管，避免 1 秒淡入空白闪烁。
  */
 export const LIQUID_GLASS_PRESETS: Record<LiquidGlassPresetName, LiquidGlassPresetConfig> = {
@@ -66,10 +68,7 @@ export const LIQUID_GLASS_PRESETS: Record<LiquidGlassPresetName, LiquidGlassPres
     reveal: 'none',
     tilt: false,
     draggable: false,
-    interaction: 'fluid',
-    interactionStrength: 0.22,
-    interactionRadius: 0.34,
-    interactionViscosity: 0.76,
+    interaction: 'none',
     tint: 'rgba(255, 255, 255, 0.24)',
     zIndex: 1,
   },
@@ -86,10 +85,7 @@ export const LIQUID_GLASS_PRESETS: Record<LiquidGlassPresetName, LiquidGlassPres
     reveal: 'none',
     tilt: false,
     draggable: false,
-    interaction: 'fluid',
-    interactionStrength: 0.22,
-    interactionRadius: 0.34,
-    interactionViscosity: 0.76,
+    interaction: 'none',
     tint: 'rgba(15, 23, 42, 0.56)',
     zIndex: 1,
   },
@@ -123,10 +119,7 @@ export const LIQUID_GLASS_PRESETS: Record<LiquidGlassPresetName, LiquidGlassPres
     reveal: 'none',
     tilt: false,
     draggable: false,
-    interaction: 'fluid',
-    interactionStrength: 0.3,
-    interactionRadius: 0.4,
-    interactionViscosity: 0.72,
+    interaction: 'none',
     tint: 'rgba(255, 255, 255, 0.08)',
     zIndex: 1,
   },
@@ -143,10 +136,7 @@ export const LIQUID_GLASS_PRESETS: Record<LiquidGlassPresetName, LiquidGlassPres
     reveal: 'none',
     tilt: false,
     draggable: false,
-    interaction: 'fluid',
-    interactionStrength: 0.28,
-    interactionRadius: 0.42,
-    interactionViscosity: 0.72,
+    interaction: 'none',
     tint: 'rgba(255, 255, 255, 0.14)',
     zIndex: 1,
   },
