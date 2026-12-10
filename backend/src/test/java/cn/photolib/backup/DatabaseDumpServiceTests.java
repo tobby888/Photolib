@@ -147,6 +147,35 @@ class DatabaseDumpServiceTests {
     }
 
     @Test
+    void neverExportsTemporaryPerformanceSnapshotDetailTables() throws Exception {
+        DataSource dataSource = freshDatabase();
+        execute(dataSource, "CREATE TABLE perf_snapshot_session (id VARCHAR(26) PRIMARY KEY)");
+        execute(dataSource, "CREATE TABLE perf_snapshot_event (id BIGINT PRIMARY KEY, payload VARCHAR(64))");
+        execute(dataSource, "CREATE TABLE perf_snapshot_sample (id BIGINT PRIMARY KEY, payload VARCHAR(64))");
+        execute(dataSource, "INSERT INTO perf_snapshot_session VALUES ('SESSIONKEEP000000000000001')");
+        execute(dataSource, "INSERT INTO perf_snapshot_event VALUES (1, 'EPHEMERAL_EVENT_ROW')");
+        execute(dataSource, "INSERT INTO perf_snapshot_sample VALUES (1, 'EPHEMERAL_SAMPLE_ROW')");
+        DatabaseDumpService service = new DatabaseDumpService(dataSource);
+
+        ByteArrayOutputStream backup = new ByteArrayOutputStream();
+        DatabaseDumpService.DumpResult dumped = service.dump(backup);
+
+        String dumpText = backup.toString(StandardCharsets.UTF_8);
+        assertThat(dumped.tableCount()).isEqualTo(1);
+        assertThat(dumpText).contains("SESSIONKEEP000000000000001");
+        assertThat(dumpText).doesNotContain("EPHEMERAL_EVENT_ROW");
+        assertThat(dumpText).doesNotContain("EPHEMERAL_SAMPLE_ROW");
+
+        // 回滚不清空临时性能快照明细表，且拒绝包含这两张表的备份文件。
+        service.restore(new ByteArrayInputStream(backup.toByteArray()));
+        assertThat(count(dataSource, "perf_snapshot_event")).isEqualTo(1);
+        assertThat(count(dataSource, "perf_snapshot_sample")).isEqualTo(1);
+        assertThatThrownBy(() -> service.validate(archive(manifest("perf_snapshot_event"))))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("系统自身维护的数据表");
+    }
+
+    @Test
     void rejectsFilesThatAreNotPhotolibBackups() throws Exception {
         DatabaseDumpService service = new DatabaseDumpService(freshDatabase());
 

@@ -164,4 +164,13 @@ public interface PhotoMapper extends BaseMapper<PhotoEntity> {
     int failProcessing(@Param("id") Long id, @Param("version") Integer version,
                        @Param("failureReason") String failureReason,
                        @Param("now") LocalDateTime now);
+
+    @Update("""
+            UPDATE photo
+            SET original_object_key=NULL, original_delete_after=NULL, updated_at=#{now}
+            WHERE id=#{id} AND original_object_key=#{originalObjectKey}
+            """)
+    int clearOriginalObject(@Param("id") Long id,
+                            @Param("originalObjectKey") String originalObjectKey,
+                            @Param("now") LocalDateTime now);
 }

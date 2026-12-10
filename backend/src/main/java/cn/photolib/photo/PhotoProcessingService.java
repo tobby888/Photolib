@@ -225,7 +225,20 @@ public class PhotoProcessingService {
         PhotoEntity photo = photoMapper.selectById(photoId);
         if (photo != null) {
             recordProcessingFailureAudit(photo, failureReason, null, "STALLED_PROCESSING");
-            updateBatch(photo, findBatchItem(photoId));
+            PhotoUploadItemEntity batchItem = findBatchItem(photoId);
+            if (batchItem != null && StringUtils.hasText(batchItem.getTempLocalPath())) {
+                try {
+                    Path batchSource = workspace.resolveStoredPath(batchItem.getTempLocalPath());
+                    if (cleanupBatchSource(batchSource)) {
+                        batchItem.setTempLocalPath(null);
+                        batchItemMapper.clearTempLocalPath(batchItem.getId(), LocalDateTime.now());
+                    }
+                } catch (RuntimeException exception) {
+                    log.warn("清理卡死图片本地临时文件失败: photoId={}, path={}",
+                            photoId, batchItem.getTempLocalPath(), exception);
+                }
+            }
+            updateBatch(photo, batchItem);
         }
         return true;
     }

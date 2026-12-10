@@ -168,7 +168,10 @@ public class ExportService {
     private JobView withDownloadUrl(ExportJobEntity job) {
         String url = null;
         java.time.Instant expires = null;
-        if ("SUCCEEDED".equals(job.getStatus()) && job.getExpiresAt().isAfter(LocalDateTime.now())) {
+        if ("SUCCEEDED".equals(job.getStatus())
+                && job.getObjectKey() != null
+                && job.getExpiresAt() != null
+                && job.getExpiresAt().isAfter(LocalDateTime.now())) {
             ObjectStorageService.SignedUrl signed = storage.presignGet(
                     job.getObjectKey(), job.getType() + (job.getType().equals("PHOTO_BATCH") ? ".zip" : ".xlsx"),
                     storageProperties.downloadUrlTtl());

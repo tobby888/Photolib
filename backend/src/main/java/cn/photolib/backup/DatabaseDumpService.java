@@ -69,10 +69,17 @@ public class DatabaseDumpService {
 
     /**
      * 不导出也不回滚的表。flyway_schema_history 由 Flyway 维护，回滚它会让库结构与迁移
-     * 记录对不上；备份目录本身若被回滚，这次回滚刚生成的兜底备份记录就会一起消失。
+     * 记录对不上；备份目录本身若被回滚，这次回滚刚生成的兜底备份记录就会一起消失；
+     * perf_snapshot_event / perf_snapshot_sample 仅是性能快照导出 CSV 前的暂存流水，
+     * 单次可达数千万行，不应随每日定时备份落盘或参与业务恢复。
      */
-    static final Set<String> EXCLUDED_TABLES =
-            Set.of("flyway_schema_history", "database_backup", "database_restore");
+    static final Set<String> EXCLUDED_TABLES = Set.of(
+            "flyway_schema_history",
+            "database_backup",
+            "database_restore",
+            "perf_snapshot_event",
+            "perf_snapshot_sample"
+    );
 
     /**
      * 非 MySQL 驱动的每批行数。MySQL 不认它：Connector/J 在连接串没开 useCursorFetch 时会忽略
