@@ -3,6 +3,7 @@ package cn.photolib.statistics;
 import cn.photolib.storage.ObjectStorageService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -27,8 +28,12 @@ public class ExpiredExportCleanupJob {
     private final JdbcClient jdbc;
     private final ObjectStorageService storage;
 
+    @Value("${photolib.statistics.expired-export-cleanup-enabled:true}")
+    private boolean enabled = true;
+
     @Scheduled(cron = "0 40 * * * *", zone = "Asia/Shanghai")
     public void cleanExpiredExports() {
+        if (!enabled) return;
         int cleaned = clean(LocalDateTime.now());
         if (cleaned > 0) {
             log.info("已清理 {} 个过期的导出存储对象", cleaned);

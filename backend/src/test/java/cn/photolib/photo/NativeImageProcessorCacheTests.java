@@ -36,6 +36,23 @@ class NativeImageProcessorCacheTests {
     }
 
     @Test
+    void repairsCorruptedCachedBinaryWithSameFileSizeViaStreamingDigestCheck(@TempDir Path tmpRoot) throws Exception {
+        byte[] vipsBytes = "vips-binary-expected".getBytes(StandardCharsets.UTF_8);
+        byte[] wrapperBytes = "wrapper-expected".getBytes(StandardCharsets.UTF_8);
+
+        NativeImageProcessor.ExtractedLibraries initial = NativeImageProcessor.prepareNativeDirectory(
+                tmpRoot, "libvips.so", vipsBytes, "libwrapper.so", wrapperBytes);
+        // 写入同长度但内容被破坏的字节，验证流式 SHA-256 校验会识别并自动修复。
+        Files.write(initial.vipsPath(), "vips-binary-CORRUPT!".getBytes(StandardCharsets.UTF_8));
+
+        NativeImageProcessor.ExtractedLibraries repaired = NativeImageProcessor.prepareNativeDirectory(
+                tmpRoot, "libvips.so", vipsBytes, "libwrapper.so", wrapperBytes);
+
+        assertThat(repaired.directory()).isEqualTo(initial.directory());
+        assertThat(Files.readAllBytes(repaired.vipsPath())).isEqualTo(vipsBytes);
+    }
+
+    @Test
     void cleansStaleLegacyAndOldCacheDirectoriesWhileKeepingActiveAndRecentOnes(@TempDir Path tmpRoot) throws Exception {
         Instant now = Instant.parse("2026-12-10T12:00:00Z");
         Instant cutoff = now.minusSeconds(3600);

@@ -49,6 +49,15 @@ class TemporaryFileCleanupJobTests {
         Files.setLastModifiedTime(stalePerfCsv, FileTime.from(now.minusSeconds(30 * 3600)));
         Files.setLastModifiedTime(stalePerf, FileTime.from(now.minusSeconds(30 * 3600)));
 
+        // 旧版随机原生库目录（纯数字后缀）超过 24 小时应清理；新版确定性缓存目录绝不误删。
+        Path staleLegacyNative = Files.createDirectory(tmpRoot.resolve("photolib-image-10651882164101769796"));
+        Path staleLegacySo = Files.writeString(staleLegacyNative.resolve("libvips.so"), "old");
+        Files.setLastModifiedTime(staleLegacySo, FileTime.from(now.minusSeconds(48 * 3600)));
+        Files.setLastModifiedTime(staleLegacyNative, FileTime.from(now.minusSeconds(48 * 3600)));
+
+        Path deterministicNativeCache = Files.createDirectory(tmpRoot.resolve("photolib-image-cache-0123456789abcdef"));
+        Files.setLastModifiedTime(deterministicNativeCache, FileTime.from(now.minusSeconds(72 * 3600)));
+
         Path freshBackup = Files.writeString(tmpRoot.resolve("photolib-backup-456.jsonl.gz"), "gz");
         Files.setLastModifiedTime(freshBackup, FileTime.from(now.minusSeconds(3600)));
 
@@ -78,13 +87,15 @@ class TemporaryFileCleanupJobTests {
         TemporaryFileCleanupJob.CleanupResult result = job.clean(tmpRoot, activeTomcat, now);
 
         assertThat(result.taskDirs()).isEqualTo(1);
-        assertThat(result.tempEntries()).isEqualTo(2);
+        assertThat(result.tempEntries()).isEqualTo(3);
         assertThat(result.tomcatDirs()).isEqualTo(1);
 
         assertThat(staleTask).doesNotExist();
         assertThat(freshTask).exists();
         assertThat(staleExport).doesNotExist();
         assertThat(stalePerf).doesNotExist();
+        assertThat(staleLegacyNative).doesNotExist();
+        assertThat(deterministicNativeCache).exists();
         assertThat(freshBackup).exists();
         assertThat(unrelatedFile).exists();
         assertThat(activeTomcat).exists();

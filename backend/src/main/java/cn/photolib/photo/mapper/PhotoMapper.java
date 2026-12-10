@@ -3,10 +3,12 @@ package cn.photolib.photo.mapper;
 import cn.photolib.photo.model.PhotoEntity;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 public interface PhotoMapper extends BaseMapper<PhotoEntity> {
     @Update("""
@@ -164,6 +166,20 @@ public interface PhotoMapper extends BaseMapper<PhotoEntity> {
     int failProcessing(@Param("id") Long id, @Param("version") Integer version,
                        @Param("failureReason") String failureReason,
                        @Param("now") LocalDateTime now);
+
+    @Select("""
+            SELECT id, original_object_key
+            FROM photo
+            WHERE deleted=0
+              AND original_object_key IS NOT NULL
+              AND original_delete_after <= #{now}
+              AND id > #{afterId}
+            ORDER BY id ASC
+            LIMIT #{limit}
+            """)
+    List<PhotoEntity> findExpiredOriginals(@Param("now") LocalDateTime now,
+                                           @Param("afterId") long afterId,
+                                           @Param("limit") int limit);
 
     @Update("""
             UPDATE photo

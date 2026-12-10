@@ -5,17 +5,14 @@ import cn.photolib.admin.AdminAlertMapper;
 import cn.photolib.photo.mapper.PhotoMapper;
 import cn.photolib.photo.model.PhotoEntity;
 import cn.photolib.storage.ObjectStorageService;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 @Slf4j
 @Component
@@ -29,8 +26,12 @@ public class OriginalCleanupJob {
     private final ObjectStorageService storage;
     private final AdminAlertMapper alertMapper;
 
+    @Value("${photolib.photo.original-cleanup-enabled:true}")
+    private boolean enabled = true;
+
     @Scheduled(cron = "0 0 0 * * *", zone = "Asia/Shanghai")
     public void clean() {
+        if (!enabled) return;
         int cleaned = clean(LocalDateTime.now());
         if (cleaned > 0) {
             log.info("定时清理到期原图完成，共清理 {} 张", cleaned);
@@ -39,21 +40,19 @@ public class OriginalCleanupJob {
 
     int clean(LocalDateTime now) {
         int cleaned = 0;
-        Set<Long> failedIds = new HashSet<>();
+        long afterId = 0L;
         for (int batch = 0; batch < MAX_BATCHES_PER_RUN; batch++) {
-            LambdaQueryWrapper<PhotoEntity> query = Wrappers.<PhotoEntity>lambdaQuery()
-                    .isNotNull(PhotoEntity::getOriginalObjectKey)
-                    .le(PhotoEntity::getOriginalDeleteAfter, now)
-                    .orderByAsc(PhotoEntity::getOriginalDeleteAfter, PhotoEntity::getId)
-                    .last("LIMIT " + BATCH_SIZE);
-            if (!failedIds.isEmpty()) {
-                query.notIn(PhotoEntity::getId, failedIds);
-            }
-            List<PhotoEntity> candidates = photoMapper.selectList(query);
+            // 使用显式 SQL 与主键游标分页：既避免 MyBatis-Plus LambdaQueryWrapper 的
+            // SerializedLambda / OGNL 集合反射风险（GraalVM Native Image 友好），
+            // 又避免单条删除失败时重复命中同一批行造成死循环。
+            List<PhotoEntity> candidates = photoMapper.findExpiredOriginals(now, afterId, BATCH_SIZE);
             if (candidates.isEmpty()) {
                 break;
             }
             for (PhotoEntity photo : candidates) {
+                if (photo.getId() != null && photo.getId() > afterId) {
+                    afterId = photo.getId();
+                }
                 String originalKey = photo.getOriginalObjectKey();
                 if (originalKey == null) {
                     continue;
@@ -66,7 +65,6 @@ public class OriginalCleanupJob {
                         cleaned++;
                     }
                 } catch (Exception ex) {
-                    failedIds.add(photo.getId());
                     recordAlertIfAbsent(photo.getId(), ex, now);
                 }
             }
@@ -79,12 +77,7 @@ public class OriginalCleanupJob {
 
     private void recordAlertIfAbsent(Long photoId, Exception ex, LocalDateTime now) {
         String resourceId = String.valueOf(photoId);
-        Long existing = alertMapper.selectCount(Wrappers.<AdminAlertEntity>lambdaQuery()
-                .eq(AdminAlertEntity::getType, ALERT_TYPE)
-                .eq(AdminAlertEntity::getResourceType, "PHOTO")
-                .eq(AdminAlertEntity::getResourceId, resourceId)
-                .eq(AdminAlertEntity::getResolved, false));
-        if (existing != null && existing > 0) {
+        if (alertMapper.countUnresolved(ALERT_TYPE, "PHOTO", resourceId) > 0) {
             return;
         }
         AdminAlertEntity alert = new AdminAlertEntity();

@@ -4,6 +4,7 @@ import cn.photolib.photo.PhotoProcessingWorkspace;
 import jakarta.servlet.ServletContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -48,11 +49,16 @@ public class TemporaryFileCleanupJob {
             "photolib-featured-",
             "photolib-still-"
     );
+    /** 旧版每次启动生成的随机原生库目录（新版已改用确定性缓存目录 photolib-image-cache-*）。 */
+    private static final Pattern LEGACY_NATIVE_IMAGE_DIR_PATTERN = Pattern.compile("^photolib-image-\\d+$");
     private static final Pattern TOMCAT_DIR_PATTERN = Pattern.compile("^tomcat\\.\\d+\\.\\d+$");
 
     private final PhotoProcessingWorkspace workspace;
     private final Clock clock;
     private final ObjectProvider<ServletContext> servletContextProvider;
+
+    @Value("${photolib.cleanup.temp-files-enabled:true}")
+    private boolean enabled = true;
 
     public TemporaryFileCleanupJob(PhotoProcessingWorkspace workspace,
                                    Clock clock,
@@ -64,11 +70,13 @@ public class TemporaryFileCleanupJob {
 
     @EventListener(ApplicationReadyEvent.class)
     public void cleanOnStartup() {
+        if (!enabled) return;
         runCleanup();
     }
 
     @Scheduled(fixedDelay = 21_600_000L, initialDelay = 300_000L)
     public void cleanPeriodically() {
+        if (!enabled) return;
         runCleanup();
     }
 
@@ -101,7 +109,7 @@ public class TemporaryFileCleanupJob {
                 if (namePath == null) continue;
                 String name = namePath.toString();
 
-                if (matchesManagedPrefix(name)) {
+                if (matchesManagedPrefix(name) || LEGACY_NATIVE_IMAGE_DIR_PATTERN.matcher(name).matches()) {
                     if (isOlderThan(normalized, tempCutoff) && deleteQuietly(normalized)) {
                         tempEntries++;
                     }
