@@ -1,10 +1,12 @@
 package cn.photolib;
 
+import cn.photolib.admin.AdminAlertMapper;
 import cn.photolib.admin.BrandingController;
 import cn.photolib.auth.AuthProperties;
 import cn.photolib.auth.AuthSessionCleanupJob;
 import cn.photolib.auth.DeploymentSecurityValidator;
 import cn.photolib.auth.mfa.WebAuthnSupport;
+import cn.photolib.common.cleanup.TemporaryFileCleanupJob;
 import cn.photolib.common.config.MybatisConfig;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
@@ -23,6 +25,10 @@ import cn.photolib.notification.wecom.WeComConfig;
 import cn.photolib.notification.wecom.WeComMessageType;
 import cn.photolib.performance.PerformanceConfig;
 import cn.photolib.photo.ImageCompressor;
+import cn.photolib.photo.OriginalCleanupJob;
+import cn.photolib.photo.PhotoProcessingWorkspace;
+import cn.photolib.photo.mapper.PhotoMapper;
+import cn.photolib.statistics.ExpiredExportCleanupJob;
 import cn.photolib.storage.LocalStorageController;
 import cn.photolib.storage.ObjectStorageService;
 import cn.photolib.storage.StorageConfigValidator;
@@ -151,6 +157,9 @@ class NativeRuntimeHintsTests {
                 cn.photolib.doc.DocService.ManageNode[].class,
                 cn.photolib.recruitment.model.RecruitmentFormSchema.Field[].class,
                 cn.photolib.dashboard.RequestMetrics.Endpoint[].class,
+                OriginalCleanupJob[].class,
+                ExpiredExportCleanupJob[].class,
+                TemporaryFileCleanupJob[].class,
                 Map[].class, String[].class, java.time.LocalDate[].class}) {
             assertThat(RuntimeHintsPredicates.reflection().onType(arrayType)).accepts(hints);
         }
@@ -248,6 +257,9 @@ class NativeRuntimeHintsTests {
                 DeploymentSecurityValidator.class,
                 AdminBootstrap.class,
                 AuthSessionCleanupJob.class,
+                OriginalCleanupJob.class,
+                ExpiredExportCleanupJob.class,
+                TemporaryFileCleanupJob.class,
                 FeaturedDeadlineJob.class,
                 SmtpMailSender.class,
                 SmtpAccountService.class,
@@ -300,6 +312,32 @@ class NativeRuntimeHintsTests {
         ReflectionTestUtils.setField(sessionCleanupJob, "enabled", false);
         sessionCleanupJob.cleanupScheduled();
         verifyNoInteractions(cleanupJdbc);
+
+        PhotoMapper origPhotoMapper = mock(PhotoMapper.class);
+        ObjectStorageService origStorage = mock(ObjectStorageService.class);
+        AdminAlertMapper origAlertMapper = mock(AdminAlertMapper.class);
+        OriginalCleanupJob originalCleanupJob = new OriginalCleanupJob(origPhotoMapper, origStorage, origAlertMapper);
+        ReflectionTestUtils.setField(originalCleanupJob, "enabled", false);
+        originalCleanupJob.clean();
+        verifyNoInteractions(origPhotoMapper, origStorage, origAlertMapper);
+
+        org.springframework.jdbc.core.simple.JdbcClient exportJdbc = mock(org.springframework.jdbc.core.simple.JdbcClient.class);
+        ObjectStorageService exportStorage = mock(ObjectStorageService.class);
+        ExpiredExportCleanupJob expiredExportCleanupJob = new ExpiredExportCleanupJob(exportJdbc, exportStorage);
+        ReflectionTestUtils.setField(expiredExportCleanupJob, "enabled", false);
+        expiredExportCleanupJob.cleanExpiredExports();
+        verifyNoInteractions(exportJdbc, exportStorage);
+
+        PhotoProcessingWorkspace workspace = mock(PhotoProcessingWorkspace.class);
+        TemporaryFileCleanupJob tempCleanupJob = new TemporaryFileCleanupJob(
+                workspace,
+                java.time.Clock.systemUTC(),
+                new org.springframework.beans.factory.support.StaticListableBeanFactory()
+                        .getBeanProvider(jakarta.servlet.ServletContext.class));
+        ReflectionTestUtils.setField(tempCleanupJob, "enabled", false);
+        tempCleanupJob.cleanOnStartup();
+        tempCleanupJob.cleanPeriodically();
+        verifyNoInteractions(workspace);
     }
 
     @Test
@@ -308,10 +346,14 @@ class NativeRuntimeHintsTests {
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         if (os.contains("linux")) {
             assertThat(RuntimeHintsPredicates.resource().forResource("native/linux-x86_64/libphotolib-image.so")).accepts(hints);
+            assertThat(RuntimeHintsPredicates.resource().forResource("native/linux-x86_64/libvips-cpp.so.8.18.3")).accepts(hints);
             assertThat(RuntimeHintsPredicates.resource().forResource("native/windows-x86_64/libvips-42.dll")).rejects(hints);
+            assertThat(RuntimeHintsPredicates.resource().forResource("native/darwin-aarch64/libphotolib-image.dylib")).rejects(hints);
         } else if (os.contains("win")) {
             assertThat(RuntimeHintsPredicates.resource().forResource("native/windows-x86_64/photolib-image.dll")).accepts(hints);
+            assertThat(RuntimeHintsPredicates.resource().forResource("native/windows-x86_64/libvips-42.dll")).accepts(hints);
             assertThat(RuntimeHintsPredicates.resource().forResource("native/linux-x86_64/libvips-cpp.so.8.18.3")).rejects(hints);
+            assertThat(RuntimeHintsPredicates.resource().forResource("native/darwin-aarch64/libvips-cpp.8.18.3.dylib")).rejects(hints);
         }
         assertThat(RuntimeHintsPredicates.resource().forResource("native/THIRD_PARTY_NOTICES.txt")).accepts(hints);
     }

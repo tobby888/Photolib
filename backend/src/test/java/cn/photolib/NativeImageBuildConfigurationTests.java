@@ -1,7 +1,14 @@
 package cn.photolib;
 
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.sun.jna.Library;
 import com.sun.jna.Structure;
+import org.apache.ibatis.annotations.Delete;
+import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.aot.hint.MemberCategory;
@@ -13,7 +20,10 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ImportRuntimeHints;
 import org.springframework.context.annotation.Profile;
+import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -24,6 +34,7 @@ import java.io.IOException;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.Parameter;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -192,6 +203,68 @@ class NativeImageBuildConfigurationTests {
     }
 
     @Test
+    void everyScheduledAndEventListenerMethodIsAccessibleForSpringAot() {
+        List<String> offenders = new ArrayList<>();
+        for (Class<?> type : applicationClasses) {
+            Method[] methods;
+            try {
+                methods = type.getDeclaredMethods();
+            } catch (LinkageError ignored) {
+                continue;
+            }
+            for (Method method : methods) {
+                if (method.isSynthetic() || method.isBridge()) continue;
+                boolean hook = AnnotatedElementUtils.hasAnnotation(method, Scheduled.class)
+                        || AnnotatedElementUtils.hasAnnotation(method, EventListener.class)
+                        || AnnotatedElementUtils.hasAnnotation(method, TransactionalEventListener.class);
+                if (!hook) continue;
+                if (Modifier.isPrivate(type.getModifiers()) || Modifier.isPrivate(method.getModifiers())) {
+                    offenders.add(type.getName() + "#" + method.getName());
+                }
+            }
+        }
+        assertThat(offenders)
+                .as("@Scheduled / @EventListener 方法或其所属类不应为 private，否则 Spring AOT 生成代码跨包调用可能失败")
+                .isEmpty();
+    }
+
+    @Test
+    void everyMyBatisMapperInterfaceIsPublicAndMultiParamCustomSqlUsesExplicitParam() {
+        List<Class<?>> mappers = applicationClasses.stream()
+                .filter(type -> AnnotatedElementUtils.hasAnnotation(type, Mapper.class)
+                        || (type.isInterface() && BaseMapper.class.isAssignableFrom(type)))
+                .toList();
+        assertThat(mappers).as("@Mapper 接口").isNotEmpty();
+
+        List<String> nonPublicMappers = new ArrayList<>();
+        List<String> unnamedParams = new ArrayList<>();
+        for (Class<?> mapper : mappers) {
+            if (!mapper.isInterface() || !Modifier.isPublic(mapper.getModifiers())) {
+                nonPublicMappers.add(mapper.getName());
+            }
+            for (Method method : mapper.getDeclaredMethods()) {
+                if (method.isSynthetic() || method.isBridge() || method.isDefault()) continue;
+                boolean hasSqlAnnotation = method.isAnnotationPresent(Select.class)
+                        || method.isAnnotationPresent(Update.class)
+                        || method.isAnnotationPresent(Insert.class)
+                        || method.isAnnotationPresent(Delete.class);
+                if (!hasSqlAnnotation || method.getParameterCount() <= 1) continue;
+                for (Parameter param : method.getParameters()) {
+                    if (!param.isAnnotationPresent(Param.class)) {
+                        unnamedParams.add(mapper.getSimpleName() + "#" + method.getName() + "(" + param.getName() + ")");
+                    }
+                }
+            }
+        }
+        assertThat(nonPublicMappers)
+                .as("所有 @Mapper 接口应为 public interface，以便 MyBatis-Plus Native Image AOT 正常生成代理")
+                .isEmpty();
+        assertThat(unnamedParams)
+                .as("多参自定义 SQL Mapper 方法应显式标注 @Param，避免原生镜像下参数名元数据缺失导致绑定失败")
+                .isEmpty();
+    }
+
+    @Test
     void imageProcessingLibrariesBuiltForThisPlatformAreBundledAndOthersAreLeftOut() throws IOException {
         String platform = currentPlatform();
         assumeTrue(platform != null, "当前平台没有对应的原生图片组件");
@@ -203,7 +276,12 @@ class NativeImageBuildConfigurationTests {
             case "linux-x86_64" -> "native/linux-x86_64/libphotolib-image.so";
             default -> "native/darwin-aarch64/libphotolib-image.dylib";
         };
-        assertThat(bundled).as("NativeImageProcessor 按这个路径加载主库").contains(primary);
+        String vips = switch (platform) {
+            case "windows-x86_64" -> "native/windows-x86_64/libvips-42.dll";
+            case "linux-x86_64" -> "native/linux-x86_64/libvips-cpp.so.8.18.3";
+            default -> "native/darwin-aarch64/libvips-cpp.8.18.3.dylib";
+        };
+        assertThat(bundled).as("NativeImageProcessor 按这两个路径流式解包并校验主库与 libvips").contains(primary, vips);
         for (String resource : bundled) {
             assertThat(RuntimeHintsPredicates.resource().forResource(resource)).accepts(allHints);
         }

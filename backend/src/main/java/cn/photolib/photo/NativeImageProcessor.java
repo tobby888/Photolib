@@ -8,14 +8,25 @@ import org.springframework.aot.hint.MemberCategory;
 import org.springframework.aot.hint.RuntimeHints;
 import org.springframework.aot.hint.RuntimeHintsRegistrar;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Stream;
 
 final class NativeImageProcessor {
     private static final int FORMAT_JPEG = 1;
@@ -163,33 +174,196 @@ final class NativeImageProcessor {
             "输入图片为空或超过 100 MiB 原生安全上限",
             "图片为空或超过 100 MiB");
 
+    static final String LEGACY_DIR_PREFIX = "photolib-image-";
+    static final String CACHE_DIR_PREFIX = "photolib-image-cache-";
+    private static final int STREAM_BUFFER_BYTES = 64 * 1024;
+    private static final Duration STALE_NATIVE_DIR_AGE = Duration.ofHours(1);
+    private static volatile Path activeCacheDirectory;
+
+    @FunctionalInterface
+    interface StreamOpener {
+        InputStream open() throws IOException;
+    }
+
+    static Path activeCacheDirectory() {
+        return activeCacheDirectory;
+    }
+
     private static NativeLibrary loadLibrary() {
         PlatformResource platform = PlatformResource.detect();
         try {
-            Path directory = Files.createTempDirectory("photolib-image-");
-            directory.toFile().deleteOnExit();
-            Path vipsPath = extractResource(directory, platform.vipsResourcePath(),
-                    platform.vipsFileName());
-            System.load(vipsPath.toAbsolutePath().toString());
-            Path wrapperPath = extractResource(directory, platform.wrapperResourcePath(),
-                    platform.wrapperFileName());
-            return Native.load(wrapperPath.toAbsolutePath().toString(), NativeLibrary.class);
+            Path tmpRoot = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
+            ExtractedLibraries extracted = prepareNativeDirectory(
+                    tmpRoot,
+                    platform.vipsFileName(), () -> openResource(platform.vipsResourcePath()),
+                    platform.wrapperFileName(), () -> openResource(platform.wrapperResourcePath()));
+            activeCacheDirectory = extracted.directory();
+            cleanupStaleNativeDirectories(tmpRoot, extracted.directory(), Instant.now().minus(STALE_NATIVE_DIR_AGE));
+            System.load(extracted.vipsPath().toAbsolutePath().toString());
+            return Native.load(extracted.wrapperPath().toAbsolutePath().toString(), NativeLibrary.class);
         } catch (IOException | UnsatisfiedLinkError ex) {
             throw new IllegalStateException("无法加载当前平台的原生图片组件", ex);
         }
     }
 
-    private static Path extractResource(Path directory, String resourcePath,
-                                        String fileName) throws IOException {
-        try (InputStream input = NativeImageProcessor.class.getResourceAsStream(resourcePath)) {
-            if (input == null) {
-                throw new IllegalStateException("Fat JAR 中缺少原生图片组件: " + resourcePath);
+    static ExtractedLibraries prepareNativeDirectory(Path tmpRoot,
+                                                     String vipsFileName, byte[] vipsBytes,
+                                                     String wrapperFileName, byte[] wrapperBytes) throws IOException {
+        return prepareNativeDirectory(
+                tmpRoot,
+                vipsFileName, () -> new ByteArrayInputStream(vipsBytes),
+                wrapperFileName, () -> new ByteArrayInputStream(wrapperBytes));
+    }
+
+    static ExtractedLibraries prepareNativeDirectory(Path tmpRoot,
+                                                     String vipsFileName, StreamOpener vipsOpener,
+                                                     String wrapperFileName, StreamOpener wrapperOpener) throws IOException {
+        // 全流式计算 SHA-256 与落盘（固定 64 KiB 缓冲），避免将 20+ MiB libvips 动态库整包读进堆，
+        // 降低小内存机器上 GraalVM Native Image 首次加载原生库时的内存峰值。
+        StreamDigest vipsDigest = digestStream(vipsOpener);
+        StreamDigest wrapperDigest = digestStream(wrapperOpener);
+        String fingerprint = combineFingerprint(vipsFileName, vipsDigest.sha256(), wrapperFileName, wrapperDigest.sha256());
+        Path directory = tmpRoot.resolve(CACHE_DIR_PREFIX + fingerprint).toAbsolutePath().normalize();
+        Files.createDirectories(directory);
+        Path vipsPath = ensureExtractedFile(directory, vipsFileName, vipsOpener, vipsDigest);
+        Path wrapperPath = ensureExtractedFile(directory, wrapperFileName, wrapperOpener, wrapperDigest);
+        return new ExtractedLibraries(directory, vipsPath, wrapperPath);
+    }
+
+    static int cleanupStaleNativeDirectories(Path tmpRoot, Path keepDirectory, Instant olderThan) {
+        if (tmpRoot == null || !Files.isDirectory(tmpRoot)) return 0;
+        Path normalizedKeep = keepDirectory == null ? null : keepDirectory.toAbsolutePath().normalize();
+        int removed = 0;
+        try (Stream<Path> entries = Files.list(tmpRoot)) {
+            for (Path entry : entries.toList()) {
+                Path normalized = entry.toAbsolutePath().normalize();
+                if (normalized.equals(normalizedKeep)) continue;
+                Path fileName = normalized.getFileName();
+                if (fileName == null || !fileName.toString().startsWith(LEGACY_DIR_PREFIX)) continue;
+                if (!Files.isDirectory(normalized)) continue;
+                try {
+                    if (Files.getLastModifiedTime(normalized).toInstant().isBefore(olderThan)) {
+                        deleteDirectoryQuietly(normalized);
+                        if (!Files.exists(normalized)) {
+                            removed++;
+                        }
+                    }
+                } catch (IOException ignored) {
+                    // 并发进程正在使用或无权限时跳过。
+                }
             }
-            Path extracted = directory.resolve(fileName);
-            Files.copy(input, extracted, StandardCopyOption.REPLACE_EXISTING);
-            extracted.toFile().deleteOnExit();
-            return extracted;
+        } catch (IOException ignored) {
+            return removed;
         }
+        return removed;
+    }
+
+    private static InputStream openResource(String resourcePath) {
+        InputStream input = NativeImageProcessor.class.getResourceAsStream(resourcePath);
+        if (input == null) {
+            throw new IllegalStateException("Fat JAR / 原生镜像中缺少原生图片组件: " + resourcePath);
+        }
+        return input;
+    }
+
+    private static Path ensureExtractedFile(Path directory, String fileName,
+                                            StreamOpener opener, StreamDigest expected) throws IOException {
+        Path target = directory.resolve(fileName);
+        if (matchesContent(target, expected)) {
+            return target;
+        }
+        Path temp = directory.resolve("." + fileName + "." + UUID.randomUUID() + ".tmp");
+        try {
+            try (InputStream input = opener.open();
+                 OutputStream output = Files.newOutputStream(temp)) {
+                byte[] buffer = new byte[STREAM_BUFFER_BYTES];
+                int read;
+                while ((read = input.read(buffer)) >= 0) {
+                    if (read > 0) output.write(buffer, 0, read);
+                }
+            }
+            try {
+                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException moveConflict) {
+                if (matchesContent(target, expected)) {
+                    return target;
+                }
+                throw moveConflict;
+            }
+            return target;
+        } finally {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+                // 临时文件清理失败不影响已就绪的目标文件。
+            }
+        }
+    }
+
+    private static boolean matchesContent(Path file, StreamDigest expected) {
+        try {
+            if (!Files.isRegularFile(file) || Files.size(file) != expected.size()) {
+                return false;
+            }
+            return digestStream(() -> Files.newInputStream(file)).sha256().equals(expected.sha256());
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private static StreamDigest digestStream(StreamOpener opener) throws IOException {
+        MessageDigest digest = sha256Digest();
+        long total = 0L;
+        byte[] buffer = new byte[STREAM_BUFFER_BYTES];
+        try (InputStream input = opener.open()) {
+            int read;
+            while ((read = input.read(buffer)) >= 0) {
+                if (read > 0) {
+                    digest.update(buffer, 0, read);
+                    total += read;
+                }
+            }
+        }
+        return new StreamDigest(HexFormat.of().formatHex(digest.digest()), total);
+    }
+
+    private static String combineFingerprint(String firstName, String firstSha,
+                                             String secondName, String secondSha) {
+        MessageDigest digest = sha256Digest();
+        digest.update(firstName.getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) 0);
+        digest.update(firstSha.getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) 0);
+        digest.update(secondName.getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) 0);
+        digest.update(secondSha.getBytes(StandardCharsets.UTF_8));
+        return HexFormat.of().formatHex(digest.digest()).substring(0, 16);
+    }
+
+    private static MessageDigest sha256Digest() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("JVM 缺少 SHA-256 实现", ex);
+        }
+    }
+
+    private static void deleteDirectoryQuietly(Path directory) {
+        try (Stream<Path> walk = Files.walk(directory)) {
+            for (Path path : walk.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(path);
+            }
+        } catch (IOException ignored) {
+            // 正在被其他进程映射的动态库无法删除，忽略即可。
+        }
+    }
+
+    private record StreamDigest(String sha256, long size) {
+    }
+
+    record ExtractedLibraries(Path directory, Path vipsPath, Path wrapperPath) {
     }
 
     record Dimensions(int width, int height) {

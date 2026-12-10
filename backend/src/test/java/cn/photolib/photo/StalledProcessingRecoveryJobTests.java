@@ -8,6 +8,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.concurrent.CompletableFuture;
@@ -34,6 +36,7 @@ class StalledProcessingRecoveryJobTests {
     private static final String BATCH_ID = "stalled-recovery-batch";
 
     @Autowired private PhotoProcessingService processingService;
+    @Autowired private PhotoProcessingWorkspace workspace;
     @Autowired private JdbcClient jdbc;
     @Autowired private TransactionTemplate transactions;
     @Autowired private Clock clock;
@@ -99,6 +102,21 @@ class StalledProcessingRecoveryJobTests {
                 .param("id", BATCH_ID).query(String.class).single()).isEqualTo("PARTIALLY_SUCCEEDED");
         assertThat(jdbc.sql("SELECT failure_count FROM photo_upload_batch WHERE id = :id")
                 .param("id", BATCH_ID).query(Integer.class).single()).isOne();
+    }
+
+    @Test
+    void failingAStalledZipPhotoDeletesItsLocalBatchFileAndClearsTempLocalPath() throws Exception {
+        insertPhoto(88_619L, "PROCESSING", 1, minutesAgo(STALE_MINUTES + 1));
+        Path localFile = workspace.createBatchFile(BATCH_ID, ".jpg");
+        Files.writeString(localFile, "stale-zip-entry");
+        insertBatchItem(88_619L, localFile.toString());
+
+        StalledProcessingRecoveryJob.RecoveryResult result = job(1).recover();
+
+        assertThat(result.failed()).isOne();
+        assertThat(localFile).doesNotExist();
+        assertThat(jdbc.sql("SELECT temp_local_path FROM photo_upload_item WHERE photo_id = :id")
+                .param("id", 88_619L).query(String.class).optional()).isEmpty();
     }
 
     @Test
@@ -184,6 +202,10 @@ class StalledProcessingRecoveryJobTests {
     }
 
     private void insertBatchItem(long photoId) {
+        insertBatchItem(photoId, null);
+    }
+
+    private void insertBatchItem(long photoId, String tempLocalPath) {
         jdbc.sql("""
                 INSERT INTO photo_upload_batch
                     (id, mode, created_by, status, total_count, success_count, failure_count)
@@ -191,10 +213,10 @@ class StalledProcessingRecoveryJobTests {
                 """).param("id", BATCH_ID).param("userId", UPLOADER_ID).update();
         jdbc.sql("""
                 INSERT INTO photo_upload_item
-                    (batch_id, original_file_name, temp_object_key, content_type, size, status, photo_id)
-                VALUES (:batchId, 'stalled.jpg', 'temporary/photos/stalled.jpg', 'image/jpeg', 1024,
+                    (batch_id, original_file_name, temp_object_key, temp_local_path, content_type, size, status, photo_id)
+                VALUES (:batchId, 'stalled.jpg', 'temporary/photos/stalled.jpg', :tempLocalPath, 'image/jpeg', 1024,
                         'PROCESSING', :photoId)
-                """).param("batchId", BATCH_ID).param("photoId", photoId).update();
+                """).param("batchId", BATCH_ID).param("tempLocalPath", tempLocalPath).param("photoId", photoId).update();
     }
 
     private Row row(long id) {
