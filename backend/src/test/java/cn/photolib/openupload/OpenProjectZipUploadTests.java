@@ -7,6 +7,7 @@ import cn.photolib.permission.DataScope;
 import cn.photolib.permission.PermissionCode;
 import cn.photolib.photo.PhotoProcessingWorkspace;
 import cn.photolib.photo.PhotoTags;
+import cn.photolib.photo.PublicPhoto;
 import cn.photolib.photo.batch.BatchProcessingService;
 import cn.photolib.photo.batch.BatchStatus;
 import cn.photolib.photo.batch.BatchUploadService;
@@ -194,5 +195,50 @@ class OpenProjectZipUploadTests {
         // 交过图之后才能申报工时：ZIP 落成的图同样算数。
         assertThat(service.declareWorklog(member, project.getId(), new OpenProjectUploadService.WorklogDeclaration(
                 java.time.LocalDate.now(), 120, 0, null)).memberStudentId()).isEqualTo("S2023200");
+    }
+
+    @Test
+    void aZipUploadedAsPublicPhotosRecordsPublicPhotographerAndDoesNotUnlockWorklogs() throws Exception {
+        ByteArrayOutputStream archive = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(archive)) {
+            zip.putNextEntry(new ZipEntry("风光/1.jpg"));
+            zip.write(new byte[] {10, 11, 12});
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("2.jpg"));
+            zip.write(new byte[] {13, 14, 15});
+            zip.closeEntry();
+        }
+        byte[] bytes = archive.toByteArray();
+        BatchUploadService.BatchTicket ticket = service.createZipTicket(member, project.getId(),
+                new OpenProjectUploadService.ZipCommand("风光.zip", (long) bytes.length, true));
+        String archiveKey = jdbc.sql("SELECT archive_object_key FROM photo_upload_batch WHERE id=:id")
+                .param("id", ticket.batchId()).query(String.class).single();
+        storage.put(archiveKey, new ByteArrayInputStream(bytes), bytes.length, "application/zip");
+        service.completeZip(member, ticket.batchId());
+        processingService.processZip(ticket.batchId());
+
+        OpenProjectUploadService.OwnBatch extracted = service.batchStatus(member, ticket.batchId());
+        List<Long> ids = extracted.items().stream().map(OpenProjectUploadService.OwnBatchItem::itemId).toList();
+        service.finishZip(member, ticket.batchId(), null, List.of("公共素材"),
+                Map.of(ids.get(0), List.of("风光")), true);
+
+        record Landed(String name, String studentId, Long uploadedBy, String tags) {}
+        List<Landed> photos = jdbc.sql("""
+                        SELECT photographer_name, photographer_student_id, uploaded_by, tags_json
+                        FROM photo WHERE uploaded_by = :user AND project_id = :project ORDER BY id
+                        """).param("user", MEMBER_ID).param("project", project.getId())
+                .query((rs, n) -> new Landed(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getString(4))).list();
+        assertThat(photos).hasSize(2).allSatisfy(photo -> {
+            assertThat(photo.name()).isEqualTo(PublicPhoto.PHOTOGRAPHER_NAME);
+            assertThat(photo.studentId()).isEqualTo(PublicPhoto.PHOTOGRAPHER_STUDENT_ID);
+            assertThat(photo.uploadedBy()).isEqualTo(MEMBER_ID);
+        });
+        assertThat(photos).extracting(photo -> PhotoTags.parse(photo.tags()))
+                .containsExactly(List.of("风光"), List.of("公共素材"));
+        // 公共照片 ZIP 不解锁本人申报工时。
+        assertThatThrownBy(() -> service.declareWorklog(member, project.getId(),
+                new OpenProjectUploadService.WorklogDeclaration(java.time.LocalDate.now(), 60, 0, null)))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("请先在这个选题上传自己的照片");
     }
 }

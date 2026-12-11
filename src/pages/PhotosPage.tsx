@@ -48,7 +48,7 @@ import type { BatchTagMode } from '../BatchTagModal'
 import TagSelect from '../TagSelect'
 import { MAX_TAG_LENGTH, normalizeTags, tagRules } from '../photoTags'
 import {
-  PUBLIC_PHOTO_HINT, isPublicPhoto, photographerPayload, publicPhotographerFirst, withPublicPhotographer,
+  PUBLIC_PHOTO_HINT, isPublicPhoto, publicPhotographerFirst, resolveUploadPhotographerPayload, withPublicPhotographer,
 } from '../publicPhoto'
 import { readRecentTags, recordTagSearch } from '../photoTagHistory'
 import RecentTagChips from '../RecentTagChips'
@@ -84,6 +84,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
   const canEditMetadata = isAdministrator(user)
   const [metadataOpen, setMetadataOpen] = useState(false)
   const [uploadForm] = Form.useForm()
+  const uploadPublicPhoto = Boolean(Form.useWatch('publicPhoto', uploadForm))
   const [uploadOpen, setUploadOpen] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadPhase, setUploadPhase] = useState<'uploading' | 'processing' | null>(null)
@@ -230,7 +231,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
         method: 'POST', url: '/photos/upload-tickets', data: {
           requestId: values.requestId || null, projectId: values.projectId || null,
           fileName: file.name, contentType: file.type, size: file.size, sha256: hash,
-          ...photographerPayload(values.photographerContactId),
+          ...resolveUploadPhotographerPayload(values.publicPhoto, values.photographerContactId),
           takenAt: values.takenAt.format('YYYY-MM-DDTHH:mm:ss'),
         },
       })
@@ -248,7 +249,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
           ? `这张图片没能处理完成：${photo.failureReason}`
           : '这张图片没能处理完成，可能是文件损坏。换一张 JPG / PNG / GIF 再传一次。')
       }
-      setUploadOpen(false); uploadForm.resetFields(); await reload()
+      setUploadOpen(false); uploadForm.resetFields(); await reload(); void reloadPhotographerNames()
     } catch (e) { message.error((e as Error).message) }
     finally { setUploading(false); setUploadPhase(null); setUploadPercent(0) }
   }
@@ -712,13 +713,19 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
         </Form.Item>
         <Row gutter={16}><Col span={12}><Form.Item label="图片标题" name="title" rules={[{ required: true }]}><Input /></Form.Item></Col>
           <Col span={12}><Form.Item label="拍摄时间" name="takenAt" rules={[{ required: true }]}><DatePicker showTime style={{ width: '100%' }} /></Form.Item></Col></Row>
-        <Form.Item label="拍摄者" name="photographerContactId" extra={PUBLIC_PHOTO_HINT}
-          rules={[{ required: true, message: '请从通讯录选择拍摄者，或选「公共照片」' }]}>
-          <Select showSearch optionFilterProp="label" loading={photographersLoading}
-            placeholder={photographers.length ? '按姓名或学号选择' : '通讯录为空，可先选「公共照片」或到「通讯录」页添加成员'}
-            notFoundContent={photographersLoading ? '正在加载通讯录…' : '通讯录中没有可用成员'}
-            options={withPublicPhotographer(photographers)} />
+        <Form.Item name="publicPhoto" valuePropName="checked"
+          extra={uploadPublicPhoto ? PUBLIC_PHOTO_HINT : undefined}>
+          <Checkbox>作为公共照片上传</Checkbox>
         </Form.Item>
+        {!uploadPublicPhoto && (
+          <Form.Item label="拍摄者" name="photographerContactId" extra={PUBLIC_PHOTO_HINT}
+            rules={[{ required: true, message: '请从通讯录选择拍摄者，或勾选「作为公共照片上传」' }]}>
+            <Select showSearch optionFilterProp="label" loading={photographersLoading}
+              placeholder={photographers.length ? '按姓名或学号选择' : '通讯录为空，可勾选「作为公共照片上传」或到「通讯录」页添加成员'}
+              notFoundContent={photographersLoading ? '正在加载通讯录…' : '通讯录中没有可用成员'}
+              options={withPublicPhotographer(photographers)} />
+          </Form.Item>
+        )}
         <Form.Item label="标签" name="tags" rules={tagRules}><TagSelect /></Form.Item>
         <Form.Item label="图片说明" name="description"><Input.TextArea rows={3} /></Form.Item>
       </Form>

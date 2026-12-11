@@ -1,5 +1,5 @@
 import {
-  Alert, App, Button, Card, DatePicker, Form, Input, Progress, Result, Select,
+  Alert, App, Button, Card, Checkbox, DatePicker, Form, Input, Progress, Result, Select,
   Space, Steps, Typography, Upload,
 } from 'antd'
 import { ArrowLeftOutlined, FileZipOutlined, InboxOutlined } from '@ant-design/icons'
@@ -17,7 +17,7 @@ import type {
   BatchUploadStatus, BatchUploadView, CampusMember, DedupedMember, EntityId, PhotoRequest, Project, TagOptions,
 } from '../types'
 import {
-  PUBLIC_PHOTOGRAPHER_VALUE, PUBLIC_PHOTO_HINT, photographerOptionsFor, photographerPayload,
+  PUBLIC_PHOTOGRAPHER_VALUE, PUBLIC_PHOTO_HINT, photographerOptionsFor, resolveUploadPhotographerPayload,
 } from '../publicPhoto'
 import TagSelect from '../TagSelect'
 import { normalizeTags, tagRules } from '../photoTags'
@@ -29,7 +29,8 @@ const TERMINAL_STATUSES: BatchUploadStatus[] = ['SUCCEEDED', 'PARTIALLY_SUCCEEDE
 
 type FormValues = {
   archive: { originFileObj?: File }[]
-  photographerContactId: EntityId
+  publicPhoto?: boolean
+  photographerContactId?: EntityId
   takenAt: dayjs.Dayjs
   tags?: string[]
   description?: string
@@ -59,6 +60,7 @@ export default function BatchUploadPage() {
   const uploadLimits = useUploadLimits()
   const zipTooLarge = `ZIP 压缩包不得超过 ${describeBytes(uploadLimits.PHOTO_ZIP_MAX_BYTES)}`
   const [form] = Form.useForm<FormValues>()
+  const asPublicPhoto = Boolean(Form.useWatch('publicPhoto', form))
   const [phase, setPhase] = useState<Phase>('ready')
   const [uploadPercent, setUploadPercent] = useState(0)
   const [batch, setBatch] = useState<BatchUploadView | null>(null)
@@ -96,9 +98,11 @@ export default function BatchUploadPage() {
     tagOptions: { restricted: false, tags: [] } as TagOptions },
   [requestId, requestedProjectId, user?.dataScope])
   const publicPhotosOnly = !!context.data.tagOptions.publicPhotosOnly
-  // 选题只收公共照片：拍摄者直接选好并锁住。
+  // 选题只收公共照片：固定勾选公共照片并锁住。
   useEffect(() => {
-    if (publicPhotosOnly) form.setFieldValue('photographerContactId', PUBLIC_PHOTOGRAPHER_VALUE)
+    if (publicPhotosOnly) {
+      form.setFieldsValue({ publicPhoto: true, photographerContactId: PUBLIC_PHOTOGRAPHER_VALUE })
+    }
   }, [form, publicPhotosOnly])
 
   const currentStep = useMemo(() => {
@@ -174,7 +178,7 @@ export default function BatchUploadPage() {
           method: 'PUT',
           url: `/photos/batches/${ticket.batchId}/metadata`,
           data: {
-            ...photographerPayload(values.photographerContactId),
+            ...resolveUploadPhotographerPayload(publicPhotosOnly || values.publicPhoto, values.photographerContactId),
             takenAt: values.takenAt.format('YYYY-MM-DDTHH:mm:ss'),
             tags: sharedTags,
             description: values.description,
@@ -274,13 +278,19 @@ export default function BatchUploadPage() {
             </p>
           </Upload.Dragger>
         </Form.Item>
-        <Form.Item label="拍摄者" name="photographerContactId"
-          extra={publicPhotosOnly ? '这个选题只收公共照片，拍摄者固定为「公共照片」。' : PUBLIC_PHOTO_HINT}
-          rules={[{ required: true, message: '请从通讯录选择拍摄者，或选「公共照片」' }]}>
-          <Select showSearch optionFilterProp="label" disabled={publicPhotosOnly}
-            options={photographerOptionsFor(context.data.members, publicPhotosOnly)}
-            placeholder={context.data.members.length ? '按姓名或学号选择' : '通讯录中没有可用成员，可选「公共照片」'} />
+        <Form.Item name="publicPhoto" valuePropName="checked"
+          extra={publicPhotosOnly ? '这个选题只收公共照片，拍摄者固定为「公共照片」。'
+            : asPublicPhoto ? PUBLIC_PHOTO_HINT : undefined}>
+          <Checkbox disabled={publicPhotosOnly || submitting}>作为公共照片上传</Checkbox>
         </Form.Item>
+        {!publicPhotosOnly && !asPublicPhoto && (
+          <Form.Item label="拍摄者" name="photographerContactId" extra={PUBLIC_PHOTO_HINT}
+            rules={[{ required: true, message: '请从通讯录选择拍摄者，或勾选「作为公共照片上传」' }]}>
+            <Select showSearch optionFilterProp="label" disabled={submitting}
+              options={photographerOptionsFor(context.data.members, false)}
+              placeholder={context.data.members.length ? '按姓名或学号选择' : '通讯录中没有可用成员，可勾选「作为公共照片上传」'} />
+          </Form.Item>
+        )}
         <Form.Item label="统一拍摄时间" name="takenAt" rules={[{ required: true }]}>
           <DatePicker showTime style={{ width: '100%' }} />
         </Form.Item>
@@ -306,7 +316,7 @@ export default function BatchUploadPage() {
           description={batch.items.filter(item => item.failureReason)
             .map(item => `${item.originalFileName}：${item.failureReason}`).join('；')} />}
         <Button type="primary" size="large" block icon={<FileZipOutlined />}
-          loading={submitting} disabled={!context.data.members.length} onClick={() => void submit()}>
+          loading={submitting} onClick={() => void submit()}>
           上传并自动整理
         </Button>
       </Form>

@@ -26,6 +26,7 @@ export const openUploadApi = {
 
   ticket: (projectId: EntityId, file: {
     fileName: string; contentType: string; size: number; sha256: string; takenAt?: string | null
+    publicPhoto?: boolean
   }) => api<OpenUploadTicket>({ method: 'POST', url: `${BASE}/projects/${projectId}/upload-tickets`, data: file }),
 
   // tags 与上传链接同一条规则：预设、相册里已有的或自己造的都行，保留标签 deprecated 除外。
@@ -38,7 +39,7 @@ export const openUploadApi = {
     api<{ photoId: EntityId; tags: string[] }>({ method: 'PUT', url: `${BASE}/uploads/${photoId}/tags`, data: { tags } }),
 
   // ZIP：建批次 → PUT 压缩包 → complete（后台解包）→ 轮询到待整理 → finish。限额与站内同一套。
-  createBatch: (projectId: EntityId, archive: { archiveFileName: string; archiveSize: number }) =>
+  createBatch: (projectId: EntityId, archive: { archiveFileName: string; archiveSize: number; publicPhoto?: boolean }) =>
     api<{ batchId: string; tickets: ShareArchiveTicket[] }>({
       method: 'POST', url: `${BASE}/projects/${projectId}/upload-batches`, data: archive,
     }),
@@ -49,10 +50,10 @@ export const openUploadApi = {
   batchStatus: (batchId: string) => api<ShareUploadBatch>({ url: `${BASE}/upload-batches/${batchId}` }),
 
   finishBatch: (batchId: string, takenAt?: string | null, tags: string[] = [],
-                itemTags?: { itemId: EntityId; tags: string[] }[]) =>
+                itemTags?: { itemId: EntityId; tags: string[] }[], publicPhoto = false) =>
     api<ShareUploadBatch>({
       method: 'POST', url: `${BASE}/upload-batches/${batchId}/finish`,
-      data: { takenAt: takenAt ?? null, tags, itemTags: itemTags ?? null },
+      data: { takenAt: takenAt ?? null, tags, itemTags: itemTags ?? null, publicPhoto },
     }),
 
   // 申报本人的工时；姓名学号由服务端取本人的，不在这里发。

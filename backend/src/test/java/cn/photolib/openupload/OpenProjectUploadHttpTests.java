@@ -136,6 +136,33 @@ class OpenProjectUploadHttpTests {
     }
 
     @Test
+    void publicPhotoFlagIsAcceptedWhileArbitraryPhotographerFieldsStayIgnored() throws Exception {
+        signedInWith(Set.of(PermissionCode.PROJECT_OPEN_UPLOAD));
+
+        mvc.perform(signed(post("/api/v1/open-project-uploads/projects/" + project.getId() + "/upload-tickets"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"fileName":"pub.jpg","contentType":"image/jpeg","size":2048,
+                                 "sha256":"%s","publicPhoto":true,"photographerName":"冒名",
+                                 "photographerStudentId":"20990001"}
+                                """.formatted("b".repeat(64))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.uploadUrl").isNotEmpty());
+
+        var row = jdbc.sql("""
+                        SELECT photographer_name, photographer_student_id, uploaded_by FROM photo
+                        WHERE project_id = :project AND sha256 = :sha
+                        """).param("project", project.getId()).param("sha", "b".repeat(64))
+                .query((rs, n) -> new Object[] {rs.getString(1), rs.getString(2), rs.getLong(3)}).single();
+        assertThat(row).containsExactly("公共照片", "", MEMBER_ID);
+
+        mvc.perform(signed(get("/api/v1/open-project-uploads/projects/" + project.getId() + "/tags")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.publicPhotosOnly").value(false))
+                .andExpect(jsonPath("$.data.hasPersonalPhotos").value(false));
+    }
+
+    @Test
     void requestValidationMatchesTheUploadLinkEndpoints() throws Exception {
         signedInWith(Set.of(PermissionCode.PROJECT_OPEN_UPLOAD));
 

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
-  canDeclareWorklog, identityState, normalizeStudentId, studentIdProblem,
+  canDeclareOpenWorklog, canDeclareWorklog, effectiveOpenPublicPhoto, identityState, normalizeStudentId,
+  studentIdProblem,
 } from '../src/openProjectUploadRules.ts'
 import { declaredCountOn } from '../src/shareWorklog.ts'
 
@@ -39,6 +40,18 @@ test('申报工时前要先在这个选题交过图', () => {
   assert.equal(canDeclareWorklog(0, 0), false)
   assert.equal(canDeclareWorklog(1, 0), true)
   assert.equal(canDeclareWorklog(0, 3), true)
+})
+
+test('开放项目作为公共照片上传与工时申报规则', () => {
+  // 仅收公共照片的选题强制公共照片、不允许报工时
+  assert.equal(effectiveOpenPublicPhoto(true, false), true)
+  assert.equal(effectiveOpenPublicPhoto(false, false), false)
+  assert.equal(effectiveOpenPublicPhoto(false, true), true)
+
+  assert.equal(canDeclareOpenWorklog(true, 5, true), false)
+  assert.equal(canDeclareOpenWorklog(false, 0, false), false)
+  assert.equal(canDeclareOpenWorklog(false, 1, false), true)
+  assert.equal(canDeclareOpenWorklog(false, 0, true), true)
 })
 
 test('同一天的提醒对开放项目的申报记录同样适用', () => {
@@ -80,4 +93,15 @@ test('工时页认得开放项目申报这个来源', async () => {
   assert.match(worklogs, /\{ value: 'OPEN_PROJECT', label: '开放项目' \}/)
   assert.match(worklogs, /!item\.shareLinkId && !item\.openProjectId && item\.userId === user\?\.id/)
   assert.match(analysis, /\{ value: 'OPEN_PROJECT', label: '开放项目申报' \}/)
+})
+
+test('开放项目上传页提供作为公共照片上传选项并向后端传递 publicPhoto', async () => {
+  const [client, page] = await Promise.all([
+    read('openProjectUpload.ts'), read('pages/OpenProjectUploadPage.tsx'),
+  ])
+  assert.match(page, /作为公共照片上传/)
+  assert.match(page, /publicPhoto:\s*targetPublic/)
+  assert.match(page, /publicPhoto:\s*archivePublic/)
+  assert.match(client, /publicPhoto\?:\s*boolean/)
+  assert.match(client, /itemTags:\s*itemTags\s*\?\?\s*null,\s*publicPhoto/)
 })

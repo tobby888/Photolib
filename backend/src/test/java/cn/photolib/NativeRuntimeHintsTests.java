@@ -23,10 +23,13 @@ import cn.photolib.mail.SmtpMailSender;
 import cn.photolib.notification.UserNotificationController;
 import cn.photolib.notification.wecom.WeComConfig;
 import cn.photolib.notification.wecom.WeComMessageType;
+import cn.photolib.openupload.OpenProjectUploadController;
+import cn.photolib.openupload.OpenProjectUploadService;
 import cn.photolib.performance.PerformanceConfig;
 import cn.photolib.photo.ImageCompressor;
 import cn.photolib.photo.OriginalCleanupJob;
 import cn.photolib.photo.PhotoProcessingWorkspace;
+import cn.photolib.photo.batch.BatchUploadController;
 import cn.photolib.photo.mapper.PhotoMapper;
 import cn.photolib.statistics.ExpiredExportCleanupJob;
 import cn.photolib.storage.LocalStorageController;
@@ -157,6 +160,9 @@ class NativeRuntimeHintsTests {
                 cn.photolib.doc.DocService.ManageNode[].class,
                 cn.photolib.recruitment.model.RecruitmentFormSchema.Field[].class,
                 cn.photolib.dashboard.RequestMetrics.Endpoint[].class,
+                OpenProjectUploadService.OpenProject[].class,
+                OpenProjectUploadService.ProjectTags[].class,
+                OpenProjectUploadService.OwnPhoto[].class,
                 OriginalCleanupJob[].class,
                 ExpiredExportCleanupJob[].class,
                 TemporaryFileCleanupJob[].class,
@@ -237,6 +243,28 @@ class NativeRuntimeHintsTests {
         assertThat(RuntimeHintsPredicates.reflection()
                 .onType(BrandingController.FooterLink.class)
                 .withMemberCategory(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS)).accepts(brandingHints);
+
+        RuntimeHints openUploadHints = collectHints(OpenProjectUploadController.class);
+        for (String requestType : new String[]{
+                "cn.photolib.openupload.OpenProjectUploadController$UploadTicketRequest",
+                "cn.photolib.openupload.OpenProjectUploadController$UploadBatchRequest",
+                "cn.photolib.openupload.OpenProjectUploadController$UploadBatchFinishRequest"}) {
+            TypeReference ref = TypeReference.of(requestType);
+            assertThat(RuntimeHintsPredicates.reflection().onType(ref)
+                    .withMemberCategory(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS)).accepts(openUploadHints);
+            assertThat(RuntimeHintsPredicates.reflection().onType(ref)
+                    .withMemberCategory(MemberCategory.INVOKE_DECLARED_METHODS)).accepts(openUploadHints);
+        }
+        for (Class<?> dtoType : new Class<?>[]{
+                BatchUploadController.ItemTagsRequest.class,
+                OpenProjectUploadService.OpenProject.class,
+                OpenProjectUploadService.ProjectTags.class,
+                OpenProjectUploadService.OwnPhoto.class}) {
+            assertThat(RuntimeHintsPredicates.reflection().onType(dtoType)
+                    .withMemberCategory(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS)).accepts(openUploadHints);
+            assertThat(RuntimeHintsPredicates.reflection().onType(dtoType)
+                    .withMemberCategory(MemberCategory.INVOKE_DECLARED_METHODS)).accepts(openUploadHints);
+        }
 
         RuntimeHints webAuthnHints = collectHints(WebAuthnSupport.class);
         for (Class<?> type : new Class<?>[]{
