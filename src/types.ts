@@ -571,24 +571,29 @@ export interface OpenUploadMe {
   studentIdProblem?: string | null
 }
 
-/** 开放项目上传页能传的选题：进行中、不是「仅收公共照片」的。 */
+/** 开放项目上传页能传的选题：所有进行中的选题（含仅收公共照片的）。 */
 export interface OpenProject {
   id: EntityId
   title: string
   description?: string | null
   type: ProjectType
+  /** 仅接收公共照片：传进来的照片拍摄者固定为「公共照片」，不计入被引，也不能申报工时。 */
+  publicPhotosOnly?: boolean
 }
 
 export interface OpenProjectTags {
   projectId: EntityId
   presetTags: string[]
   existingTags: string[]
+  publicPhotosOnly?: boolean
+  /** 本人是否已在该选题以本人身份交过照片（不含公共照片），用于判断能否申报工时。 */
+  hasPersonalPhotos?: boolean
 }
 
-/** 开放项目上传的单张票据；与上传链接的 {@link ShareUploadTicket} 同形，只是没有拍摄者——永远是本人。 */
+/** 开放项目上传的单张票据；与上传链接的 {@link ShareUploadTicket} 同形，只是没有拍摄者——由服务端按本人或公共照片解析。 */
 export type OpenUploadTicket = Omit<ShareUploadTicket, 'photographerName'>
 
-/** 本人在一个开放选题里传的一张图（上传账号和拍摄者都是本人）。 */
+/** 本人在一个开放选题里传的一张图（本人名下或本人作为公共照片上传）。 */
 export interface OpenOwnPhoto {
   id: EntityId
   title?: string | null
@@ -597,6 +602,8 @@ export interface OpenOwnPhoto {
   takenAt?: string | null
   createdAt?: string | null
   tags: string[]
+  /** 是否为作为公共照片上传的图片（拍摄者为「公共照片」）。 */
+  publicPhoto?: boolean
 }
 
 /** 本人在开放项目上传页申报的一条工时。 */

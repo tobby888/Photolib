@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
   PUBLIC_PHOTOGRAPHER, PUBLIC_PHOTOGRAPHER_VALUE, isPublicPhoto, photographerOptionsFor, photographerPayload,
-  publicPhotographerFirst, withPublicPhotographer,
+  publicPhotographerFirst, resolveUploadPhotographerPayload, withPublicPhotographer,
 } from '../src/publicPhoto.ts'
 import { PUBLIC_UPLOADER_KEY, canRetag, uploaderKey } from '../src/shareUpload.ts'
 import type { ShareUploadItem } from '../src/shareUpload.ts'
@@ -33,6 +33,25 @@ test('提交时公共照片发 publicPhoto，通讯录成员发 photographerCont
   assert.deepEqual(photographerPayload(PUBLIC_PHOTOGRAPHER_VALUE), { publicPhoto: true })
   assert.deepEqual(photographerPayload('42'), { photographerContactId: '42' })
   assert.deepEqual(photographerPayload(7), { photographerContactId: 7 })
+})
+
+test('显式勾选「作为公共照片上传」时优先发 publicPhoto，未勾选则按拍摄者下拉框决定', () => {
+  assert.deepEqual(resolveUploadPhotographerPayload(true, undefined), { publicPhoto: true })
+  assert.deepEqual(resolveUploadPhotographerPayload(true, '42'), { publicPhoto: true })
+  assert.deepEqual(resolveUploadPhotographerPayload(false, PUBLIC_PHOTOGRAPHER_VALUE), { publicPhoto: true })
+  assert.deepEqual(resolveUploadPhotographerPayload(false, '42'), { photographerContactId: '42' })
+  assert.deepEqual(resolveUploadPhotographerPayload(undefined, 7), { photographerContactId: 7 })
+})
+
+test('图片库单张上传与批量上传页面均提供「作为公共照片上传」勾选框且不因通讯录为空禁传', async () => {
+  const [photosPage, batchPage] = await Promise.all([
+    read('src/pages/PhotosPage.tsx'), read('src/pages/BatchUploadPage.tsx'),
+  ])
+  assert.match(photosPage, /作为公共照片上传/)
+  assert.match(photosPage, /resolveUploadPhotographerPayload\(values\.publicPhoto, values\.photographerContactId\)/)
+  assert.match(batchPage, /作为公共照片上传/)
+  assert.match(batchPage, /resolveUploadPhotographerPayload\(publicPhotosOnly \|\| values\.publicPhoto, values\.photographerContactId\)/)
+  assert.doesNotMatch(batchPage, /disabled=\{!context\.data\.members\.length\}/)
 })
 
 test('图库拍摄者筛选候选把公共照片挪到最前面，没有就不凭空加', () => {

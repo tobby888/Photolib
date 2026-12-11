@@ -1,9 +1,10 @@
 import {
-  Alert, App, Button, Card, DatePicker, Empty, Form, Input, InputNumber, List, Pagination, Progress, Result,
+  Alert, App, Button, Card, Checkbox, DatePicker, Empty, Form, Input, InputNumber, List, Pagination, Progress, Result,
   Segmented, Select, Skeleton, Space, Tag, Typography, Upload,
 } from 'antd'
 import {
-  ClockCircleOutlined, CloudUploadOutlined, FileZipOutlined, IdcardOutlined, InboxOutlined, ReloadOutlined,
+  ClockCircleOutlined, CloudUploadOutlined, FileZipOutlined, IdcardOutlined, InboxOutlined, PictureOutlined,
+  ReloadOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -13,9 +14,10 @@ import TagSelect from '../TagSelect'
 import ZipTagReviewModal from '../ZipTagReviewModal'
 import { openUploadApi } from '../openProjectUpload'
 import {
-  canDeclareWorklog, identityState, normalizeStudentId, studentIdProblem,
+  canDeclareOpenWorklog, effectiveOpenPublicPhoto, identityState, normalizeStudentId, studentIdProblem,
 } from '../openProjectUploadRules'
 import { PhotoPlaceholder, pickPlaceholderImage, usePlaceholderImages } from '../photoPlaceholder'
+import { PUBLIC_PHOTOGRAPHER } from '../publicPhoto'
 import { prepareImageForUpload } from '../prepareUploadImage'
 import { sha256Hex } from '../recruitmentUpload'
 import {
@@ -88,6 +90,7 @@ export default function OpenProjectUploadPage() {
   const [projects, setProjects] = useState<OpenProject[] | null>(null)
   const [tags, setTags] = useState<OpenProjectTags | null>(null)
   const [batchTags, setBatchTags] = useState<string[]>([])
+  const [asPublicPhoto, setAsPublicPhoto] = useState(false)
 
   const [mode, setMode] = useState<UploadMode>('files')
   const [items, setItems] = useState<ShareUploadItem[]>([])
@@ -97,6 +100,7 @@ export default function OpenProjectUploadPage() {
   const [archivePhase, setArchivePhase] = useState<ArchivePhase | null>(null)
   const [archivePercent, setArchivePercent] = useState(0)
   const [archiveBatch, setArchiveBatch] = useState<ShareUploadBatch | null>(null)
+  const [archiveBatchPublic, setArchiveBatchPublic] = useState(false)
   const [review, setReview] = useState<TagReview | null>(null)
 
   const [ownPhotos, setOwnPhotos] = useState<PageData<OpenOwnPhoto> | null>(null)
@@ -132,14 +136,16 @@ export default function OpenProjectUploadPage() {
     })
   }, [identity, message])
 
-  // 换选题：清掉上一选题的标签和列表，免得把这边的标签带到那边去。
+  // 换选题：清掉上一选题的标签、公共照片勾选和列表，免得把这边的选项带到那边去。
   useEffect(() => {
     setTags(null)
     setBatchTags([])
+    setAsPublicPhoto(false)
     setOwnPhotos(null)
     setOwnPage(1)
     setWorklogs([])
     setArchiveBatch(null)
+    setArchiveBatchPublic(false)
     if (!projectId || identity !== 'ready') return
     let cancelled = false
     openUploadApi.tags(projectId).then(result => { if (!cancelled) setTags(result) })
@@ -202,11 +208,13 @@ export default function OpenProjectUploadPage() {
     setOwnSignal(current => current + 1)
   }
 
-  // 每张图带上自己入队时所在的选题：传的途中切换选题，排着的那几张仍进原来的选题。
+  // 每张图带上自己入队时所在的选题和公共照片选项：传的途中切状态，排着的那几张仍按入队时的设置上传。
   const itemProjects = useRef(new Map<string, string>())
+  const itemPublic = useRef(new Map<string, boolean>())
 
   const uploadOne = async (item: ShareUploadItem) => {
     const target = itemProjects.current.get(item.key)
+    const targetPublic = Boolean(itemPublic.current.get(item.key))
     if (!target) {
       patch(item.key, { stage: 'failed', error: '请先选择选题' })
       return
@@ -220,6 +228,7 @@ export default function OpenProjectUploadPage() {
         size: uploadFile.size,
         sha256: await sha256Hex(uploadFile),
         takenAt: dayjs(uploadFile.lastModified).format('YYYY-MM-DDTHH:mm:ss'),
+        publicPhoto: targetPublic,
       })
       patch(item.key, { photoId: ticket.photoId })
       if (ticket.status === 'AVAILABLE' || ticket.status === 'ARCHIVED') {
@@ -256,6 +265,10 @@ export default function OpenProjectUploadPage() {
     pump.push(queued)
   }
 
+  const project = projects?.find(item => String(item.id) === projectId)
+  const projectPublicOnly = Boolean(project?.publicPhotosOnly || tags?.publicPhotosOnly)
+  const uploadAsPublic = effectiveOpenPublicPhoto(projectPublicOnly, asPublicPhoto)
+
   const enqueue = (files: File[]) => {
     if (!projectId) {
       message.warning('请先选择选题')
@@ -264,7 +277,10 @@ export default function OpenProjectUploadPage() {
     const added = addToQueue(itemsRef.current, files, uploadLimits, batchTags)
     added.errors.forEach(error => message.error(error))
     if (added.dropped) message.warning(`一次最多 ${MAX_QUEUE_SIZE} 张，多出的 ${added.dropped} 张请分批上传`)
-    added.items.forEach(item => itemProjects.current.set(item.key, projectId))
+    added.items.forEach(item => {
+      itemProjects.current.set(item.key, projectId)
+      itemPublic.current.set(item.key, uploadAsPublic)
+    })
     updateItems(current => [...current, ...added.items])
     startQueue(added.items)
   }
@@ -295,12 +311,16 @@ export default function OpenProjectUploadPage() {
       return
     }
     const archiveTags = [...batchTags]
+    const archivePublic = uploadAsPublic
     setRunning(true)
     setArchiveBatch(null)
+    setArchiveBatchPublic(archivePublic)
     setArchivePercent(0)
     setArchivePhase('uploading')
     try {
-      const ticket = await openUploadApi.createBatch(projectId, { archiveFileName: file.name, archiveSize: file.size })
+      const ticket = await openUploadApi.createBatch(projectId, {
+        archiveFileName: file.name, archiveSize: file.size, publicPhoto: archivePublic,
+      })
       const target = ticket.tickets[0]
       if (!target) throw new Error('没能创建压缩包的上传地址，请重试')
       await uploadToObjectStorage(target, file, setArchivePercent)
@@ -313,7 +333,7 @@ export default function OpenProjectUploadPage() {
 
       const finish = async (itemTags?: { itemId: EntityId; tags: string[] }[]) => {
         setArchiveBatch(await openUploadApi.finishBatch(ticket.batchId,
-          dayjs(file.lastModified).format('YYYY-MM-DDTHH:mm:ss'), archiveTags, itemTags))
+          dayjs(file.lastModified).format('YYYY-MM-DDTHH:mm:ss'), archiveTags, itemTags, archivePublic))
       }
       const archiveItems: ArchiveItem[] = (extracted.items ?? [])
         .map(item => ({ id: item.itemId, fileName: item.originalFileName, folderPath: item.folderPath }))
@@ -451,28 +471,39 @@ export default function OpenProjectUploadPage() {
   const tagCandidates = [...new Set([
     ...(tags?.presetTags ?? []), ...(tags?.existingTags ?? []), ...batchTags, ...items.flatMap(item => item.tags),
   ])]
-  const handedInThisVisit = summary.done + (archiveBatch?.successCount ?? 0)
-  const worklogAllowed = canDeclareWorklog(handedInThisVisit, ownPhotos?.total ?? 0)
+  const personalDoneThisVisit = items.filter(item =>
+    item.stage === 'done'
+    && itemProjects.current.get(item.key) === projectId
+    && !itemPublic.current.get(item.key),
+  ).length + (!archiveBatchPublic ? (archiveBatch?.successCount ?? 0) : 0)
+  const hasPersonalPhotos = Boolean(tags?.hasPersonalPhotos)
+    || Boolean(ownPhotos?.items.some(item => !item.publicPhoto))
+  const worklogAllowed = canDeclareOpenWorklog(projectPublicOnly, personalDoneThisVisit, hasPersonalPhotos)
   const sameDayCount = worklogDate ? declaredCountOn(worklogs, worklogDate.format('YYYY-MM-DD')) : 0
-  const project = projects?.find(item => String(item.id) === projectId)
 
   return <Space direction="vertical" size="large" style={{ width: '100%' }}>
     <Card title="开放项目上传">
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
         <Typography.Text>
-          上传的照片和申报的工时都记在{' '}
-          <Typography.Text strong>{me?.displayName}（{me?.studentId}）</Typography.Text>{' '}名下。
-          这里只能传你本人拍的照片、报你本人的工时。
+          本人身份：{' '}
+          <Typography.Text strong>{me?.displayName}（{me?.studentId}）</Typography.Text>。
+          默认传在你本人名下，也可以在下方勾选「作为公共照片上传」（不计入被引，也不能申报工时）。
         </Typography.Text>
         <Select<string> style={{ width: '100%', maxWidth: 480 }} placeholder="选择要上传到的选题"
           loading={!projects} value={projectId} disabled={uploadBusy} showSearch optionFilterProp="label"
           notFoundContent={projects ? '现在没有开放上传的选题' : undefined}
-          options={(projects ?? []).map(item => ({ value: String(item.id), label: item.title }))}
+          options={(projects ?? []).map(item => ({
+            value: String(item.id),
+            label: item.publicPhotosOnly ? `${item.title}（仅收公共照片）` : item.title,
+          }))}
           onChange={value => setSearchParams(value ? { projectId: value } : {})} />
         {project?.description && <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
           {project.description}
         </Typography.Paragraph>}
-        {uploadBusy && <Typography.Text type="secondary">正在上传，传完这一批再切换选题</Typography.Text>}
+        {projectPublicOnly && <Alert type="info" showIcon
+          message="这个选题仅接收公共照片"
+          description={`传进来的照片拍摄者都固定为「${PUBLIC_PHOTOGRAPHER}」，不属于任何成员、不计入被引，也不能申报工时。`} />}
+        {uploadBusy && <Typography.Text type="secondary">正在上传，传完这一批再切换选题或上传模式</Typography.Text>}
       </Space>
     </Card>
 
@@ -490,6 +521,29 @@ export default function OpenProjectUploadPage() {
           </Button>}
         </Space> : null}>
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+          {projectPublicOnly ? (
+            <Tag icon={<PictureOutlined />} color="cyan">
+              拍摄者固定为「{PUBLIC_PHOTOGRAPHER}」 · 不计被引 · 不计工时
+            </Tag>
+          ) : (
+            <Space direction="vertical" size={4} style={{ width: '100%' }}>
+              <Space wrap align="center">
+                <Checkbox checked={asPublicPhoto} disabled={uploadBusy}
+                  onChange={event => setAsPublicPhoto(event.target.checked)}>
+                  作为公共照片上传
+                </Checkbox>
+                {asPublicPhoto
+                  ? <Tag icon={<PictureOutlined />} color="cyan">公共照片 · 不计被引 · 不计工时</Tag>
+                  : <Typography.Text type="secondary">
+                      当前记在：{me?.displayName}（{me?.studentId}）名下
+                    </Typography.Text>}
+              </Space>
+              {asPublicPhoto && <Typography.Text type="secondary">
+                拍摄者记为「{PUBLIC_PHOTOGRAPHER}」：不属于任何成员、不计入被引，也不能用来申报工时。
+              </Typography.Text>}
+            </Space>
+          )}
+
           <Space direction="vertical" size={4} style={{ width: '100%' }}>
             <Typography.Text>这批照片的标签（可不选）</Typography.Text>
             <TagSelect presets={tagCandidates} value={batchTags} onChange={value => setBatchTags(value ?? [])}
@@ -544,6 +598,7 @@ export default function OpenProjectUploadPage() {
                 <List.Item.Meta
                   title={<Space wrap>
                     <span>{item.file.name}</span>
+                    {itemPublic.current.get(item.key) && <Tag color="cyan">公共照片</Tag>}
                     {item.stage === 'done' && <Tag color="green">已完成</Tag>}
                     {item.stage === 'processing' && <Tag color="blue">处理中</Tag>}
                     {item.stage === 'uploading' && <Tag color="processing">上传中</Tag>}
@@ -606,7 +661,10 @@ export default function OpenProjectUploadPage() {
                       fallback={pickPlaceholderImage(placeholderImages, photo.id)} />
                   : <PhotoPlaceholder seed={photo.id}><span>处理中</span></PhotoPlaceholder>}>
                   <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                    <Typography.Text ellipsis={{ tooltip: photo.title }}>{photo.title || '未命名'}</Typography.Text>
+                    <Space size={4} wrap>
+                      <Typography.Text ellipsis={{ tooltip: photo.title }}>{photo.title || '未命名'}</Typography.Text>
+                      {photo.publicPhoto && <Tag color="cyan" style={{ marginInlineEnd: 0 }}>公共照片</Tag>}
+                    </Space>
                     <TagSelect presets={tagCandidates} size="small" value={photo.tags} disabled={!editable}
                       onChange={value => retag(photo, value ?? [])} placeholder="打标签（可不选）"
                       style={{ width: '100%' }} />
@@ -619,13 +677,16 @@ export default function OpenProjectUploadPage() {
         </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有在这个选题传过照片" />}
       </Card>
 
-      <Card title="申报工时" extra={<Tag icon={<ClockCircleOutlined />}>传完照片后填写</Tag>}>
+      {!projectPublicOnly && <Card title="申报工时" extra={<Tag icon={<ClockCircleOutlined />}>传完照片后填写</Tag>}>
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
           <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-            在这个选题传成功至少一张本人的照片之后，可以在这里申报这次拍摄和修图花的时间。
+            在这个选题传成功至少一张本人的照片之后（不含公共照片），可以在这里申报这次拍摄和修图花的时间。
             提交后直接进入部长和管理员的工时审核，结果显示在下面，也会出现在「工时记录」里。
           </Typography.Paragraph>
-          {!worklogAllowed && <Alert type="info" showIcon message="先在上面传成功至少一张照片，再申报工时" />}
+          {!worklogAllowed && <Alert type="info" showIcon
+            message={uploadAsPublic
+              ? '公共照片不计入工时：先取消勾选「作为公共照片上传」并以本人身份传成功至少一张照片，再申报工时'
+              : '先在上面传成功至少一张本人的照片，再申报工时'} />}
           <Form form={worklogForm} layout="vertical" requiredMark={false}
             disabled={!worklogAllowed || declaring}
             initialValues={{ workDate: dayjs(), shootingMinutes: 0, retouchingMinutes: 0 }}
@@ -669,7 +730,7 @@ export default function OpenProjectUploadPage() {
               </List.Item>
             }} />}
         </Space>
-      </Card>
+      </Card>}
     </>}
 
     {review && <ZipTagReviewModal items={review.items} archive={review.archive} sharedTags={review.sharedTags}

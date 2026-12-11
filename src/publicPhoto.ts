@@ -36,6 +36,17 @@ export function photographerPayload(value: EntityId | null | undefined):
     : { photographerContactId: value }
 }
 
+/**
+ * 带显式「作为公共照片上传」开关的上传表单载荷：
+ * 勾了开关就直接发 `{ publicPhoto: true }`，没勾则照旧按拍摄者下拉框决定（仍兼容在下拉框里直接选公共照片）。
+ */
+export function resolveUploadPhotographerPayload(
+  asPublicPhoto: boolean | null | undefined,
+  photographerContactId: EntityId | null | undefined,
+): { publicPhoto: true } | { photographerContactId: EntityId | null | undefined } {
+  return asPublicPhoto ? { publicPhoto: true } : photographerPayload(photographerContactId)
+}
+
 /** 拍摄者下拉框为空时的提示：通讯录空了也还能选公共照片，所以不算「没得选」。 */
 export const PUBLIC_PHOTO_HINT = '选「公共照片」时图片不属于任何成员，不计入被引。'
 

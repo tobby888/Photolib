@@ -37,3 +37,24 @@ export function identityState(me: {
 export function canDeclareWorklog(handedInThisVisit: number, ownPhotoTotal: number): boolean {
   return handedInThisVisit > 0 || ownPhotoTotal > 0
 }
+
+/** 开放项目上传本次是否按公共照片上传：选题仅收公共照片时固定为 true，否则看用户勾选。 */
+export function effectiveOpenPublicPhoto(
+  projectPublicOnly: boolean | null | undefined,
+  asPublicPhoto: boolean,
+): boolean {
+  return Boolean(projectPublicOnly || asPublicPhoto)
+}
+
+/**
+ * 开放项目能否申报工时：仅收公共照片的选题不接受申报；普通选题里必须以本人身份交过图
+ * （公共照片不计入工时前置条件）。
+ */
+export function canDeclareOpenWorklog(
+  projectPublicOnly: boolean | null | undefined,
+  personalHandedInThisVisit: number,
+  hasPersonalPhotos: boolean,
+): boolean {
+  if (projectPublicOnly) return false
+  return personalHandedInThisVisit > 0 || hasPersonalPhotos
+}

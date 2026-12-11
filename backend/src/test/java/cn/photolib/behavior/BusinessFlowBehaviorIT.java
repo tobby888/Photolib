@@ -385,6 +385,60 @@ class BusinessFlowBehaviorIT {
         assertThat(project.path("status").asString()).isEqualTo("ACTIVE");
     }
 
+    @Test
+    @Order(10)
+    void publicPhotosCanBeUploadedFromBothLibraryAndOpenProject() {
+        String takenAt = LocalDateTime.now(SHANGHAI).minusDays(1).withNano(0).format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+        byte[] libraryImg = SampleImages.jpeg(640, 480, 101);
+        JsonNode libTicket = api.post("/photos/upload-tickets", adminToken, body(
+                "fileName", "library-public.jpg", "contentType", "image/jpeg", "size", libraryImg.length,
+                "sha256", SampleImages.sha256(libraryImg), "publicPhoto", true, "takenAt", takenAt));
+        Api.Response libPut = api.upload(libTicket.path("uploadUrl").asString(), libraryImg,
+                libTicket.path("contentType").asString());
+        assertThat(libPut.status()).as(libPut.text()).isBetween(200, 299);
+        long libPhotoId = libTicket.path("photoId").asLong();
+        api.post("/photos/" + libPhotoId + "/complete-upload", adminToken,
+                body("title", "图库公共照片", "description", "公共素材", "tags", List.of("公共")));
+        JsonNode libPhoto = Api.waitUntil(() -> api.get("/photos/" + libPhotoId, adminToken),
+                value -> Set.of("AVAILABLE", "FAILED").contains(value.path("status").asString()), ASYNC_TIMEOUT);
+        assertThat(libPhoto.path("status").asString()).isEqualTo("AVAILABLE");
+        assertThat(libPhoto.path("photographerName").asString()).isEqualTo("公共照片");
+        assertThat(libPhoto.path("photographerStudentId").asString()).isEmpty();
+        List<String> photographers = new ArrayList<>();
+        api.get("/photos/photographers", adminToken).forEach(node -> photographers.add(node.asString()));
+        assertThat(photographers).contains("公共照片");
+
+        JsonNode openProjects = api.get("/open-project-uploads/projects", adminToken);
+        JsonNode openProject = find(openProjects, projectId);
+        assertThat(openProject.path("publicPhotosOnly").asBoolean()).isFalse();
+        JsonNode openTags = api.get("/open-project-uploads/projects/" + projectId + "/tags", adminToken);
+        assertThat(openTags.path("publicPhotosOnly").asBoolean()).isFalse();
+        assertThat(openTags.path("hasPersonalPhotos").asBoolean()).isFalse();
+
+        byte[] openImg = SampleImages.jpeg(640, 480, 202);
+        JsonNode openTicket = api.post("/open-project-uploads/projects/" + projectId + "/upload-tickets", adminToken,
+                body("fileName", "open-public.jpg", "contentType", "image/jpeg", "size", openImg.length,
+                        "sha256", SampleImages.sha256(openImg), "takenAt", takenAt, "publicPhoto", true));
+        Api.Response openPut = api.upload(openTicket.path("uploadUrl").asString(), openImg,
+                openTicket.path("contentType").asString());
+        assertThat(openPut.status()).as(openPut.text()).isBetween(200, 299);
+        long openPhotoId = openTicket.path("photoId").asLong();
+        api.post("/open-project-uploads/uploads/" + openPhotoId + "/complete", adminToken,
+                body("title", "开放项目公共照片", "tags", List.of("公共素材")));
+        JsonNode openStatus = Api.waitUntil(() -> api.get("/open-project-uploads/uploads/" + openPhotoId, adminToken),
+                value -> !value.path("status").asString().equals("PROCESSING"), ASYNC_TIMEOUT);
+        assertThat(openStatus.path("status").asString()).isEqualTo("AVAILABLE");
+
+        JsonNode ownPhotos = api.get("/open-project-uploads/projects/" + projectId + "/photos", adminToken);
+        JsonNode ownPhoto = find(ownPhotos.path("items"), openPhotoId);
+        assertThat(ownPhoto.path("publicPhoto").asBoolean()).isTrue();
+        JsonNode retagged = api.put("/open-project-uploads/uploads/" + openPhotoId + "/tags", adminToken,
+                body("tags", List.of("公共素材", "校园")));
+        List<String> updatedTags = new ArrayList<>();
+        retagged.path("tags").forEach(node -> updatedTags.add(node.asString()));
+        assertThat(updatedTags).containsExactly("公共素材", "校园");
+    }
+
     private String completeInitialPassword(String username, String initialPassword, String newPassword) {
         JsonNode login = app.login(username, initialPassword);
         assertThat(login.path("mustChangePassword").asBoolean()).isTrue();

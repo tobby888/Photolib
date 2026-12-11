@@ -6,6 +6,7 @@ import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.permission.DataScope;
 import cn.photolib.permission.PermissionCode;
+import cn.photolib.photo.PublicPhoto;
 import cn.photolib.photo.batch.BatchUploadService;
 import cn.photolib.photo.mapper.PhotoMapper;
 import cn.photolib.photo.model.PhotoEntity;
@@ -108,8 +109,12 @@ class OpenProjectUploadTests {
     }
 
     private static OpenProjectUploadService.TicketCommand file(String sha) {
+        return file(sha, false);
+    }
+
+    private static OpenProjectUploadService.TicketCommand file(String sha, boolean publicPhoto) {
         return new OpenProjectUploadService.TicketCommand("field.jpg", "image/jpeg", 2_048L, sha.repeat(64),
-                LocalDateTime.of(2026, 12, 1, 9, 30));
+                LocalDateTime.of(2026, 12, 1, 9, 30), publicPhoto);
     }
 
     private void putOriginal(Long photoId) {
@@ -238,16 +243,93 @@ class OpenProjectUploadTests {
     // ------------------------------------------------------------------ 选题
 
     @Test
-    void onlyActiveProjectsThatAcceptNamedPhotographersAreOffered() {
+    void activeProjectsIncludingPublicOnlyOnesAreOfferedWithTheirFlag() {
         ProjectEntity draft = projectService.create("草稿选题", null, ProjectStatus.DRAFT, minister);
         ProjectEntity publicOnly = projectService.create("公共照片选题", null, ProjectStatus.ACTIVE, minister);
         jdbc.sql("UPDATE project SET public_photos_only = TRUE WHERE id=:id").param("id", publicOnly.getId()).update();
 
-        assertThat(service.projects(member)).extracting(OpenProjectUploadService.OpenProject::id)
-                .contains(project.getId())
-                .doesNotContain(draft.getId(), publicOnly.getId());
+        List<OpenProjectUploadService.OpenProject> offered = service.projects(member);
+        assertThat(offered).extracting(OpenProjectUploadService.OpenProject::id)
+                .contains(project.getId(), publicOnly.getId())
+                .doesNotContain(draft.getId());
+        assertThat(offered.stream().filter(p -> p.id().equals(publicOnly.getId())).findFirst().orElseThrow()
+                .publicPhotosOnly()).isTrue();
+        assertThat(offered.stream().filter(p -> p.id().equals(project.getId())).findFirst().orElseThrow()
+                .publicPhotosOnly()).isFalse();
+        assertThat(service.projectTags(member, publicOnly.getId()).publicPhotosOnly()).isTrue();
+
         assertThatThrownBy(() -> service.createTicket(member, draft.getId(), file("c")))
                 .satisfies(thrown -> assertCode(thrown, ErrorCode.RESOURCE_STATE_CONFLICT));
+        // 仅收公共照片的选题拒绝以本人身份上传，也拒绝报工时；勾选公共照片则放行。
+        assertThatThrownBy(() -> service.createTicket(member, publicOnly.getId(), file("c", false)))
+                .satisfies(thrown -> assertCode(thrown, ErrorCode.VALIDATION_ERROR))
+                .hasMessageContaining("仅接收公共照片");
+        assertThatThrownBy(() -> service.declareWorklog(member, publicOnly.getId(),
+                new OpenProjectUploadService.WorklogDeclaration(LocalDate.now(), 60, 0, null)))
+                .satisfies(thrown -> assertCode(thrown, ErrorCode.VALIDATION_ERROR))
+                .hasMessageContaining("仅接收公共照片");
+
+        OpenProjectUploadService.UploadTicket publicTicket = service.createTicket(member, publicOnly.getId(),
+                file("c", true));
+        putOriginal(publicTicket.photoId());
+        service.complete(member, publicTicket.photoId(),
+                new OpenProjectUploadService.CompleteCommand("风光.jpg", null, List.of("风景")));
+        assertThat(jdbc.sql("SELECT photographer_name, photographer_student_id FROM photo WHERE id=:id")
+                .param("id", publicTicket.photoId())
+                .query((rs, n) -> List.of(rs.getString(1), rs.getString(2))).single())
+                .containsExactly(PublicPhoto.PHOTOGRAPHER_NAME, PublicPhoto.PHOTOGRAPHER_STUDENT_ID);
+    }
+
+    @Test
+    void aMemberCanUploadPublicPhotosAndRetagThemWithoutUnlockingWorklogs() {
+        OpenProjectUploadService.UploadTicket ticket = service.createTicket(member, project.getId(), file("b", true));
+        putOriginal(ticket.photoId());
+        service.complete(member, ticket.photoId(),
+                new OpenProjectUploadService.CompleteCommand("公共素材.jpg", null, List.of("素材")));
+        markAvailable(ticket.photoId(), "[\"素材\",\"deprecated\"]");
+
+        // 本人传的公共照片出现在自己的列表里，标明 publicPhoto=true，且本人可以改标签；别人不能碰。
+        var page = service.ownPhotos(member, project.getId(), 1, 24);
+        assertThat(page.items()).singleElement().satisfies(photo -> {
+            assertThat(photo.id()).isEqualTo(ticket.photoId());
+            assertThat(photo.publicPhoto()).isTrue();
+            assertThat(photo.tags()).containsExactly("素材");
+        });
+        assertThat(service.ownPhotos(other, project.getId(), 1, 24).items()).isEmpty();
+
+        OpenProjectUploadService.TaggedPhoto retagged = service.updateTags(member, ticket.photoId(), List.of("校园"));
+        assertThat(retagged.tags()).containsExactly("校园");
+        assertThatThrownBy(() -> service.updateTags(other, ticket.photoId(), List.of("乱改")))
+                .satisfies(thrown -> assertCode(thrown, ErrorCode.RESOURCE_NOT_FOUND));
+
+        // 公共照片不能解锁本人申报工时，projectTags.hasPersonalPhotos 也保持为 false。
+        assertThat(service.projectTags(member, project.getId()).hasPersonalPhotos()).isFalse();
+        var declaration = new OpenProjectUploadService.WorklogDeclaration(LocalDate.now(), 60, 0, null);
+        assertThatThrownBy(() -> service.declareWorklog(member, project.getId(), declaration))
+                .satisfies(thrown -> assertCode(thrown, ErrorCode.RESOURCE_STATE_CONFLICT))
+                .hasMessageContaining("请先在这个选题上传自己的照片");
+
+        // 再以本人身份传一张后，hasPersonalPhotos 变为 true，工时申报放行。
+        handIn(member, "a", List.of());
+        assertThat(service.projectTags(member, project.getId()).hasPersonalPhotos()).isTrue();
+        assertThat(service.declareWorklog(member, project.getId(), declaration).memberStudentId())
+                .isEqualTo(MEMBER_STUDENT_ID);
+    }
+
+    @Test
+    void duplicateResumeKeepsPublicAndPersonalUploadsSeparate() {
+        OpenProjectUploadService.UploadTicket publicFirst = service.createTicket(member, project.getId(),
+                file("7", true));
+        OpenProjectUploadService.UploadTicket publicRenew = service.createTicket(member, project.getId(),
+                file("7", true));
+        assertThat(publicRenew.photoId()).isEqualTo(publicFirst.photoId());
+
+        // 同一个文件切换成非公共照片重传不复用公共票据，避免混淆拍摄者。
+        assertThatThrownBy(() -> service.createTicket(member, project.getId(), file("7", false)))
+                .satisfies(thrown -> assertCode(thrown, ErrorCode.DUPLICATE_RESOURCE));
+        // 别人即使也选公共照片也不能接管我未完成的公共照片票据。
+        assertThatThrownBy(() -> service.createTicket(other, project.getId(), file("7", true)))
+                .satisfies(thrown -> assertCode(thrown, ErrorCode.DUPLICATE_RESOURCE));
     }
 
     // ------------------------------------------------------------------ 上传
