@@ -8,6 +8,7 @@ import cn.photolib.common.error.ErrorCode;
 import cn.photolib.common.upload.ImageUploadPolicy;
 import cn.photolib.permission.PermissionCode;
 import cn.photolib.photo.AbandonedUploadCleanupJob;
+import cn.photolib.photo.PhotoFilterCache;
 import cn.photolib.photo.PhotoProcessingService;
 import cn.photolib.photo.PhotoService;
 import cn.photolib.photo.PhotoTags;
@@ -37,6 +38,7 @@ import cn.photolib.worklog.model.WorklogEntity;
 import cn.photolib.worklog.model.WorklogStatus;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -101,6 +103,12 @@ public class OpenProjectUploadService {
     private final WorklogService worklogService;
     private final UserMapper userMapper;
     private final IdpStudentIdDirectory studentIds;
+    private PhotoFilterCache photoFilterCache;
+
+    @Autowired(required = false)
+    void setPhotoFilterCache(PhotoFilterCache photoFilterCache) {
+        this.photoFilterCache = photoFilterCache;
+    }
 
     // ------------------------------------------------------------------ 身份与学号
 
@@ -292,6 +300,7 @@ public class OpenProjectUploadService {
         photo.setStatus(PhotoStatus.UPLOADING);
         photo.setUploadUrlExpiresAt(abandonedUploads.uploadUrlExpiresAt());
         photoMapper.insert(photo);
+        if (photoFilterCache != null) photoFilterCache.invalidateAll();
         jdbc.sql("INSERT INTO photo_project (photo_id, project_id) VALUES (:photoId, :projectId)")
                 .param("photoId", photo.getId())
                 .param("projectId", project.getId())

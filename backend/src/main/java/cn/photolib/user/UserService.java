@@ -1,6 +1,7 @@
 package cn.photolib.user;
 
 import cn.photolib.auth.AuthService;
+import cn.photolib.auth.AuthSessionCache;
 import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.auth.mfa.MfaService;
 import cn.photolib.notification.NotificationService;
@@ -29,6 +30,7 @@ import org.springframework.util.StringUtils;
 import java.security.SecureRandom;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.Objects;
 import java.util.Set;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +50,8 @@ public class UserService {
     private final PermissionGroupService permissionGroups;
     private final UserAvatarService avatars;
     private final MfaService mfa;
+    private final AuthSessionCache authSessionCache;
+    private final UserLookupCache userLookupCache;
     private final SecureRandom random = new SecureRandom();
 
     @Transactional
@@ -85,6 +89,7 @@ public class UserService {
         }
         notifications.notifyUser(user.getId(), "ACCOUNT_CREATED", "PhotoLib 账号已创建",
                 "<p>您的 PhotoLib 账号已创建，请向管理员获取初始密码并在首次登录后修改。</p>");
+        userLookupCache.invalidateAll();
         return new CreatedUser(toView(user), initialPassword);
     }
 
@@ -121,6 +126,7 @@ public class UserService {
         } catch (DuplicateKeyException exception) {
             throw new BusinessException(ErrorCode.DUPLICATE_RESOURCE, "登录账号或邮箱已被其他用户使用");
         }
+        userLookupCache.invalidateAll();
         return toView(user);
     }
 
@@ -153,14 +159,16 @@ public class UserService {
     }
 
     public List<RecipientView> messageRecipients() {
-        List<UserEntity> users = userMapper.selectList(Wrappers.<UserEntity>lambdaQuery()
-                .eq(UserEntity::getEnabled, true)
-                .orderByAsc(UserEntity::getDisplayName));
-        Map<Long, PermissionGroupEntity> groups = permissionGroups.resolveForUsers(users);
-        return users.stream()
-                .map(user -> new RecipientView(user.getId(), user.getDisplayName(),
-                        groups.get(user.getId()).getName()))
-                .toList();
+        return userLookupCache.get("messageRecipients", () -> {
+            List<UserEntity> users = userMapper.selectList(Wrappers.<UserEntity>lambdaQuery()
+                    .eq(UserEntity::getEnabled, true)
+                    .orderByAsc(UserEntity::getDisplayName));
+            Map<Long, PermissionGroupEntity> groups = permissionGroups.resolveForUsers(users);
+            return users.stream()
+                    .map(user -> new RecipientView(user.getId(), user.getDisplayName(),
+                            groups.get(user.getId()).getName()))
+                    .toList();
+        });
     }
 
     public List<CampusAssignmentView> campusAssignableUsers() {
@@ -168,21 +176,27 @@ public class UserService {
     }
 
     public List<CampusAssignmentView> campusAssignableUsers(AuthenticatedUser principal) {
-        List<UserEntity> users = userMapper.selectList(Wrappers.<UserEntity>lambdaQuery()
-                .eq(UserEntity::getEnabled, true)
-                .orderByAsc(UserEntity::getDisplayName));
-        Map<Long, PermissionGroupEntity> groups = permissionGroups.resolveForUsers(users);
-        List<UserEntity> campusScoped = users.stream()
-                .filter(user -> groups.get(user.getId()).getDataScope() == DataScope.CAMPUS)
-                .toList();
-        Map<Long, Set<Long>> campuses = permissionGroups.campusIdsByUser(
-                campusScoped.stream().map(UserEntity::getId).toList());
-        return campusScoped.stream()
-                .filter(user -> principal == null || !principal.isCampusScoped()
-                        || principal.campusIds().containsAll(campuses.get(user.getId())))
-                .map(user -> new CampusAssignmentView(user.getId(), user.getDisplayName(),
-                        groups.get(user.getId()).getName(),
-                        campuses.get(user.getId()), user.getVersion()))
+        List<CampusAssignmentView> all = userLookupCache.get("campusAssignableUsers", () -> {
+            List<UserEntity> users = userMapper.selectList(Wrappers.<UserEntity>lambdaQuery()
+                    .eq(UserEntity::getEnabled, true)
+                    .orderByAsc(UserEntity::getDisplayName));
+            Map<Long, PermissionGroupEntity> groups = permissionGroups.resolveForUsers(users);
+            List<UserEntity> campusScoped = users.stream()
+                    .filter(user -> groups.get(user.getId()).getDataScope() == DataScope.CAMPUS)
+                    .toList();
+            Map<Long, Set<Long>> campuses = permissionGroups.campusIdsByUser(
+                    campusScoped.stream().map(UserEntity::getId).toList());
+            return campusScoped.stream()
+                    .map(user -> new CampusAssignmentView(user.getId(), user.getDisplayName(),
+                            groups.get(user.getId()).getName(),
+                            Set.copyOf(campuses.getOrDefault(user.getId(), Set.of())), user.getVersion()))
+                    .toList();
+        });
+        if (principal == null || !principal.isCampusScoped()) {
+            return all;
+        }
+        return all.stream()
+                .filter(view -> principal.campusIds().containsAll(view.campusIds()))
                 .toList();
     }
 
@@ -235,6 +249,8 @@ public class UserService {
         if (!command.enabled()) {
             authService.revokeAll(id);
         }
+        authSessionCache.invalidateByUserId(id);
+        userLookupCache.invalidateAll();
         // 会话按用户 id 记、每次请求都从库里重读账号，所以改名不用踢下线；
         // 但本人得知道下次该用什么登录，不然只能来问管理员。
         if (renamed && command.enabled()) {
@@ -304,27 +320,48 @@ public class UserService {
             created.setEnabled(enabled);
             created.setMustChangePassword(false);
             userMapper.insert(created);
+            userLookupCache.invalidateAll();
             return created;
         }
-        existing.setIdpSub(sub);
-        if (StringUtils.hasText(username)) {
-            existing.setUsername(username);
-        }
-        existing.setDisplayName(displayName);
-        existing.setEmail(email);
-        if (phone != null) existing.setPhone(phone);
-        if (wecom != null) existing.setWecomUserid(wecom);
-        existing.setEnabled(enabled);
-        existing.setMustChangePassword(false);
+        String targetUsername = StringUtils.hasText(username) ? username : existing.getUsername();
+        String targetPhone = phone != null ? phone : existing.getPhone();
+        String targetWecom = wecom != null ? wecom : existing.getWecomUserid();
+        Long targetGroupId = existing.getPermissionGroupId();
+        UserRole targetRole = existing.getRole();
         if (profile.admin()) {
             PermissionGroupEntity adminGroup = permissionGroups.requireByCode("ADMIN");
-            existing.setPermissionGroupId(adminGroup.getId());
-            existing.setRole(UserRole.ADMIN);
+            targetGroupId = adminGroup.getId();
+            targetRole = UserRole.ADMIN;
         }
+        boolean unchanged = Objects.equals(existing.getIdpSub(), sub)
+                && Objects.equals(existing.getUsername(), targetUsername)
+                && Objects.equals(existing.getDisplayName(), displayName)
+                && Objects.equals(existing.getEmail(), email)
+                && Objects.equals(existing.getPhone(), targetPhone)
+                && Objects.equals(existing.getWecomUserid(), targetWecom)
+                && Objects.equals(existing.getEnabled(), enabled)
+                && Boolean.FALSE.equals(existing.getMustChangePassword())
+                && Objects.equals(existing.getPermissionGroupId(), targetGroupId)
+                && Objects.equals(existing.getRole(), targetRole);
+        if (unchanged) {
+            return existing;
+        }
+        existing.setIdpSub(sub);
+        existing.setUsername(targetUsername);
+        existing.setDisplayName(displayName);
+        existing.setEmail(email);
+        existing.setPhone(targetPhone);
+        existing.setWecomUserid(targetWecom);
+        existing.setEnabled(enabled);
+        existing.setMustChangePassword(false);
+        existing.setPermissionGroupId(targetGroupId);
+        existing.setRole(targetRole);
         userMapper.updateById(existing);
         if (!enabled) {
             authService.revokeAll(existing.getId());
         }
+        authSessionCache.invalidateByUserId(existing.getId());
+        userLookupCache.invalidateAll();
         return existing;
     }
 
@@ -362,6 +399,8 @@ public class UserService {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "用户已被其他操作修改");
         }
         permissionGroups.replaceUserCampuses(id, DataScope.CAMPUS, Set.of(campusId));
+        authSessionCache.invalidateByUserId(id);
+        userLookupCache.invalidateAll();
         return toView(require(id));
     }
 
@@ -380,6 +419,8 @@ public class UserService {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "用户已被其他操作修改");
         }
         permissionGroups.replaceUserCampuses(id, group.getDataScope(), normalizedCampuses);
+        authSessionCache.invalidateByUserId(id);
+        userLookupCache.invalidateAll();
         return toView(require(id));
     }
 
@@ -391,6 +432,7 @@ public class UserService {
         user.setMustChangePassword(true);
         userMapper.updateById(user);
         authService.revokeAll(id);
+        authSessionCache.invalidateByUserId(id);
         // 密码被重置往往意味着账号可能已不在本人手里：验证设备和信任过的浏览器一并清掉，
         // 本人重新登录后按所在权限组的要求重新绑定（强制组必须先绑定、再设置新密码）。
         mfa.resetForUser(id);
@@ -423,6 +465,8 @@ public class UserService {
         }
         userMapper.deleteById(id);
         authService.revokeAll(id);
+        authSessionCache.invalidateByUserId(id);
+        userLookupCache.invalidateAll();
         mfa.resetForUser(id);
         avatars.cleanupAfterCommit(user.getAvatarObjectKey());
     }
@@ -436,6 +480,8 @@ public class UserService {
         user.setEnabled(enabled);
         userMapper.updateById(user);
         if (!enabled) authService.revokeAll(id);
+        authSessionCache.invalidateByUserId(id);
+        userLookupCache.invalidateAll();
         return toView(user);
     }
 

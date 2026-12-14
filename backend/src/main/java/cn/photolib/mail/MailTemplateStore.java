@@ -1,9 +1,11 @@
 package cn.photolib.mail;
 
 import cn.photolib.auth.AuthenticatedUser;
+import cn.photolib.common.cache.AppCacheRegistry;
+import cn.photolib.common.cache.TransactionalCache;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -18,18 +20,37 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Repository
-@RequiredArgsConstructor
 public class MailTemplateStore {
     public static final int MAX_SUBJECT = 200;
     public static final int MAX_HTML = 200_000;
     private final JdbcClient jdbc;
     private final Map<String, String> defaults = new ConcurrentHashMap<>();
+    private final TransactionalCache<String, Optional<Template>> storedCache;
+
+    @Autowired
+    public MailTemplateStore(JdbcClient jdbc, AppCacheRegistry cacheRegistry) {
+        this.jdbc = jdbc;
+        this.storedCache = cacheRegistry == null ? null
+                : cacheRegistry.create("mail-templates", 64, cacheRegistry.properties().mailTemplateTtl(), false);
+    }
+
+    public MailTemplateStore(JdbcClient jdbc) {
+        this(jdbc, null);
+    }
 
     public Template current(String code, String subject, String resource) {
         return stored(code).orElseGet(() -> new Template(subject, defaultHtml(resource), false, null, null, 0));
     }
 
     public Optional<Template> stored(String code) {
+        if (storedCache == null) {
+            return loadStored(code);
+        }
+        Optional<Template> cached = storedCache.get(code, this::loadStored);
+        return cached == null ? Optional.empty() : cached;
+    }
+
+    private Optional<Template> loadStored(String code) {
         return jdbc.sql("""
                 SELECT subject, html_body, updated_at, updated_by_name, version
                 FROM mail_template WHERE code=:code
@@ -64,10 +85,12 @@ public class MailTemplateStore {
             updated = 0;
         }
         if (updated == 0) throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "模板已被其他管理员修改，请刷新后再编辑");
+        if (storedCache != null) storedCache.invalidate(code);
     }
 
     public void reset(String code) {
         jdbc.sql("DELETE FROM mail_template WHERE code=:code").param("code", code).update();
+        if (storedCache != null) storedCache.invalidate(code);
     }
 
     public String defaultHtml(String resource) {

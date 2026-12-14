@@ -3,7 +3,9 @@ package cn.photolib.statistics.analysis;
 import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
+import cn.photolib.statistics.StatisticsCache;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
@@ -76,12 +78,27 @@ public class AdoptionAnalysisService {
             """;
 
     private final JdbcClient jdbc;
+    private StatisticsCache cache;
+
+    @Autowired(required = false)
+    void setCache(StatisticsCache cache) {
+        this.cache = cache;
+    }
 
     public AnalysisResult analyze(Query query, AuthenticatedUser principal) {
         validateRange(query.from(), query.to());
         if (principal.isCampusScoped() && query.campusId() != null && !principal.canAccessCampus(query.campusId())) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "无权查看该校区的统计数据");
         }
+        if (cache != null) {
+            Set<Long> scoped = principal.isCampusScoped() ? Set.copyOf(principal.scopedCampusIds()) : Set.of();
+            return cache.get(new AdoptionAnalyzeKey(query, principal.isCampusScoped(), scoped),
+                    () -> runAnalyze(query, principal));
+        }
+        return runAnalyze(query, principal);
+    }
+
+    private AnalysisResult runAnalyze(Query query, AuthenticatedUser principal) {
         Basis basis = query.basis() == null ? Basis.ADOPTED : query.basis();
         String where = FROM_CLAUSE + range(basis) + NARROWING;
         Map<String, Object> params = baseParams(query.from(), query.to(), principal);
@@ -137,7 +154,17 @@ public class AdoptionAnalysisService {
     /** 下拉候选：这段时间里调用者看得到的被引涉及到的选题、校区和摄影师。与分析共用基础查询。 */
     public AnalysisOptions options(LocalDate from, LocalDate to, Basis basis, AuthenticatedUser principal) {
         validateRange(from, to);
-        String where = FROM_CLAUSE + range(basis == null ? Basis.ADOPTED : basis);
+        Basis resolvedBasis = basis == null ? Basis.ADOPTED : basis;
+        if (cache != null) {
+            Set<Long> scoped = principal.isCampusScoped() ? Set.copyOf(principal.scopedCampusIds()) : Set.of();
+            return cache.get(new AdoptionOptionsKey(from, to, resolvedBasis, principal.isCampusScoped(), scoped),
+                    () -> queryOptions(from, to, resolvedBasis, principal));
+        }
+        return queryOptions(from, to, resolvedBasis, principal);
+    }
+
+    private AnalysisOptions queryOptions(LocalDate from, LocalDate to, Basis basis, AuthenticatedUser principal) {
+        String where = FROM_CLAUSE + range(basis);
         Map<String, Object> params = baseParams(from, to, principal);
         Collator collator = Collator.getInstance(Locale.CHINA);
         Comparator<Option> byLabel = Comparator.comparing(Option::label, Comparator.nullsLast(collator));
@@ -450,4 +477,8 @@ public class AdoptionAnalysisService {
 
     public record AnalysisOptions(List<Option> projects, List<Option> campuses, List<Option> photographers) {
     }
+
+    private record AdoptionAnalyzeKey(Query query, boolean campusScoped, Set<Long> scopedIds) {}
+    private record AdoptionOptionsKey(LocalDate from, LocalDate to, Basis basis,
+                                      boolean campusScoped, Set<Long> scopedIds) {}
 }

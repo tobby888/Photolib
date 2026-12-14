@@ -45,6 +45,7 @@ final class PhotoLibRuntimeHints implements RuntimeHintsRegistrar {
         registerAliyunSdkHints(hints);
         registerMailHints(hints);
         registerFlywayHints(hints);
+        registerCaffeineHints(hints, classLoader);
         registerJsonArrayTypes(hints, classLoader);
     }
 
@@ -181,6 +182,33 @@ final class PhotoLibRuntimeHints implements RuntimeHintsRegistrar {
                 MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
         hints.reflection().registerType(TypeReference.of("org.flywaydb.database.mysql.mariadb.MariaDBDatabaseType"),
                 MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
+    }
+
+    /**
+     * Caffeine 3.x 通过 {@code LocalCacheFactory} 与 {@code NodeFactory} 按配置组合（容量、过期策略、
+     * 统计、引用类型等）拼出全大写缩写类名（如 {@code SSMSW}、{@code PSWMS}）并在运行时反射构造。
+     * 显式扫描并注册这些代码生成类，保证 GraalVM Native Image 下任意缓存配置都能正常实例化。
+     */
+    private static void registerCaffeineHints(RuntimeHints hints, ClassLoader classLoader) {
+        PathMatchingResourcePatternResolver resolver = new PathMatchingResourcePatternResolver(classLoader);
+        String prefix = "com/github/benmanes/caffeine/cache/";
+        try {
+            for (Resource resource : resolver.getResources("classpath*:" + prefix + "*.class")) {
+                String url = resource.getURL().toString();
+                int marker = url.lastIndexOf(prefix);
+                if (marker < 0 || !url.endsWith(".class")) continue;
+                String simple = url.substring(marker + prefix.length(), url.length() - ".class".length());
+                // Caffeine 的 BoundedLocalCache 与 Node 代码生成子类均为全大写字母缩写（2~12 位）。
+                if (!simple.matches("^[A-Z]{2,12}$")) continue;
+                hints.reflection().registerType(
+                        TypeReference.of("com.github.benmanes.caffeine.cache." + simple),
+                        MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS,
+                        MemberCategory.INVOKE_DECLARED_CONSTRUCTORS,
+                        MemberCategory.ACCESS_DECLARED_FIELDS);
+            }
+        } catch (IOException ex) {
+            throw new UncheckedIOException("扫描 Caffeine 生成类失败", ex);
+        }
     }
 
     /**

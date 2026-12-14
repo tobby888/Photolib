@@ -3,7 +3,9 @@ package cn.photolib.statistics.analysis;
 import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
+import cn.photolib.statistics.StatisticsCache;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
@@ -63,10 +65,26 @@ public class WorklogAnalysisService {
             """;
 
     private final JdbcClient jdbc;
+    private StatisticsCache cache;
+
+    @Autowired(required = false)
+    void setCache(StatisticsCache cache) {
+        this.cache = cache;
+    }
 
     public AnalysisResult analyze(AnalysisRequest request, AuthenticatedUser principal) {
         validateRange(request.from(), request.to());
         WorklogConditionCompiler.Compiled filter = WorklogConditionCompiler.compile(request.filter());
+        if (cache != null) {
+            Set<Long> scoped = principal.isCampusScoped() ? Set.copyOf(principal.scopedCampusIds()) : Set.of();
+            return cache.get(new WorklogAnalyzeKey(request, principal.isCampusScoped(), scoped),
+                    () -> runAnalyze(request, filter, principal));
+        }
+        return runAnalyze(request, filter, principal);
+    }
+
+    private AnalysisResult runAnalyze(AnalysisRequest request, WorklogConditionCompiler.Compiled filter,
+                                      AuthenticatedUser principal) {
         String where = FROM_CLAUSE + "  AND " + filter.sql() + "\n";
         Map<String, Object> params = baseParams(request.from(), request.to(), principal);
         params.putAll(filter.params());
@@ -117,6 +135,15 @@ public class WorklogAnalysisService {
      */
     public AnalysisOptions options(LocalDate from, LocalDate to, AuthenticatedUser principal) {
         validateRange(from, to);
+        if (cache != null) {
+            Set<Long> scoped = principal.isCampusScoped() ? Set.copyOf(principal.scopedCampusIds()) : Set.of();
+            return cache.get(new WorklogOptionsKey(from, to, principal.isCampusScoped(), scoped),
+                    () -> queryOptions(from, to, principal));
+        }
+        return queryOptions(from, to, principal);
+    }
+
+    private AnalysisOptions queryOptions(LocalDate from, LocalDate to, AuthenticatedUser principal) {
         Map<String, Object> params = baseParams(from, to, principal);
         Collator collator = Collator.getInstance(Locale.CHINA);
         // 自定义选题没有 id，条件里按选题 id 筛不到它们，候选里也就不列（汇总、图表、明细照常按名字分组）。
@@ -390,4 +417,7 @@ public class WorklogAnalysisService {
     public record AnalysisOptions(List<Option> projects, List<Option> campuses,
                                   List<Option> members, List<Option> submitters) {
     }
+
+    private record WorklogAnalyzeKey(AnalysisRequest request, boolean campusScoped, Set<Long> scopedIds) {}
+    private record WorklogOptionsKey(LocalDate from, LocalDate to, boolean campusScoped, Set<Long> scopedIds) {}
 }

@@ -15,11 +15,15 @@ import cn.photolib.request.model.PhotoRequestEntity;
 import cn.photolib.request.model.RequestParticipantEntity;
 import cn.photolib.request.model.RequestStatus;
 import cn.photolib.permission.PermissionCode;
+import cn.photolib.photo.PhotoFilterCache;
+import cn.photolib.statistics.StatisticsCache;
+import cn.photolib.user.UserLookupCache;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,6 +45,24 @@ public class RequestService {
     private final RequestAssignment assignment;
     private final NotificationService notifications;
     private final JdbcClient jdbc;
+    private StatisticsCache statisticsCache;
+    private UserLookupCache userLookupCache;
+    private PhotoFilterCache photoFilterCache;
+
+    @Autowired(required = false)
+    void setStatisticsCache(StatisticsCache statisticsCache) {
+        this.statisticsCache = statisticsCache;
+    }
+
+    @Autowired(required = false)
+    void setUserLookupCache(UserLookupCache userLookupCache) {
+        this.userLookupCache = userLookupCache;
+    }
+
+    @Autowired(required = false)
+    void setPhotoFilterCache(PhotoFilterCache photoFilterCache) {
+        this.photoFilterCache = photoFilterCache;
+    }
 
     @Transactional
     public PhotoRequestEntity create(Long projectId, CreateCommand command, AuthenticatedUser user) {
@@ -67,6 +89,7 @@ public class RequestService {
         request.setCreatedBy(user.id());
         request.setAssigneeId(command.assigneeId());
         mapper.insert(request);
+        invalidateStatistics();
         return request;
     }
 
@@ -137,7 +160,12 @@ public class RequestService {
         if (!campusIds.stream().allMatch(user::canAccessCampus)) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "无权在该校区创建需求");
         }
-        return assignment.candidates(Set.copyOf(campusIds));
+        Set<Long> normalized = Set.copyOf(campusIds);
+        if (userLookupCache != null) {
+            return userLookupCache.get("requestAssignable:" + new java.util.TreeSet<>(normalized),
+                    () -> assignment.candidates(normalized));
+        }
+        return assignment.candidates(normalized);
     }
 
     public PageResponse<PhotoRequestEntity> list(int page, int pageSize, Long projectId,
@@ -289,6 +317,7 @@ public class RequestService {
         participant.setAcceptedAt(now);
         participant.setCreatedAt(now);
         participantMapper.insert(participant);
+        if (photoFilterCache != null) photoFilterCache.invalidateAll();
         if (request.getStatus() == RequestStatus.PUBLISHED) {
             request.setStatus(RequestStatus.ACCEPTED);
             request.setFirstAcceptedAt(now);
@@ -327,6 +356,7 @@ public class RequestService {
         if (deleted == 0) {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "尚未接受该需求");
         }
+        if (photoFilterCache != null) photoFilterCache.invalidateAll();
         if (participantMapper.selectCount(Wrappers.<RequestParticipantEntity>lambdaQuery()
                 .eq(RequestParticipantEntity::getRequestId, id)) == 0) {
             PhotoRequestEntity request = get(id);
@@ -424,6 +454,7 @@ public class RequestService {
         PhotoRequestEntity request = get(id);
         requireCampusAccess(request, user);
         mapper.deleteById(request);
+        invalidateStatistics();
     }
 
     private void requireParticipantOrAdmin(Long requestId, AuthenticatedUser user) {
@@ -474,6 +505,11 @@ public class RequestService {
         if (mapper.updateById(request) != 1) {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "需求已被其他操作修改");
         }
+        invalidateStatistics();
+    }
+
+    private void invalidateStatistics() {
+        if (statisticsCache != null) statisticsCache.invalidateAll();
     }
 
     private void notifyCampusManagers(PhotoRequestEntity request) {

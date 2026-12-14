@@ -8,6 +8,7 @@ import cn.photolib.photo.mapper.PhotoMapper;
 import cn.photolib.photo.model.PhotoEntity;
 import cn.photolib.photo.model.PhotoStatus;
 import cn.photolib.photo.batch.*;
+import cn.photolib.statistics.StatisticsCache;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import cn.photolib.storage.ObjectStorageService;
@@ -60,10 +61,22 @@ public class PhotoProcessingService {
     private final TransactionTemplate transactions;
     private final OssThumbnailJobs ossThumbnails;
     private volatile AuditLogMapper auditLogMapper;
+    private volatile PhotoFilterCache photoFilterCache;
+    private volatile StatisticsCache statisticsCache;
 
     @Autowired(required = false)
     void setAuditLogMapper(AuditLogMapper auditLogMapper) {
         this.auditLogMapper = auditLogMapper;
+    }
+
+    @Autowired(required = false)
+    void setPhotoFilterCache(PhotoFilterCache photoFilterCache) {
+        this.photoFilterCache = photoFilterCache;
+    }
+
+    @Autowired(required = false)
+    void setStatisticsCache(StatisticsCache statisticsCache) {
+        this.statisticsCache = statisticsCache;
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
@@ -282,6 +295,10 @@ public class PhotoProcessingService {
         photo.setOriginalDeleteAfter(originalDeleteAfter);
         photo.setStatus(PhotoStatus.AVAILABLE);
         photo.setFailureReason(null);
+        PhotoFilterCache filterCache = this.photoFilterCache;
+        if (filterCache != null) filterCache.invalidateAll();
+        StatisticsCache statsCache = this.statisticsCache;
+        if (statsCache != null) statsCache.invalidateAll();
     }
 
     /**

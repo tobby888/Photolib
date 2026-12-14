@@ -154,6 +154,33 @@ class NativeRuntimeHintsTests {
                 .onType(TypeReference.of("org.openxmlformats.schemas.spreadsheetml.x2006.main.impl.CTWorkbookImpl"))
                 .withMemberCategory(MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS)).accepts(hints);
 
+        // Caffeine 3.x 运行时按配置组合反射实例化 BoundedLocalCache 与 Node 生成子类（如 SSMSW / PSWMS / SSMS）。
+        for (String caffeineGenerated : List.of(
+                "com.github.benmanes.caffeine.cache.SSMSW",
+                "com.github.benmanes.caffeine.cache.PSWMS",
+                "com.github.benmanes.caffeine.cache.SSMS",
+                "com.github.benmanes.caffeine.cache.PSMS")) {
+            assertThat(RuntimeHintsPredicates.reflection()
+                    .onType(TypeReference.of(caffeineGenerated))
+                    .withMemberCategory(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS)).accepts(hints);
+        }
+        // 实测本项目标准配置构造出来的 Caffeine 内部缓存与节点实现类均在提示清单中。
+        var realCache = com.github.benmanes.caffeine.cache.Caffeine.newBuilder()
+                .maximumSize(16)
+                .expireAfterWrite(Duration.ofSeconds(30))
+                .recordStats()
+                .build();
+        Object boundedLocalCache = ReflectionTestUtils.getField(realCache, "cache");
+        assertThat(boundedLocalCache).isNotNull();
+        assertThat(RuntimeHintsPredicates.reflection()
+                .onType(boundedLocalCache.getClass())
+                .withMemberCategory(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS)).accepts(hints);
+        Object nodeFactory = ReflectionTestUtils.getField(boundedLocalCache, "nodeFactory");
+        assertThat(nodeFactory).isNotNull();
+        assertThat(RuntimeHintsPredicates.reflection()
+                .onType(nodeFactory.getClass())
+                .withMemberCategory(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS)).accepts(hints);
+
         // Jackson 序列化 List.of / toList() 的不可变列表时要反射创建元素类型的数组。
         for (Class<?> arrayType : new Class<?>[]{
                 cn.photolib.salary.SalaryCalculationService.ProjectFormula[].class,

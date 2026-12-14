@@ -1,11 +1,13 @@
 package cn.photolib.auth.mfa;
 
+import cn.photolib.auth.AuthSessionCache;
 import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.auth.MfaSummary;
 import cn.photolib.auth.TokenSupport;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.notification.NotificationService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -51,6 +53,12 @@ public class MfaService {
     private final PasswordEncoder passwordEncoder;
     private final NotificationService notifications;
     private final SecretCipher cipher;
+    private AuthSessionCache authSessionCache;
+
+    @Autowired(required = false)
+    void setAuthSessionCache(AuthSessionCache authSessionCache) {
+        this.authSessionCache = authSessionCache;
+    }
 
     public MfaService(JdbcClient jdbc, MfaProperties properties, WebAuthnSupport webAuthn, Clock clock,
                       PasswordEncoder passwordEncoder, NotificationService notifications) {
@@ -111,6 +119,7 @@ public class MfaService {
         }
         jdbc.sql("UPDATE mfa_setting SET enabled = :enabled, updated_by = :adminId, updated_at = :now WHERE id = 1")
                 .param("enabled", enabled).param("adminId", admin.id()).param("now", now()).update();
+        if (authSessionCache != null) authSessionCache.invalidateAll();
         return settings();
     }
 
@@ -204,6 +213,7 @@ public class MfaService {
      */
     private void afterDeviceAdded(Long userId, Long sessionId, DeviceView device) {
         markSessionVerified(userId, sessionId);
+        if (authSessionCache != null) authSessionCache.invalidateByUserId(userId);
         notifications.notifyUser(userId, "MFA_DEVICE_ADDED", "你的账号添加了两步验证设备",
                 "<p>你的账号刚刚添加了验证设备「" + HtmlUtils.htmlEscape(device.name()) + "」。</p>"
                         + "<p>如果不是你本人操作，请立即联系管理员重置密码。</p>");
@@ -276,6 +286,7 @@ public class MfaService {
             // 这些浏览器会直接跳过验证。
             jdbc.sql("DELETE FROM mfa_trusted_device WHERE user_id = :userId").param("userId", user.id()).update();
         }
+        if (authSessionCache != null) authSessionCache.invalidateByUserId(user.id());
         notifications.notifyUser(user.id(), "MFA_DEVICE_REMOVED", "你的账号删除了两步验证设备",
                 "<p>你的账号刚刚删除了验证设备「" + HtmlUtils.htmlEscape(device.name()) + "」。</p>"
                         + "<p>如果不是你本人操作，请立即联系管理员重置密码。</p>");
@@ -294,6 +305,7 @@ public class MfaService {
         jdbc.sql("DELETE FROM mfa_device WHERE user_id = :userId").param("userId", userId).update();
         jdbc.sql("DELETE FROM mfa_trusted_device WHERE user_id = :userId").param("userId", userId).update();
         jdbc.sql("DELETE FROM mfa_challenge WHERE user_id = :userId").param("userId", userId).update();
+        if (authSessionCache != null) authSessionCache.invalidateByUserId(userId);
     }
 
     // ------------------------------------------------------------------ 信任的浏览器
@@ -418,6 +430,7 @@ public class MfaService {
                 UPDATE auth_session SET step_up_until = :until, mfa_verified = TRUE
                 WHERE id = :sessionId AND user_id = :userId AND revoked_at IS NULL
                 """).param("until", until).param("sessionId", sessionId).param("userId", user.id()).update();
+        if (authSessionCache != null) authSessionCache.invalidateBySessionId(sessionId);
         return new StepUpStatus(true, true, until);
     }
 

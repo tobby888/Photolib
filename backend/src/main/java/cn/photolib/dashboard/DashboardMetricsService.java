@@ -1,9 +1,14 @@
 package cn.photolib.dashboard;
 
+import cn.photolib.common.cache.AppCacheRegistry;
+import cn.photolib.common.cache.TransactionalCache;
 import cn.photolib.dashboard.mapper.DashboardStatsMapper;
-import lombok.RequiredArgsConstructor;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.stats.CacheStats;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
@@ -12,6 +17,7 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryUsage;
 import java.lang.management.OperatingSystemMXBean;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -27,20 +33,41 @@ import java.util.Map;
  * 返回空并附上原因，上一次成功的结果若还在就接着用。</p>
  */
 @Service
-@RequiredArgsConstructor
 public class DashboardMetricsService {
     private static final Logger log = LoggerFactory.getLogger(DashboardMetricsService.class);
     static final long STATS_TTL_MS = 30_000;
     static final int DAILY_SERIES_DAYS = 30;
     private static final int TOP_ENDPOINTS = 20;
+    private static final String STATS_KEY = "business-stats";
 
     private final DashboardStatsMapper stats;
     private final JdbcClient jdbc;
     private final RequestMetrics requests;
     private final Clock clock;
+    private final boolean cacheEnabled;
+    private final Cache<String, BusinessStats> statsCache;
+    private volatile BusinessStats lastKnown;
 
-    private BusinessStats cached;
-    private long cachedAt;
+    @Autowired
+    public DashboardMetricsService(DashboardStatsMapper stats, JdbcClient jdbc, RequestMetrics requests,
+                                   Clock clock, AppCacheRegistry cacheRegistry) {
+        this.stats = stats;
+        this.jdbc = jdbc;
+        this.requests = requests;
+        this.clock = clock;
+        this.cacheEnabled = cacheRegistry == null || cacheRegistry.properties().isEnabled();
+        Duration ttl = cacheRegistry == null
+                ? Duration.ofMillis(STATS_TTL_MS)
+                : cacheRegistry.properties().dashboardMetricsTtl();
+        this.statsCache = Caffeine.newBuilder()
+                .maximumSize(2)
+                .expireAfterWrite(ttl)
+                .recordStats()
+                .build();
+        if (cacheRegistry != null) {
+            cacheRegistry.register("dashboard-business-stats", this::clearCache, this::cacheStats);
+        }
+    }
 
     public DashboardMetrics snapshot() {
         BusinessStats business = null;
@@ -50,17 +77,28 @@ public class DashboardMetricsService {
         } catch (RuntimeException e) {
             log.warn("数据面板的业务计数查询失败", e);
             businessError = "数据库暂时无法访问，业务计数稍后自动恢复";
-            synchronized (this) {
-                business = cached;
-            }
+            business = lastKnown;
         }
         return new DashboardMetrics(requests.now(), business, businessError, requests.activeUsers(),
                 requests.snapshot(TOP_ENDPOINTS), runtime());
     }
 
+    private void clearCache() {
+        statsCache.invalidateAll();
+        lastKnown = null;
+    }
+
+    private TransactionalCache.CacheStatsSnapshot cacheStats() {
+        CacheStats s = statsCache.stats();
+        return new TransactionalCache.CacheStatsSnapshot(
+                "dashboard-business-stats", cacheEnabled, statsCache.estimatedSize(),
+                s.hitCount(), s.missCount(), s.hitRate(), s.evictionCount());
+    }
+
     private synchronized BusinessStats businessStats() {
+        BusinessStats hit = cacheEnabled ? statsCache.getIfPresent(STATS_KEY) : null;
+        if (hit != null) return hit;
         long now = requests.now();
-        if (cached != null && now - cachedAt < STATS_TTL_MS) return cached;
         LocalDateTime current = LocalDateTime.now(clock);
         LocalDate today = current.toLocalDate();
         LocalDateTime seriesStart = today.minusDays(DAILY_SERIES_DAYS - 1L).atStartOfDay();
@@ -105,7 +143,7 @@ public class DashboardMetricsService {
                 .query((rs, n) -> new ProjectSummary(rs.getLong(1), rs.getLong(2)))
                 .single();
 
-        cached = new BusinessStats(
+        BusinessStats computed = new BusinessStats(
                 now,
                 new UserStats(users.total(), users.enabled(), users.last7d(), users.last30d(),
                         stats.countPendingRegistrations(), stats.countLiveSessions(current)),
@@ -114,8 +152,11 @@ public class DashboardMetricsService {
                         stats.countUnresolvedAlerts()),
                 daily(stats.dailyUsers(seriesStart), today),
                 daily(stats.dailyPhotos(seriesStart), today));
-        cachedAt = now;
-        return cached;
+        lastKnown = computed;
+        if (cacheEnabled) {
+            statsCache.put(STATS_KEY, computed);
+        }
+        return computed;
     }
 
     /** 补齐没有数据的日子，最近 30 天每天一格，按日期升序。 */

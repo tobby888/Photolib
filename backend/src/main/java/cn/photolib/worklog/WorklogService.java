@@ -21,6 +21,7 @@ import cn.photolib.user.mapper.UserMapper;
 import cn.photolib.user.model.UserEntity;
 import cn.photolib.permission.PermissionCode;
 import cn.photolib.recruitment.RecruitmentStudentId;
+import cn.photolib.statistics.StatisticsCache;
 import cn.photolib.worklog.mapper.WorklogMapper;
 import cn.photolib.worklog.model.WorklogEntity;
 import cn.photolib.worklog.model.WorklogSource;
@@ -28,6 +29,7 @@ import cn.photolib.worklog.model.WorklogStatus;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -61,6 +63,12 @@ public class WorklogService {
     private final NotificationService notifications;
     private final JdbcClient jdbc;
     private final ApplicationEventPublisher events;
+    private StatisticsCache statisticsCache;
+
+    @Autowired(required = false)
+    void setStatisticsCache(StatisticsCache statisticsCache) {
+        this.statisticsCache = statisticsCache;
+    }
 
     @Transactional
     public WorklogEntity create(Long requestId, WorklogCommand command, AuthenticatedUser user) {
@@ -79,6 +87,7 @@ public class WorklogService {
         worklog.setStatus(command.status() == WorklogStatus.DRAFT
                 ? WorklogStatus.DRAFT : WorklogStatus.SUBMITTED);
         mapper.insert(worklog);
+        invalidateStatistics();
         if (worklog.getStatus() == WorklogStatus.SUBMITTED) {
             recordReview(worklog, WorklogStatus.SUBMITTED, null, user.id());
         }
@@ -107,6 +116,7 @@ public class WorklogService {
         worklog.setStatus(command.status() == WorklogStatus.DRAFT
                 ? WorklogStatus.DRAFT : WorklogStatus.SUBMITTED);
         mapper.insert(worklog);
+        invalidateStatistics();
         if (worklog.getStatus() == WorklogStatus.SUBMITTED) {
             recordReview(worklog, WorklogStatus.SUBMITTED, null, user.id());
         }
@@ -170,6 +180,7 @@ public class WorklogService {
         worklog.setRemark(StringUtils.hasText(command.remark()) ? command.remark().trim() : null);
         worklog.setStatus(WorklogStatus.SUBMITTED);
         mapper.insert(worklog);
+        invalidateStatistics();
         recordReview(worklog, WorklogStatus.SUBMITTED, null, command.responsibleUserId());
         publishShareMail(worklog, Kind.WORKLOG_SUBMITTED, command.submitIp(), command.userAgent(), null);
         return worklog;
@@ -208,6 +219,7 @@ public class WorklogService {
         worklog.setRemark(StringUtils.hasText(command.remark()) ? command.remark().trim() : null);
         worklog.setStatus(WorklogStatus.SUBMITTED);
         mapper.insert(worklog);
+        invalidateStatistics();
         recordReview(worklog, WorklogStatus.SUBMITTED, null, command.userId());
         populateDisplayNames(List.of(worklog));
         return worklog;
@@ -540,6 +552,7 @@ public class WorklogService {
         if (updated != 1) {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "工时已被其他操作修改");
         }
+        invalidateStatistics();
         WorklogEntity saved = mapper.selectById(id);
         if (statusChanged && status != WorklogStatus.DRAFT) {
             recordReview(saved, status, status == WorklogStatus.REJECTED ? rejectReason : null, admin.id());
@@ -632,6 +645,7 @@ public class WorklogService {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "当前工时不可删除");
         }
         mapper.deleteById(id);
+        invalidateStatistics();
     }
 
     private void populateDisplayNames(List<WorklogEntity> worklogs) {
@@ -812,6 +826,11 @@ public class WorklogService {
         if (mapper.updateById(worklog) != 1) {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "工时已被其他操作修改");
         }
+        invalidateStatistics();
+    }
+
+    private void invalidateStatistics() {
+        if (statisticsCache != null) statisticsCache.invalidateAll();
     }
 
     private void requireVisible(WorklogEntity worklog, AuthenticatedUser user) {

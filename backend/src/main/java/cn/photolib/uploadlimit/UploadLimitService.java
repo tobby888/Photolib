@@ -1,13 +1,19 @@
 package cn.photolib.uploadlimit;
 
 import cn.photolib.backup.BackupProperties;
+import cn.photolib.common.cache.AppCacheRegistry;
+import cn.photolib.common.cache.TransactionalCache;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.common.upload.ImageUploadPolicy;
 import cn.photolib.common.upload.SafeImageZipExtractor;
 import cn.photolib.recruitment.upload.RecruitmentUploadProperties;
 import cn.photolib.storage.StorageProperties;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.stats.CacheStats;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -15,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
@@ -22,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 所有上传限额的唯一来源。业务代码按 {@link UploadLimit} 取当前生效值，不再各自写死常量。
@@ -42,11 +50,27 @@ public class UploadLimitService {
     /** ZIP 解压总量的绝对上限，防压缩炸弹；与单张上限 × 张数取小。 */
     static final long MAX_EXPANDED_BYTES = ImageUploadPolicy.MAX_EXPANDED_BYTES;
     private static final int GALLERY_FILE_NAME_CODE_POINTS = 255;
+    private static final String CACHE_KEY = "current";
 
     private final JdbcClient jdbc;
     private final Map<UploadLimit, Range> ranges;
     private final int recruitmentFileNameLength;
-    private volatile Snapshot snapshot;
+    private final AtomicLong generation = new AtomicLong();
+    private volatile Cache<String, Map<UploadLimit, Long>> cache;
+    private volatile boolean cacheEnabled = true;
+    private volatile Map<UploadLimit, Long> lastKnownValues;
+
+    @Autowired
+    public UploadLimitService(JdbcClient jdbc, StorageProperties storage,
+                              RecruitmentUploadProperties recruitment, BackupProperties backup,
+                              AppCacheRegistry cacheRegistry) {
+        this(jdbc, storage, recruitment, backup);
+        if (cacheRegistry != null) {
+            this.cacheEnabled = cacheRegistry.properties().isEnabled();
+            this.cache = buildCache(cacheRegistry.properties().uploadLimitTtl());
+            cacheRegistry.register("upload-limits", this::clearAll, this::stats);
+        }
+    }
 
     public UploadLimitService(JdbcClient jdbc, StorageProperties storage,
                               RecruitmentUploadProperties recruitment, BackupProperties backup) {
@@ -73,6 +97,7 @@ public class UploadLimitService {
                         UploadLimit.DATABASE_BACKUP_MAX_BYTES.max()));
         this.ranges = Collections.unmodifiableMap(resolved);
         this.recruitmentFileNameLength = recruitment.maxFileNameLength();
+        this.cache = buildCache(Duration.ofNanos(CACHE_TTL_NANOS));
     }
 
     /** 某一项当前生效的值（字节数或张数）。 */
@@ -202,33 +227,61 @@ public class UploadLimitService {
      * 提交前别的线程可能把旧值读进了快照，回滚时本线程读进快照的又是没生效的新值。
      */
     private void invalidateNowAndAfterCompletion() {
-        snapshot = null;
+        clearCache();
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCompletion(int status) {
-                    snapshot = null;
+                    clearCache();
                 }
             });
         }
     }
 
+    private void clearCache() {
+        generation.incrementAndGet();
+        cache.invalidateAll();
+    }
+
+    private void clearAll() {
+        clearCache();
+        lastKnownValues = null;
+    }
+
+    private TransactionalCache.CacheStatsSnapshot stats() {
+        CacheStats s = cache.stats();
+        return new TransactionalCache.CacheStatsSnapshot(
+                "upload-limits", cacheEnabled, cache.estimatedSize(),
+                s.hitCount(), s.missCount(), s.hitRate(), s.evictionCount());
+    }
+
+    private static Cache<String, Map<UploadLimit, Long>> buildCache(Duration ttl) {
+        return Caffeine.newBuilder()
+                .maximumSize(4)
+                .expireAfterWrite(ttl)
+                .recordStats()
+                .build();
+    }
+
     private Snapshot current() {
-        Snapshot cached = snapshot;
-        if (cached != null && System.nanoTime() - cached.loadedAt() < CACHE_TTL_NANOS) {
-            return cached;
+        Map<UploadLimit, Long> cached = cacheEnabled ? cache.getIfPresent(CACHE_KEY) : null;
+        if (cached != null) {
+            return new Snapshot(cached, 0L);
         }
+        long observed = generation.get();
         Map<UploadLimit, Long> values;
         try {
-            values = load();
+            values = Collections.unmodifiableMap(load());
         } catch (DataAccessException exception) {
-            log.warn("读取上传限额设置失败，沿用{}", cached == null ? "默认值" : "上一次读到的设置", exception);
-            if (cached != null) return cached;
-            values = defaults();
+            Map<UploadLimit, Long> fallback = lastKnownValues;
+            log.warn("读取上传限额设置失败，沿用{}", fallback == null ? "默认值" : "上一次读到的设置", exception);
+            return new Snapshot(fallback != null ? fallback : Collections.unmodifiableMap(defaults()), 0L);
         }
-        Snapshot fresh = new Snapshot(Collections.unmodifiableMap(values), System.nanoTime());
-        snapshot = fresh;
-        return fresh;
+        lastKnownValues = values;
+        if (cacheEnabled && generation.get() == observed) {
+            cache.put(CACHE_KEY, values);
+        }
+        return new Snapshot(values, 0L);
     }
 
     private Map<UploadLimit, Long> load() {

@@ -5,6 +5,7 @@ import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.worklog.WorklogProjectSql;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
@@ -20,6 +21,12 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class StatisticsService {
     private final JdbcClient jdbc;
+    private StatisticsCache cache;
+
+    @Autowired(required = false)
+    void setCache(StatisticsCache cache) {
+        this.cache = cache;
+    }
 
     public List<MemberStatistics> members(LocalDate from, LocalDate to, Long projectId,
                                           Long campusId, Long userId) {
@@ -53,6 +60,16 @@ public class StatisticsService {
                                           Long campusId, Long userId, Set<Long> allowedCampusIds) {
         Set<Long> scopedIds = normalizedCampusIds(allowedCampusIds);
         boolean campusScoped = allowedCampusIds != null && !allowedCampusIds.isEmpty();
+        if (cache != null) {
+            return cache.get(new MembersKey(from, to, projectId, campusId, userId, campusScoped, Set.copyOf(scopedIds)),
+                    () -> queryMembers(from, to, projectId, campusId, userId, campusScoped, scopedIds));
+        }
+        return queryMembers(from, to, projectId, campusId, userId, campusScoped, scopedIds);
+    }
+
+    private List<MemberStatistics> queryMembers(LocalDate from, LocalDate to, Long projectId,
+                                                Long campusId, Long userId, boolean campusScoped,
+                                                Set<Long> scopedIds) {
         return jdbc.sql("""
                 WITH eligible_projects AS (
                     SELECT id
@@ -179,6 +196,14 @@ public class StatisticsService {
     }
 
     public List<AdoptionStatistics> adoptions(LocalDate from, LocalDate to, Long projectId, Long campusId) {
+        if (cache != null) {
+            return cache.get(new AdoptionsKey(from, to, projectId, campusId),
+                    () -> queryAdoptions(from, to, projectId, campusId));
+        }
+        return queryAdoptions(from, to, projectId, campusId);
+    }
+
+    private List<AdoptionStatistics> queryAdoptions(LocalDate from, LocalDate to, Long projectId, Long campusId) {
         return jdbc.sql("""
                 SELECT a.photographer_student_id,a.photographer_name,COUNT(*)
                 FROM adoption a JOIN photo p ON p.id=a.photo_id
@@ -305,6 +330,15 @@ public class StatisticsService {
                                        Set<Long> allowedCampusIds) {
         Set<Long> scopedIds = normalizedCampusIds(allowedCampusIds);
         boolean campusScoped = allowedCampusIds != null && !allowedCampusIds.isEmpty();
+        if (cache != null) {
+            return cache.get(new OverviewKey(from, to, projectId, campusScoped, Set.copyOf(scopedIds)),
+                    () -> queryOverview(from, to, projectId, campusScoped, scopedIds));
+        }
+        return queryOverview(from, to, projectId, campusScoped, scopedIds);
+    }
+
+    private Map<String, Long> queryOverview(LocalDate from, LocalDate to, Long projectId,
+                                            boolean campusScoped, Set<Long> scopedIds) {
         long projects = jdbc.sql("""
                 SELECT COUNT(*) FROM project p WHERE p.deleted=0 AND (:p=0 OR p.id=:p)
                   AND (:campusScoped=FALSE OR EXISTS (
@@ -413,6 +447,14 @@ public class StatisticsService {
 
     public List<WorklogMemberPair> worklogMembers(boolean campusScoped, Set<Long> allowedCampusIds) {
         Set<Long> scopedIds = normalizedCampusIds(allowedCampusIds);
+        if (cache != null) {
+            return cache.get(new WorklogMembersKey(campusScoped, Set.copyOf(scopedIds)),
+                    () -> queryWorklogMembers(campusScoped, scopedIds));
+        }
+        return queryWorklogMembers(campusScoped, scopedIds);
+    }
+
+    private List<WorklogMemberPair> queryWorklogMembers(boolean campusScoped, Set<Long> scopedIds) {
         Collator collator = Collator.getInstance(Locale.CHINA);
         return jdbc.sql("""
                 SELECT DISTINCT TRIM(w.member_student_id) AS student_id,
@@ -441,6 +483,13 @@ public class StatisticsService {
     private Set<Long> normalizedCampusIds(Set<Long> allowedCampusIds) {
         return allowedCampusIds == null || allowedCampusIds.isEmpty() ? Set.of(-1L) : allowedCampusIds;
     }
+
+    private record MembersKey(LocalDate from, LocalDate to, Long projectId, Long campusId, Long userId,
+                              boolean campusScoped, Set<Long> scopedIds) {}
+    private record AdoptionsKey(LocalDate from, LocalDate to, Long projectId, Long campusId) {}
+    private record OverviewKey(LocalDate from, LocalDate to, Long projectId,
+                               boolean campusScoped, Set<Long> scopedIds) {}
+    private record WorklogMembersKey(boolean campusScoped, Set<Long> scopedIds) {}
 
     /** 搜索提示用的工时成员配对（学号 + 姓名）。 */
     public record WorklogMemberPair(String studentId, String displayName) {}

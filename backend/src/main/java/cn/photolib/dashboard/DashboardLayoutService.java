@@ -1,5 +1,7 @@
 package cn.photolib.dashboard;
 
+import cn.photolib.common.cache.AppCacheRegistry;
+import cn.photolib.common.cache.TransactionalCache;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.dashboard.mapper.DashboardLayoutMapper;
@@ -15,12 +17,12 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
-import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.aot.hint.MemberCategory;
 import org.springframework.aot.hint.RuntimeHints;
 import org.springframework.aot.hint.RuntimeHintsRegistrar;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.ImportRuntimeHints;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -39,7 +41,6 @@ import java.util.Set;
  * 已经没有的指标标成「已下线」，而不是让整块面板渲染失败——所以这里不必和前端逐项同步。</p>
  */
 @Service
-@RequiredArgsConstructor
 @ImportRuntimeHints(DashboardLayoutService.Hints.class)
 public class DashboardLayoutService {
     private static final Logger log = LoggerFactory.getLogger(DashboardLayoutService.class);
@@ -51,8 +52,21 @@ public class DashboardLayoutService {
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     private final DashboardLayoutMapper mapper;
+    private final TransactionalCache<Long, LayoutView> layoutCache;
+
+    @Autowired
+    public DashboardLayoutService(DashboardLayoutMapper mapper, AppCacheRegistry cacheRegistry) {
+        this.mapper = mapper;
+        this.layoutCache = cacheRegistry.create("dashboard-layout", 256,
+                cacheRegistry.properties().dashboardLayoutTtl(), false);
+    }
 
     public LayoutView get(Long userId) {
+        if (userId == null) return new LayoutView(null, null, null);
+        return layoutCache.get(userId, this::loadLayout);
+    }
+
+    private LayoutView loadLayout(Long userId) {
         DashboardLayoutEntity entity = find(userId);
         if (entity == null) return new LayoutView(null, null, null);
         try {
@@ -96,13 +110,15 @@ public class DashboardLayoutService {
             existing.setUpdatedAt(null);
             if (mapper.updateById(existing) == 0) throw conflict();
         }
-        return get(userId);
+        layoutCache.invalidate(userId);
+        return loadLayout(userId);
     }
 
     /** 恢复默认：删掉这一行，前端回到内置布局。 */
     @Transactional
     public void reset(Long userId) {
         mapper.delete(Wrappers.<DashboardLayoutEntity>lambdaQuery().eq(DashboardLayoutEntity::getUserId, userId));
+        layoutCache.invalidate(userId);
     }
 
     static void validate(Layout layout) {

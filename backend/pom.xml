@@ -50,6 +50,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- 进程内高性能缓存（Caffeine），降低认证、配置、目录、通知与统计分析等高频读请求对数据库的直接压力。 -->
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+        </dependency>
         <!-- SMTP 发信（邮件清算单）。JavaMailSender 由 SmtpMailConfig 按 photolib.smtp.* 自己装配，
              不走 spring.mail.*：那样会顺带注册一个连 SMTP 的健康检查，邮箱服务器一抖 /actuator/health 就 DOWN。 -->
         <dependency>

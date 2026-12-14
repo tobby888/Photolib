@@ -41,11 +41,13 @@ public class AuthService {
     private final PermissionGroupService permissionGroups;
     private final MfaService mfa;
     private final JdbcClient jdbc;
+    private final AuthSessionCache sessionCache;
 
     @Autowired
     public AuthService(UserMapper userMapper, AuthSessionMapper sessionMapper,
                        PasswordEncoder passwordEncoder, AuthProperties properties,
-                       PermissionGroupService permissionGroups, MfaService mfa, JdbcClient jdbc) {
+                       PermissionGroupService permissionGroups, MfaService mfa, JdbcClient jdbc,
+                       AuthSessionCache sessionCache) {
         this.userMapper = userMapper;
         this.sessionMapper = sessionMapper;
         this.passwordEncoder = passwordEncoder;
@@ -53,6 +55,13 @@ public class AuthService {
         this.permissionGroups = permissionGroups;
         this.mfa = mfa;
         this.jdbc = jdbc;
+        this.sessionCache = sessionCache;
+    }
+
+    public AuthService(UserMapper userMapper, AuthSessionMapper sessionMapper,
+                       PasswordEncoder passwordEncoder, AuthProperties properties,
+                       PermissionGroupService permissionGroups, MfaService mfa, JdbcClient jdbc) {
+        this(userMapper, sessionMapper, passwordEncoder, properties, permissionGroups, mfa, jdbc, null);
     }
 
     public AuthService(UserMapper userMapper, AuthSessionMapper sessionMapper,
@@ -180,6 +189,10 @@ public class AuthService {
         if (sessionMapper.revokeActive(session.getId(), now) != 1) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "会话已失效");
         }
+        if (sessionCache != null) {
+            sessionCache.invalidateByTokenHash(session.getAccessTokenHash());
+            sessionCache.invalidateBySessionId(session.getId());
+        }
         // 访问令牌 15 分钟就换一次会话，敏感操作的 15 分钟信任期要跟着带过去，
         // 否则刚验证完就可能因为一次续期而失效。
         return issue(user, session.getStepUpUntil(), Boolean.TRUE.equals(session.getMfaVerified()));
@@ -228,9 +241,45 @@ public class AuthService {
 
     /**
      * 单条 SQL 合并鉴权路径所需的会话、账号、两步验证开关/绑定状态和校区权限列表，
-     * 将每个带令牌 API 请求的公共鉴权往返从 4 次串行 SQL 压为 1 次，且不缓存安全开关，保持实时强一致。
+     * 并通过 {@link AuthSessionCache}（Caffeine 短 TTL + 全写入口事务级精确失效）避免同一会话
+     * 在短时间内反复打库；无效、过期、撤销或停用账号绝不入缓存。
      */
     private SessionAuthentication authenticateFast(String tokenHash) {
+        LocalDateTime now = LocalDateTime.now();
+        AuthSessionCache.CachedAuthSession row = sessionCache != null
+                ? sessionCache.get(tokenHash, this::loadAuthSession)
+                : loadAuthSession(tokenHash);
+        if (row == null) {
+            return null;
+        }
+        if (!row.accessExpiresAt().isAfter(now) || !row.idleExpiresAt().isAfter(now)) {
+            if (sessionCache != null) sessionCache.invalidateByTokenHash(tokenHash);
+            return null;
+        }
+        UserEntity user = new UserEntity();
+        user.setId(row.userId());
+        user.setUsername(row.username());
+        user.setDisplayName(row.displayName());
+        if (row.role() != null) {
+            user.setRole(UserRole.valueOf(row.role()));
+        }
+        user.setCampusId(row.campusId());
+        user.setPermissionGroupId(row.permissionGroupId());
+        user.setEnabled(true);
+        user.setMustChangePassword(row.mustChangePassword());
+        user.setAvatarObjectKey(row.avatarObjectKey());
+        user.setVersion(row.version());
+
+        AuthenticatedUser principal = permissionGroups.toPrincipal(
+                user, row.campusIds(), row.mfaEnabled(), row.mfaEnrolled());
+        AuthSessionEntity session = new AuthSessionEntity();
+        session.setId(row.sessionId());
+        session.setMfaVerified(row.mfaVerified());
+        if (!secondFactorSatisfied(principal, session)) return null;
+        return new SessionAuthentication(row.sessionId(), principal, renewalDue(row.idleExpiresAt(), now));
+    }
+
+    private AuthSessionCache.CachedAuthSession loadAuthSession(String tokenHash) {
         record AuthRow(Long sessionId, LocalDateTime accessExpiresAt, LocalDateTime idleExpiresAt,
                        LocalDateTime revokedAt, Boolean mfaVerified, Long userId, String username,
                        String displayName, String role, Long campusId, Long permissionGroupId,
@@ -279,28 +328,12 @@ public class AuthService {
         if (row.userId() == null || !Boolean.TRUE.equals(row.enabled())) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "用户已停用");
         }
-        UserEntity user = new UserEntity();
-        user.setId(row.userId());
-        user.setUsername(row.username());
-        user.setDisplayName(row.displayName());
-        if (row.role() != null) {
-            user.setRole(UserRole.valueOf(row.role()));
-        }
-        user.setCampusId(row.campusId());
-        user.setPermissionGroupId(row.permissionGroupId());
-        user.setEnabled(row.enabled());
-        user.setMustChangePassword(row.mustChangePassword());
-        user.setAvatarObjectKey(row.avatarObjectKey());
-        user.setVersion(row.version());
-
-        Set<Long> campusIds = parseCampusIdsCsv(row.campusIdsCsv());
-        AuthenticatedUser principal = permissionGroups.toPrincipal(
-                user, campusIds, row.mfaEnabled(), row.mfaEnrolled());
-        AuthSessionEntity session = new AuthSessionEntity();
-        session.setId(row.sessionId());
-        session.setMfaVerified(row.mfaVerified());
-        if (!secondFactorSatisfied(principal, session)) return null;
-        return new SessionAuthentication(row.sessionId(), principal, renewalDue(row.idleExpiresAt(), now));
+        return new AuthSessionCache.CachedAuthSession(
+                row.sessionId(), row.accessExpiresAt(), row.idleExpiresAt(), row.mfaVerified(),
+                row.userId(), row.username(), row.displayName(), row.role(),
+                row.campusId(), row.permissionGroupId(), row.mustChangePassword(),
+                row.avatarObjectKey(), row.version(),
+                row.mfaEnabled(), row.mfaEnrolled(), parseCampusIdsCsv(row.campusIdsCsv()));
     }
 
     private static Set<Long> parseCampusIdsCsv(String csv) {
@@ -334,11 +367,20 @@ public class AuthService {
     }
 
     public void touch(Long sessionId) {
-        sessionMapper.update(null, Wrappers.<AuthSessionEntity>lambdaUpdate()
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime nextIdleExpiresAt = now.plus(properties.idleTtl());
+        int updated = sessionMapper.update(null, Wrappers.<AuthSessionEntity>lambdaUpdate()
                 .eq(AuthSessionEntity::getId, sessionId)
                 .isNull(AuthSessionEntity::getRevokedAt)
-                .set(AuthSessionEntity::getIdleExpiresAt, LocalDateTime.now().plus(properties.idleTtl()))
-                .set(AuthSessionEntity::getUpdatedAt, LocalDateTime.now()));
+                .set(AuthSessionEntity::getIdleExpiresAt, nextIdleExpiresAt)
+                .set(AuthSessionEntity::getUpdatedAt, now));
+        if (sessionCache != null) {
+            if (updated > 0) {
+                sessionCache.refreshIdleExpiry(sessionId, nextIdleExpiresAt);
+            } else {
+                sessionCache.invalidateBySessionId(sessionId);
+            }
+        }
     }
 
     @Transactional
@@ -351,6 +393,10 @@ public class AuthService {
         if (session != null && session.getRevokedAt() == null) {
             session.setRevokedAt(LocalDateTime.now());
             sessionMapper.updateById(session);
+            if (sessionCache != null) {
+                sessionCache.invalidateByTokenHash(session.getAccessTokenHash());
+                sessionCache.invalidateBySessionId(session.getId());
+            }
         }
     }
 
@@ -398,6 +444,9 @@ public class AuthService {
                 .eq(AuthSessionEntity::getUserId, userId)
                 .isNull(AuthSessionEntity::getRevokedAt)
                 .set(AuthSessionEntity::getRevokedAt, now));
+        if (sessionCache != null) {
+            sessionCache.invalidateByUserId(userId);
+        }
     }
 
     /** 两步验证没对账号生效时不设门槛；生效了，会话就必须通过过第二步。 */

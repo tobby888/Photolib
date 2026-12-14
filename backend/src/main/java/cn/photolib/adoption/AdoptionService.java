@@ -11,9 +11,11 @@ import cn.photolib.photo.model.PhotoStatus;
 import cn.photolib.project.ProjectService;
 import cn.photolib.project.model.ProjectStatus;
 import cn.photolib.permission.PermissionCode;
+import cn.photolib.statistics.StatisticsCache;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,6 +33,12 @@ public class AdoptionService {
     private final PhotoMapper photoMapper;
     private final ProjectService projectService;
     private final JdbcClient jdbc;
+    private StatisticsCache statisticsCache;
+
+    @Autowired(required = false)
+    void setStatisticsCache(StatisticsCache statisticsCache) {
+        this.statisticsCache = statisticsCache;
+    }
 
     @Transactional
     public List<AdoptionEntity> adopt(Long projectId, List<Long> photoIds, String remark,
@@ -133,6 +141,7 @@ public class AdoptionService {
                 mapper.insert(adoption);
             }
         }
+        if (statisticsCache != null) statisticsCache.invalidateAll();
         return mapper.selectList(Wrappers.<AdoptionEntity>lambdaQuery()
                 .eq(AdoptionEntity::getProjectId, projectId)
                 .in(AdoptionEntity::getPhotoId, photoIds));
@@ -173,6 +182,7 @@ public class AdoptionService {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "采用记录不存在");
         }
         mapper.deleteById(adoptionId);
+        if (statisticsCache != null) statisticsCache.invalidateAll();
     }
 
     @Transactional

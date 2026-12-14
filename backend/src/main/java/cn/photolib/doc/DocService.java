@@ -1,6 +1,8 @@
 package cn.photolib.doc;
 
 import cn.photolib.auth.AuthenticatedUser;
+import cn.photolib.common.cache.AppCacheRegistry;
+import cn.photolib.common.cache.TransactionalCache;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.common.upload.InlineImageUpload;
@@ -16,8 +18,8 @@ import cn.photolib.permission.PermissionCode;
 import cn.photolib.storage.ObjectStorageService;
 import cn.photolib.uploadlimit.UploadLimit;
 import cn.photolib.uploadlimit.UploadLimitService;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -79,7 +81,6 @@ import java.util.Set;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class DocService {
     /** 整棵树的节点数上限。这是人手维护的目录，不是内容管理系统。 */
     static final int MAX_NODES = 1_000;
@@ -96,12 +97,28 @@ public class DocService {
     public static final String FILE_URL_PREFIX = "/api/v1/public/docs/";
     public static final String FILE_URL_SUFFIX = "/file";
     private static final String PDF_CONTENT_TYPE = "application/pdf";
+    private static final String TREE_KEY = "all";
 
     private final DocNodeMapper nodeMapper;
     private final DocAssetMapper assetMapper;
     private final ObjectStorageService storage;
     private final UploadLimitService uploadLimits;
     private final DocAudience audience;
+    private final TransactionalCache<String, TreeSnapshot> treeCache;
+    private final TransactionalCache<String, DocAssetEntity> publishedAssetCache;
+
+    @Autowired
+    public DocService(DocNodeMapper nodeMapper, DocAssetMapper assetMapper, ObjectStorageService storage,
+                      UploadLimitService uploadLimits, DocAudience audience, AppCacheRegistry cacheRegistry) {
+        this.nodeMapper = nodeMapper;
+        this.assetMapper = assetMapper;
+        this.storage = storage;
+        this.uploadLimits = uploadLimits;
+        this.audience = audience;
+        var ttl = cacheRegistry.properties().docTtl();
+        this.treeCache = cacheRegistry.create("doc-tree-nodes", 4, ttl, false);
+        this.publishedAssetCache = cacheRegistry.create("doc-published-assets", 2_048, ttl, false);
+    }
 
     // ------------------------------------------------------------------
     // 读取
@@ -109,13 +126,16 @@ public class DocService {
 
     /** 编辑视角的整棵树：草稿和已发布的都在。 */
     public List<ManageNode> tree() {
-        return buildManage(byParent(nodeMapper.findAll()), audience.loadAll(DocAudience.ResourceType.DOC),
+        return buildManage(byParent(treeSnapshot().all()), audience.loadAll(DocAudience.ResourceType.DOC),
                 null, 1);
     }
 
     public DocumentDetail get(long id) {
-        DocNodeEntity node = requireNode(id);
-        return new DocumentDetail(toManage(node, grantsOf(node), List.of()), readContent(node), breadcrumb(node));
+        TreeSnapshot snapshot = treeSnapshot();
+        DocNodeEntity node = snapshot.byId().get(id);
+        if (node == null) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "文档不存在");
+        return new DocumentDetail(toManage(node, grantsOf(node), List.of()), readContent(node),
+                breadcrumb(node, snapshot.byId()));
     }
 
     /**
@@ -127,7 +147,7 @@ public class DocService {
      * 挂在了公网上。</p>
      */
     public List<ReaderNode> readerTree(DocReader reader) {
-        return buildReader(byParent(nodeMapper.findAll()), audience.loadAll(DocAudience.ResourceType.DOC),
+        return buildReader(byParent(treeSnapshot().all()), audience.loadAll(DocAudience.ResourceType.DOC),
                 null, 1, reader);
     }
 
@@ -144,7 +164,8 @@ public class DocService {
      * 匿名访客身上这一次重试注定失败，还会顺带触发一次"会话过期"广播。</p>
      */
     public ReaderDocument readerDocument(String publicId, DocReader reader) {
-        DocNodeEntity node = publicId == null ? null : nodeMapper.findByPublicId(publicId.trim());
+        TreeSnapshot snapshot = treeSnapshot();
+        DocNodeEntity node = publicId == null ? null : snapshot.byPublicId().get(publicId.trim());
         if (node == null || node.getNodeType().isFolder()
                 || !Boolean.TRUE.equals(node.getPublished())) {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "文档不存在或尚未发布");
@@ -155,7 +176,7 @@ public class DocService {
                 pdf ? "" : readContent(node), pdf ? fileUrl(node) : null,
                 pdf ? node.getContentSize() : null,
                 requiresLogin(node), restricted(node), node.getUpdatedAt(), node.getUpdaterDisplayName(),
-                breadcrumb(node));
+                breadcrumb(node, snapshot.byId()));
     }
 
     /**
@@ -164,7 +185,8 @@ public class DocService {
      * 文件放到了公网上。
      */
     public DocNodeEntity readerPdf(String publicId, DocReader reader) {
-        DocNodeEntity node = publicId == null ? null : nodeMapper.findByPublicId(publicId.trim());
+        TreeSnapshot snapshot = treeSnapshot();
+        DocNodeEntity node = publicId == null ? null : snapshot.byPublicId().get(publicId.trim());
         if (node == null || node.getNodeType() != DocNodeType.PDF
                 || !Boolean.TRUE.equals(node.getPublished())
                 || !StringUtils.hasText(node.getObjectKey())) {
@@ -176,7 +198,8 @@ public class DocService {
 
     /** 编辑视角取 PDF：草稿也要能预览，所以这里不看发布状态，授权由控制器的 DOC_MANAGE 兜底。 */
     public DocNodeEntity managedPdf(long id) {
-        DocNodeEntity node = requireNode(id);
+        DocNodeEntity node = treeSnapshot().byId().get(id);
+        if (node == null) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "文档不存在");
         if (node.getNodeType() != DocNodeType.PDF || !StringUtils.hasText(node.getObjectKey())) {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "这个节点没有 PDF 文件");
         }
@@ -193,8 +216,10 @@ public class DocService {
      * 不在 SQL 里另写一份（指定读者的名单不是一个能顺手 join 的条件）。
      */
     public DocAssetEntity readerAsset(String assetId, DocReader reader) {
-        DocAssetEntity asset = assetId == null ? null : assetMapper.findPublished(assetId.trim());
-        DocNodeEntity node = asset == null ? null : nodeMapper.selectById(asset.getNodeId());
+        String key = assetId == null ? null : assetId.trim();
+        DocAssetEntity asset = !StringUtils.hasText(key) ? null
+                : publishedAssetCache.get(key, assetMapper::findPublished);
+        DocNodeEntity node = asset == null ? null : treeSnapshot().byId().get(asset.getNodeId());
         if (node == null || !Boolean.TRUE.equals(node.getPublished())
                 || !visibleTo(node, grantsOf(node), reader)) {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "图片不存在或不可访问");
@@ -246,7 +271,8 @@ public class DocService {
         node.setCreatedBy(user.id());
         node.setUpdatedBy(user.id());
         nodeMapper.insert(node);
-        return new TreeMutation(tree(), node.getId());
+        invalidateDocCaches();
+        return new TreeMutation(loadManageTree(), node.getId());
     }
 
     @Transactional
@@ -255,7 +281,8 @@ public class DocService {
         String cleanTitle = normalizeTitle(title);
         requireUniqueTitle(node.getParentId(), cleanTitle, node.getNodeType(), id);
         requireUpdated(nodeMapper.updateTitle(id, cleanTitle, user.id(), version, LocalDateTime.now()));
-        return new TreeMutation(tree(), id);
+        invalidateDocCaches();
+        return new TreeMutation(loadManageTree(), id);
     }
 
     /**
@@ -288,6 +315,7 @@ public class DocService {
         requireUpdated(nodeMapper.updateContent(id, objectKey, bytes.length,
                 DocMarkdown.summary(text, SUMMARY_CHARS), user.id(), version, LocalDateTime.now()));
         storage.put(objectKey, new ByteArrayInputStream(bytes), bytes.length, CONTENT_TYPE);
+        invalidateDocCaches();
         DocNodeEntity saved = requireNode(id);
         return new DocumentDetail(toManage(saved, grantsOf(saved), List.of()), text, breadcrumb(saved));
     }
@@ -305,7 +333,8 @@ public class DocService {
         LocalDateTime now = LocalDateTime.now();
         requireUpdated(nodeMapper.updatePublished(id, published, published ? now : null,
                 user.id(), version, now));
-        return new TreeMutation(tree(), id);
+        invalidateDocCaches();
+        return new TreeMutation(loadManageTree(), id);
     }
 
     /** 不带名单的版本：只用于"所有人 / 登录后"两档（MCP 工具、旧版前端走的就是它）。 */
@@ -338,7 +367,8 @@ public class DocService {
         requireUpdated(nodeMapper.updateVisibility(id, visibility.name(), user.id(), version,
                 LocalDateTime.now()));
         audience.replace(DocAudience.ResourceType.DOC, id, grants);
-        return new TreeMutation(tree(), id);
+        invalidateDocCaches();
+        return new TreeMutation(loadManageTree(), id);
     }
 
     /**
@@ -387,7 +417,8 @@ public class DocService {
             renumber(children.getOrDefault(node.getParentId(), List.<DocNodeEntity>of()).stream()
                     .map(DocNodeEntity::getId).filter(sibling -> sibling != id).toList(), now);
         }
-        return new TreeMutation(tree(), id);
+        invalidateDocCaches();
+        return new TreeMutation(loadManageTree(), id);
     }
 
     /**
@@ -408,7 +439,8 @@ public class DocService {
         }
         renumber(children.getOrDefault(node.getParentId(), List.<DocNodeEntity>of()).stream()
                 .map(DocNodeEntity::getId).filter(sibling -> sibling != id).toList(), now);
-        return new TreeMutation(tree(), null);
+        invalidateDocCaches();
+        return new TreeMutation(loadManageTree(), null);
     }
 
     /**
@@ -460,7 +492,8 @@ public class DocService {
         node.setUpdatedBy(user.id());
         nodeMapper.insert(node);
         storePdf(node.getObjectKey(), file);
-        return new TreeMutation(tree(), node.getId());
+        invalidateDocCaches();
+        return new TreeMutation(loadManageTree(), node.getId());
     }
 
     /**
@@ -479,7 +512,8 @@ public class DocService {
         requireUpdated(nodeMapper.updatePdf(id, objectKey, file.getSize(), user.id(), version,
                 LocalDateTime.now()));
         storePdf(objectKey, file);
-        return new TreeMutation(tree(), id);
+        invalidateDocCaches();
+        return new TreeMutation(loadManageTree(), id);
     }
 
     private String pdfObjectKey(String publicId) {
@@ -522,6 +556,7 @@ public class DocService {
             storage.delete(objectKey);
             throw failure;
         }
+        publishedAssetCache.invalidate(id);
         return new AssetUploaded(id, ASSET_URL_PREFIX + id);
     }
 
@@ -717,6 +752,49 @@ public class DocService {
         }
         Collections.reverse(titles);
         return titles;
+    }
+
+    private List<String> breadcrumb(DocNodeEntity node, Map<Long, DocNodeEntity> byId) {
+        List<String> titles = new ArrayList<>();
+        titles.add(node.getTitle());
+        Long parentId = node.getParentId();
+        int guard = 0;
+        while (parentId != null && guard++ < MAX_DEPTH) {
+            DocNodeEntity parent = byId.get(parentId);
+            if (parent == null) break;
+            titles.add(parent.getTitle());
+            parentId = parent.getParentId();
+        }
+        Collections.reverse(titles);
+        return titles;
+    }
+
+    private TreeSnapshot treeSnapshot() {
+        return treeCache.get(TREE_KEY, ignored -> {
+            List<DocNodeEntity> all = List.copyOf(nodeMapper.findAll());
+            Map<Long, DocNodeEntity> byId = new HashMap<>(all.size() * 2);
+            Map<String, DocNodeEntity> byPublicId = new HashMap<>(all.size() * 2);
+            for (DocNodeEntity node : all) {
+                if (node.getId() != null) byId.put(node.getId(), node);
+                if (node.getPublicId() != null) byPublicId.put(node.getPublicId(), node);
+            }
+            return new TreeSnapshot(all, Collections.unmodifiableMap(byId), Collections.unmodifiableMap(byPublicId));
+        });
+    }
+
+    private List<ManageNode> loadManageTree() {
+        return buildManage(byParent(nodeMapper.findAll()), audience.loadAll(DocAudience.ResourceType.DOC),
+                null, 1);
+    }
+
+    private void invalidateDocCaches() {
+        treeCache.invalidateAll();
+        publishedAssetCache.invalidateAll();
+    }
+
+    private record TreeSnapshot(List<DocNodeEntity> all,
+                                Map<Long, DocNodeEntity> byId,
+                                Map<String, DocNodeEntity> byPublicId) {
     }
 
     /**

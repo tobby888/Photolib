@@ -1,48 +1,54 @@
 package cn.photolib.permission;
 
+import cn.photolib.common.cache.AppCacheRegistry;
+import cn.photolib.common.cache.TransactionalCache;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Clock;
 import java.time.Duration;
-import java.util.Map;
+import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
- * 每个带令牌的请求在认证时都要查一次权限组和它的权限码（{@link PermissionGroupService#toPrincipal}），
- * 而这两张表一天里几乎不变。这里把它们按权限组 id 缓存一小段时间。
+ * 权限组及其权限码的 Caffeine 进程内缓存。
  *
- * <p>只缓存权限组本身，<b>不缓存</b>会话、账号启用状态、校区授权和两步验证状态——
- * 那些要么必须立即生效（吊销、停用），要么是按人变的。
+ * <p>每个带令牌的请求在认证时都要查一次权限组和它的权限码（{@link PermissionGroupService#toPrincipal}），
+ * 账号列表、统一认证中心同步（{@code syncFromIdp}）和权限管理页也会反复按 ID 或代码读取权限组，
+ * 而这两张表一天里几乎不变。</p>
  *
- * <p>后端是授权边界，所以失效要做对：
- * <ul>
- *   <li>改权限组的写入口（新建、编辑、删除、整库回滚）调用 {@link #invalidateAll()}，
- *       在当前事务提交后再清一次——提交前清掉的话，别的请求可能马上读回旧值又放进来。</li>
- *   <li>代际计数挡住"读库读到一半、写入方已经提交并清缓存"的竞争：加载前记下代际，
- *       放回时代际变了就不放。</li>
- *   <li>即便漏了某个写入口（比如直接改库），{@link #TTL} 到期也会自愈。</li>
- * </ul>
- * 只在进程内生效，与性能分析模块一样假设单实例部署；多实例时需要改成广播失效。
+ * <p>底层托管给 {@link TransactionalCache}（Caffeine）：有界容量、带 TTL 自动过期、
+ * 写入口触发立即 + 事务完成后二次清空，并用代际计数挡住“读库读到一半、写入方已提交并清缓存”的竞争。
+ * 同时注册到 {@link AppCacheRegistry}，整库回滚时自动一并清空。</p>
  */
 @Component
 public class PermissionGroupCache {
     static final Duration TTL = Duration.ofSeconds(30);
+    private static final long MAX_GROUPS = 512;
+    private static final String ALL_KEY = "all";
 
-    private final Map<Long, Entry> entries = new ConcurrentHashMap<>();
-    private final AtomicLong generation = new AtomicLong();
-    private final Clock clock;
+    private final TransactionalCache<Long, Snapshot> snapshots;
+    private final TransactionalCache<String, PermissionGroupEntity> byCode;
+    private final TransactionalCache<String, List<PermissionGroupEntity>> allGroups;
+
+    @Autowired
+    public PermissionGroupCache(AppCacheRegistry registry) {
+        Duration ttl = registry.properties().permissionGroupTtl();
+        this.snapshots = registry.create("permission-group-snapshot", MAX_GROUPS, ttl, false);
+        this.byCode = registry.create("permission-group-by-code", MAX_GROUPS, ttl, false);
+        this.allGroups = registry.create("permission-group-all", 4, ttl, false);
+    }
 
     public PermissionGroupCache() {
         this(Clock.systemUTC());
     }
 
     PermissionGroupCache(Clock clock) {
-        this.clock = clock;
+        this.snapshots = new TransactionalCache<>("permission-group-snapshot", MAX_GROUPS, TTL, false, true, clock);
+        this.byCode = new TransactionalCache<>("permission-group-by-code", MAX_GROUPS, TTL, false, true, clock);
+        this.allGroups = new TransactionalCache<>("permission-group-all", 4, TTL, false, true, clock);
     }
 
     /**
@@ -56,37 +62,52 @@ public class PermissionGroupCache {
 
     /** 取缓存；没有或过期时用 {@code loader} 读库。{@code loader} 返回 null（权限组不存在）时不缓存。 */
     public Snapshot get(Long groupId, Function<Long, Snapshot> loader) {
-        long now = clock.millis();
-        Entry cached = entries.get(groupId);
-        if (cached != null && cached.expiresAt > now) {
-            return cached.snapshot;
-        }
-        long observed = generation.get();
-        Snapshot loaded = loader.apply(groupId);
-        if (loaded != null && generation.get() == observed) {
-            entries.put(groupId, new Entry(loaded, now + TTL.toMillis()));
-        }
-        return loaded;
+        if (groupId == null) return null;
+        return snapshots.get(groupId, loader);
     }
 
-    /** 立即清空；若在事务里，提交后再清一次。 */
+    /** 按权限组代码取缓存（返回防御性拷贝，避免调用方修改实体污染缓存）。 */
+    public PermissionGroupEntity getByCode(String code, Function<String, PermissionGroupEntity> loader) {
+        if (code == null) return null;
+        PermissionGroupEntity cached = byCode.get(code, key -> {
+            PermissionGroupEntity loaded = loader.apply(key);
+            return loaded == null ? null : copy(loaded);
+        });
+        return cached == null ? null : copy(cached);
+    }
+
+    /** 取全量权限组列表（按内置优先、ID 升序），返回防御性拷贝列表。 */
+    public List<PermissionGroupEntity> getAll(Supplier<List<PermissionGroupEntity>> loader) {
+        List<PermissionGroupEntity> cached = allGroups.get(ALL_KEY, ignored -> {
+            List<PermissionGroupEntity> loaded = loader.get();
+            if (loaded == null) return null;
+            return loaded.stream().map(PermissionGroupCache::copy).toList();
+        });
+        return cached == null ? List.of() : cached.stream().map(PermissionGroupCache::copy).toList();
+    }
+
+    /** 立即清空；若在事务里，提交或回滚后再清一次。 */
     public void invalidateAll() {
-        clear();
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCompletion(int status) {
-                    clear();
-                }
-            });
-        }
+        snapshots.invalidateAll();
+        byCode.invalidateAll();
+        allGroups.invalidateAll();
     }
 
-    private void clear() {
-        generation.incrementAndGet();
-        entries.clear();
-    }
-
-    private record Entry(Snapshot snapshot, long expiresAt) {
+    static PermissionGroupEntity copy(PermissionGroupEntity source) {
+        PermissionGroupEntity target = new PermissionGroupEntity();
+        target.setId(source.getId());
+        target.setCode(source.getCode());
+        target.setName(source.getName());
+        target.setDescription(source.getDescription());
+        target.setDataScope(source.getDataScope());
+        target.setPhotoVisibility(source.getPhotoVisibility());
+        target.setMfaPolicy(source.getMfaPolicy());
+        target.setBuiltIn(source.getBuiltIn());
+        target.setLowest(source.getLowest());
+        target.setCreatedAt(source.getCreatedAt());
+        target.setUpdatedAt(source.getUpdatedAt());
+        target.setVersion(source.getVersion());
+        target.setDeleted(source.getDeleted());
+        return target;
     }
 }
