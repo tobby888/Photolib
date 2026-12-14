@@ -1,6 +1,8 @@
 package cn.photolib.teaching;
 
 import cn.photolib.auth.AuthenticatedUser;
+import cn.photolib.common.cache.AppCacheRegistry;
+import cn.photolib.common.cache.TransactionalCache;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.common.util.PublicId;
@@ -12,7 +14,8 @@ import cn.photolib.teaching.model.TeachingMaterialEntity;
 import cn.photolib.teaching.model.TeachingMaterialFormat;
 import cn.photolib.uploadlimit.UploadLimit;
 import cn.photolib.uploadlimit.UploadLimitService;
-import lombok.RequiredArgsConstructor;
+import cn.photolib.user.UserLookupCache;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,9 +26,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.TreeSet;
 
 /**
  * 教学资料。两条访问路径的规则分开：
@@ -43,7 +50,6 @@ import java.util.Objects;
  * 发一条站内通知（见 {@link #notifyPublished}）。</p>
  */
 @Service
-@RequiredArgsConstructor
 public class TeachingService {
     static final int MAX_TITLE_CHARS = 200;
     static final int MAX_DESCRIPTION_CHARS = 1000;
@@ -55,6 +61,7 @@ public class TeachingService {
     public static final String FILE_URL_SUFFIX = "/file";
     public static final String DOWNLOAD_URL_SUFFIX = "/download";
     static final String EVENT_PUBLISHED = "TEACHING_PUBLISHED";
+    private static final String CATALOG_KEY = "all";
     /**
      * 「图库成员」的定义：启用、未删除，且权限组带 {@code PHOTO_VIEW}。
      * 作者选择、发布通知、作者校验三处都从这一份里取，避免三份 SQL 慢慢走样。
@@ -76,6 +83,24 @@ public class TeachingService {
     private final JdbcClient jdbc;
     private final StorageProperties storageProperties;
     private final UploadLimitService uploadLimits;
+    private final TransactionalCache<String, CatalogSnapshot> catalogCache;
+    private final UserLookupCache userLookupCache;
+
+    @Autowired
+    public TeachingService(TeachingMaterialMapper mapper, ObjectStorageService storage,
+                           NotificationService notifications, JdbcClient jdbc,
+                           StorageProperties storageProperties, UploadLimitService uploadLimits,
+                           AppCacheRegistry cacheRegistry, UserLookupCache userLookupCache) {
+        this.mapper = mapper;
+        this.storage = storage;
+        this.notifications = notifications;
+        this.jdbc = jdbc;
+        this.storageProperties = storageProperties;
+        this.uploadLimits = uploadLimits;
+        this.catalogCache = cacheRegistry.create("teaching-materials", 4,
+                cacheRegistry.properties().teachingTtl(), false);
+        this.userLookupCache = userLookupCache;
+    }
 
     // ------------------------------------------------------------------
     // 读取（图库成员）
@@ -85,7 +110,7 @@ public class TeachingService {
     public List<Material> list(String category, String query) {
         String cleanCategory = category == null ? "" : category.trim();
         String cleanQuery = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-        return mapper.findAll().stream()
+        return catalog().all().stream()
                 .filter(material -> cleanCategory.isEmpty()
                         || cleanCategory.equals(material.getCategory()))
                 .filter(material -> cleanQuery.isEmpty()
@@ -100,22 +125,23 @@ public class TeachingService {
     }
 
     public List<String> categories() {
-        return mapper.distinctCategories();
+        return catalog().categories();
     }
 
     /** 作者下拉的候选：全体图库成员。 */
     public List<AuthorOption> authorOptions() {
-        return jdbc.sql("SELECT DISTINCT u.id, u.display_name " + GALLERY_MEMBERS_FROM
-                        + " ORDER BY u.display_name ASC")
-                .query((resultSet, rowNum) -> new AuthorOption(
-                        resultSet.getLong("id"), resultSet.getString("display_name")))
-                .list();
+        return userLookupCache.get("teachingAuthorOptions", () ->
+                jdbc.sql("SELECT DISTINCT u.id, u.display_name " + GALLERY_MEMBERS_FROM
+                                + " ORDER BY u.display_name ASC")
+                        .query((resultSet, rowNum) -> new AuthorOption(
+                                resultSet.getLong("id"), resultSet.getString("display_name")))
+                        .list());
     }
 
     /** 预览与下载共用的定位：既要存在，也要真的有文件。 */
     public TeachingMaterialEntity requireReadable(String publicId) {
         TeachingMaterialEntity material = publicId == null ? null
-                : mapper.findByPublicId(publicId.trim());
+                : catalog().byPublicId().get(publicId.trim());
         if (material == null || !StringUtils.hasText(material.getObjectKey())) {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "教学资料不存在");
         }
@@ -137,6 +163,7 @@ public class TeachingService {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "教学资料的文件不存在");
         }
         mapper.incrementDownloadCount(material.getId());
+        catalogCache.invalidateAll();
         String fileName = material.getTitle() + "." + material.getFormat().extension();
         ObjectStorageService.SignedUrl signed = storage.presignGet(
                 material.getObjectKey(), fileName, storageProperties.downloadUrlTtl());
@@ -171,8 +198,9 @@ public class TeachingService {
         material.setUpdatedBy(user.id());
         mapper.insert(material);
         storeFile(material.getObjectKey(), file, format);
+        catalogCache.invalidateAll();
         notifyPublished(material);
-        return get(material.getPublicId());
+        return getFresh(material.getPublicId());
     }
 
     @Transactional
@@ -187,7 +215,8 @@ public class TeachingService {
         requireUpdated(mapper.updateMetadata(id, cleanTitle, normalizeDescription(description),
                 normalizeCategory(category), cleanAuthorId, user.id(),
                 version, LocalDateTime.now()));
-        return get(material.getPublicId());
+        catalogCache.invalidateAll();
+        return getFresh(material.getPublicId());
     }
 
     @Transactional
@@ -205,13 +234,15 @@ public class TeachingService {
         requireUpdated(mapper.updateFile(id, objectKey, file.getSize(),
                 format.name(), user.id(), version, LocalDateTime.now()));
         storeFile(objectKey, file, format);
-        return get(material.getPublicId());
+        catalogCache.invalidateAll();
+        return getFresh(material.getPublicId());
     }
 
     @Transactional
     public void delete(long id, int version, AuthenticatedUser user) {
         requireMaterial(id);
         requireUpdated(mapper.softDelete(id, version, LocalDateTime.now()));
+        catalogCache.invalidateAll();
     }
 
     /** 重命名分类：把这一类资料批量改到新名字。返回受影响的资料数。 */
@@ -220,7 +251,37 @@ public class TeachingService {
         String cleanFrom = normalizeCategory(from);
         String cleanTo = normalizeCategory(to);
         if (cleanFrom.equals(cleanTo)) return 0;
-        return mapper.renameCategory(cleanFrom, cleanTo, LocalDateTime.now());
+        int updated = mapper.renameCategory(cleanFrom, cleanTo, LocalDateTime.now());
+        if (updated > 0) {
+            catalogCache.invalidateAll();
+        }
+        return updated;
+    }
+
+    private CatalogSnapshot catalog() {
+        return catalogCache.get(CATALOG_KEY, ignored -> {
+            List<TeachingMaterialEntity> all = List.copyOf(mapper.findAll());
+            Map<String, TeachingMaterialEntity> byPublicId = new HashMap<>(all.size() * 2);
+            TreeSet<String> categorySet = new TreeSet<>();
+            for (TeachingMaterialEntity item : all) {
+                if (item.getPublicId() != null) byPublicId.put(item.getPublicId(), item);
+                if (StringUtils.hasText(item.getCategory())) categorySet.add(item.getCategory());
+            }
+            return new CatalogSnapshot(all, Collections.unmodifiableMap(byPublicId), List.copyOf(categorySet));
+        });
+    }
+
+    private Material getFresh(String publicId) {
+        TeachingMaterialEntity material = publicId == null ? null : mapper.findByPublicId(publicId.trim());
+        if (material == null || !StringUtils.hasText(material.getObjectKey())) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "教学资料不存在");
+        }
+        return toMaterial(material);
+    }
+
+    private record CatalogSnapshot(List<TeachingMaterialEntity> all,
+                                   Map<String, TeachingMaterialEntity> byPublicId,
+                                   List<String> categories) {
     }
 
     // ------------------------------------------------------------------

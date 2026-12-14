@@ -17,6 +17,7 @@ import cn.photolib.request.model.PhotoRequestEntity;
 import cn.photolib.request.model.RequestParticipantEntity;
 import cn.photolib.project.ProjectService;
 import cn.photolib.project.model.ProjectStatus;
+import cn.photolib.statistics.StatisticsCache;
 import cn.photolib.storage.ObjectStorageService;
 import cn.photolib.storage.StorageProperties;
 import cn.photolib.permission.PermissionCode;
@@ -80,6 +81,18 @@ public class PhotoService {
     private final AbandonedUploadCleanupJob abandonedUploads;
     private final UploadLimitService uploadLimits;
     private final TransactionTemplate transactions;
+    private PhotoFilterCache photoFilterCache;
+    private StatisticsCache statisticsCache;
+
+    @Autowired(required = false)
+    void setPhotoFilterCache(PhotoFilterCache photoFilterCache) {
+        this.photoFilterCache = photoFilterCache;
+    }
+
+    @Autowired(required = false)
+    void setStatisticsCache(StatisticsCache statisticsCache) {
+        this.statisticsCache = statisticsCache;
+    }
 
     @Autowired
     public PhotoService(PhotoMapper mapper, PhotoFavoriteMapper favoriteMapper, RequestService requestService,
@@ -175,6 +188,7 @@ public class PhotoService {
         // 才轮得到清理任务动手（Flyway V50）。
         photo.setUploadUrlExpiresAt(abandonedUploads.uploadUrlExpiresAt());
         mapper.insert(photo);
+        invalidatePhotoFilters();
         // 归属链接：项目相册/计数以 photo_project 为准。新照片 id 全新，(photo_id,project_id) 不会撞主键。
         if (projectId != null) {
             jdbc.sql("INSERT INTO photo_project (photo_id, project_id) VALUES (:photoId, :projectId)")
@@ -236,6 +250,7 @@ public class PhotoService {
             }
 
             events.publishEvent(new PhotoProcessingService.PhotoProcessRequested(photo.getId()));
+            invalidatePhotoFilters();
             return photo;
         });
         return toView(updatedPhoto, user);
@@ -328,6 +343,20 @@ public class PhotoService {
      */
     public List<String> photographers(boolean favoritesOnly, AuthenticatedUser user) {
         requireListPermission(null, null, favoritesOnly, false, user);
+        if (photoFilterCache != null) {
+            boolean selfOnly = user.seesOnlyOwnPhotos();
+            boolean campusScoped = user.isCampusScoped();
+            Long userKey = (favoritesOnly || selfOnly || campusScoped) ? user.id() : null;
+            Set<Long> campusKey = campusScoped ? Set.copyOf(user.scopedCampusIds()) : Set.of();
+            return photoFilterCache.get(
+                    new PhotographersCacheKey(favoritesOnly, selfOnly, campusScoped,
+                            user.seesPhotosAcrossCampuses(), userKey, campusKey),
+                    () -> queryPhotographers(favoritesOnly, user));
+        }
+        return queryPhotographers(favoritesOnly, user);
+    }
+
+    private List<String> queryPhotographers(boolean favoritesOnly, AuthenticatedUser user) {
         return mapper.selectList(buildListScope(null, null, null, null, null, List.of(),
                         null, null, null, true, favoritesOnly, false, LibraryFilter.NONE, user)
                         .select(PhotoEntity::getPhotographerName)
@@ -336,6 +365,10 @@ public class PhotoService {
                 .filter(StringUtils::hasText).distinct()
                 .sorted(Collator.getInstance(Locale.CHINA))
                 .toList();
+    }
+
+    private record PhotographersCacheKey(boolean favoritesOnly, boolean selfOnly, boolean campusScoped,
+                                         boolean acrossCampuses, Long userId, Set<Long> campusIds) {
     }
 
     /**
@@ -486,12 +519,14 @@ public class PhotoService {
     public void favorite(Long id, AuthenticatedUser user) {
         PhotoEntity photo = requireFavoriteAccess(id, user);
         favoriteMapper.add(user.id(), photo.getId());
+        invalidatePhotoFilters();
     }
 
     @Transactional
     public void unfavorite(Long id, AuthenticatedUser user) {
         PhotoEntity photo = requireFavoriteAccess(id, user);
         favoriteMapper.remove(user.id(), photo.getId());
+        invalidatePhotoFilters();
     }
 
     @Transactional
@@ -514,6 +549,7 @@ public class PhotoService {
         if (mapper.updateById(photo) != 1) {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "图片已被其他操作修改");
         }
+        invalidatePhotoAndStats();
         return toView(require(id), user);
     }
 
@@ -639,6 +675,7 @@ public class PhotoService {
         }
         photo.setCampusId(campusId);
         photo.setVersion(version + 1);
+        invalidatePhotoAndStats();
         return toView(photo, user);
     }
 
@@ -689,6 +726,7 @@ public class PhotoService {
         }
         int adoptions = command.syncAdoptions() && photographerChanged
                 ? syncAdoptionPhotographer(id, studentId, name) : 0;
+        invalidatePhotoAndStats();
         return new AdminEdit(toView(require(id), user), previous, adoptions);
     }
 
@@ -796,6 +834,9 @@ public class PhotoService {
                 .param("name", name)
                 .param("photoIds", syncAdoptionPhotoIds)
                 .update();
+        if (changed > 0 || adoptions > 0) {
+            invalidatePhotoAndStats();
+        }
         return new BatchMetadataResult(ids.size(), changed, adoptions, previous);
     }
 
@@ -885,6 +926,7 @@ public class PhotoService {
         }
         photo.setStatus(archive ? PhotoStatus.ARCHIVED : PhotoStatus.AVAILABLE);
         mapper.updateById(photo);
+        invalidatePhotoAndStats();
         return toView(photo, user);
     }
 
@@ -893,6 +935,7 @@ public class PhotoService {
             PhotoEntity target = require(id);
             validateDelete(target, user);
             mapper.deleteById(target.getId());
+            invalidatePhotoAndStats();
             return target;
         });
         if (photo != null) {
@@ -947,6 +990,7 @@ public class PhotoService {
                 validateDelete(photo, user, participatedRequests, adoptedPhotoIds);
             }
             mapper.deleteByIds(uniqueIds);
+            invalidatePhotoAndStats();
             return ordered;
         });
         deleteObjectsOf(photos);
@@ -1183,9 +1227,19 @@ public class PhotoService {
 
     private void performDelete(PhotoEntity photo) {
         mapper.deleteById(photo.getId());
+        invalidatePhotoAndStats();
         deleteObject(photo.getId(), "成品图", photo.getObjectKey());
         deleteObject(photo.getId(), "缩略图", photo.getThumbnailObjectKey());
         deleteObject(photo.getId(), "原图", photo.getOriginalObjectKey());
+    }
+
+    private void invalidatePhotoFilters() {
+        if (photoFilterCache != null) photoFilterCache.invalidateAll();
+    }
+
+    private void invalidatePhotoAndStats() {
+        if (photoFilterCache != null) photoFilterCache.invalidateAll();
+        if (statisticsCache != null) statisticsCache.invalidateAll();
     }
 
     private void deleteObject(Long photoId, String objectType, String objectKey) {

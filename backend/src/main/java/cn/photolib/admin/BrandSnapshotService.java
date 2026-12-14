@@ -27,12 +27,12 @@ public class BrandSnapshotService {
     private static final Set<String> BUILTIN_ICONS = Set.of("camera", "aperture", "picture", "bulb", "star");
     private static final int SETTING_ID = 1;
 
-    private final BrandingSettingMapper mapper;
+    private final BrandingSettingCache settingCache;
     private final ScheduledBrandIconService scheduledIcons;
     private final Map<String, byte[]> builtinCache = new ConcurrentHashMap<>();
 
     public BrandSnapshot current() {
-        BrandingSettingEntity setting = mapper.selectById(SETTING_ID);
+        BrandingSettingEntity setting = settingCache.get();
         String title = setting == null || blank(setting.getTitle()) ? DEFAULT_TITLE : setting.getTitle().trim();
         String slogan = setting == null || setting.getSlogan() == null ? DEFAULT_SLOGAN : setting.getSlogan().trim();
         ScheduledBrandIconEntity active = scheduledIcons.findActive(LocalDate.now(ScheduledBrandIconService.SYSTEM_ZONE));

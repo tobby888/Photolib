@@ -19,6 +19,7 @@ import cn.photolib.project.model.ProjectSelectorEntity;
 import cn.photolib.project.model.ProjectStatus;
 import cn.photolib.project.model.ProjectType;
 import cn.photolib.permission.PermissionCode;
+import cn.photolib.statistics.StatisticsCache;
 import cn.photolib.user.CreatorProfileService;
 import cn.photolib.user.mapper.UserMapper;
 import cn.photolib.user.model.UserEntity;
@@ -26,6 +27,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -49,6 +51,12 @@ public class ProjectService {
     private final NotificationService notifications;
     private final CreatorProfileService creators;
     private final JdbcClient jdbc;
+    private StatisticsCache statisticsCache;
+
+    @Autowired(required = false)
+    void setStatisticsCache(StatisticsCache statisticsCache) {
+        this.statisticsCache = statisticsCache;
+    }
 
     @Transactional
     public ProjectEntity create(String title, String description, ProjectStatus status, AuthenticatedUser user) {
@@ -84,6 +92,7 @@ public class ProjectService {
         project.setTagsJson(PhotoTags.toJson(PhotoTags.normalizeProjectPresets(tags)));
         project.setPublicPhotosOnly(publicPhotosOnly);
         mapper.insert(project);
+        invalidateStatistics();
         return project;
     }
 
@@ -452,6 +461,7 @@ public class ProjectService {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "项目已有业务数据，只能取消");
         }
         mapper.deleteById(id);
+        invalidateStatistics();
     }
 
     // ---------------------------------------------------------------------
@@ -956,6 +966,11 @@ public class ProjectService {
         if (mapper.updateById(project) != 1) {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "项目已被其他操作修改");
         }
+        invalidateStatistics();
+    }
+
+    private void invalidateStatistics() {
+        if (statisticsCache != null) statisticsCache.invalidateAll();
     }
 
     private void requireViewPermission(AuthenticatedUser user) {

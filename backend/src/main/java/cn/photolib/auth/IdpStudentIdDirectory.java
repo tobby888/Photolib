@@ -1,7 +1,12 @@
 package cn.photolib.auth;
 
+import cn.photolib.common.cache.AppCacheRegistry;
+import cn.photolib.common.cache.TransactionalCache;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.stats.CacheStats;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -19,7 +24,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 成员学号的唯一来源是统一认证中心（PhotolibIdp）：PhotoLib 不存学号，需要时按账号的 {@code idp_sub}
@@ -41,6 +45,8 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class IdpStudentIdDirectory {
     static final Duration CACHE_TTL = Duration.ofMinutes(5);
+    private static final long MAX_CACHE_ENTRIES = 4_096;
+    private static final Duration STALE_FALLBACK_RETENTION = Duration.ofHours(24);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(8);
 
     private final String internalUrl;
@@ -48,7 +54,13 @@ public class IdpStudentIdDirectory {
     private final String clientSecret;
     private final Clock clock;
     private final ObjectMapper json = new ObjectMapper();
-    private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+    private final Cache<String, Cached> cache = Caffeine.newBuilder()
+            .maximumSize(MAX_CACHE_ENTRIES)
+            .expireAfterWrite(STALE_FALLBACK_RETENTION)
+            .recordStats()
+            .build();
+    private volatile Duration cacheTtl = CACHE_TTL;
+    private volatile boolean cacheEnabled = true;
     private HttpClient httpClient;
 
     @Autowired
@@ -74,6 +86,19 @@ public class IdpStudentIdDirectory {
         this.httpClient = httpClient;
     }
 
+    @Autowired(required = false)
+    void setCacheRegistry(AppCacheRegistry registry) {
+        if (registry == null) return;
+        this.cacheTtl = registry.properties().idpStudentIdTtl();
+        this.cacheEnabled = registry.properties().isEnabled();
+        registry.register("idp-student-id", cache::invalidateAll, () -> {
+            CacheStats stats = cache.stats();
+            return new TransactionalCache.CacheStatsSnapshot(
+                    "idp-student-id", cacheEnabled, cache.estimatedSize(),
+                    stats.hitCount(), stats.missCount(), stats.hitRate(), stats.evictionCount());
+        });
+    }
+
     /** 与 {@code IdpAuthController.isEnabled} 同一个判定：配了地址和足够长的客户端密钥。 */
     public boolean isEnabled() {
         return !internalUrl.isEmpty() && clientSecret.length() >= 32;
@@ -86,8 +111,8 @@ public class IdpStudentIdDirectory {
      */
     public StudentIdRecord lookup(String sub, boolean fresh) {
         requireUsable(sub);
-        Cached cached = cache.get(sub);
-        if (!fresh && cached != null && cached.fetchedAt().plus(CACHE_TTL).isAfter(clock.instant())) {
+        Cached cached = cacheEnabled ? cache.getIfPresent(sub) : null;
+        if (!fresh && cached != null && cached.fetchedAt().plus(cacheTtl).isAfter(clock.instant())) {
             return new StudentIdRecord(cached.studentId());
         }
         try {
@@ -139,7 +164,9 @@ public class IdpStudentIdDirectory {
 
     private String store(String sub, String studentId) {
         String value = StringUtils.hasText(studentId) ? studentId.strip() : null;
-        cache.put(sub, new Cached(value, clock.instant()));
+        if (cacheEnabled) {
+            cache.put(sub, new Cached(value, clock.instant()));
+        }
         return value;
     }
 

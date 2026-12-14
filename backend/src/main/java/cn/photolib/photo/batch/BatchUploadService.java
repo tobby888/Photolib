@@ -7,6 +7,7 @@ import cn.photolib.common.upload.ImageUploadPolicy;
 import cn.photolib.uploadlimit.UploadLimit;
 import cn.photolib.uploadlimit.UploadLimitService;
 import cn.photolib.common.util.PublicId;
+import cn.photolib.photo.PhotoFilterCache;
 import cn.photolib.photo.PhotoProcessingService;
 import cn.photolib.photo.PhotoProcessingWorkspace;
 import cn.photolib.photo.PhotoTags;
@@ -25,6 +26,7 @@ import cn.photolib.project.model.ProjectStatus;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -58,6 +60,12 @@ public class BatchUploadService {
     private final PhotoProcessingWorkspace workspace;
     private final UploadLimitService uploadLimits;
     private final TransactionTemplate transactions;
+    private PhotoFilterCache photoFilterCache;
+
+    @Autowired(required = false)
+    void setPhotoFilterCache(PhotoFilterCache photoFilterCache) {
+        this.photoFilterCache = photoFilterCache;
+    }
 
     @Transactional
     public BatchTicket create(CreateBatch command, AuthenticatedUser user) {
@@ -394,6 +402,7 @@ public class BatchUploadService {
         photo.setSha256(sha256 == null ? "0".repeat(64) : sha256);
         photo.setStatus(PhotoStatus.PROCESSING);
         photoMapper.insert(photo);
+        if (photoFilterCache != null) photoFilterCache.invalidateAll();
         // 归属链接：项目相册/计数以 photo_project 为准。新照片 id 全新，不会撞主键。
         if (photo.getProjectId() != null) {
             if (write != null) {

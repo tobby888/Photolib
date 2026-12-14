@@ -49,13 +49,14 @@ public class BrandingController {
     // 而这里只是把两段配置读写成 JSON 字符串，默认配置就够用。
     private static final ObjectMapper objectMapper = new ObjectMapper();
     private final BrandingSettingMapper mapper;
+    private final BrandingSettingCache settingCache;
     private final BrandIconValidator iconValidator;
     private final ScheduledBrandIconService scheduledIconService;
     private final PlaceholderImageService placeholderImageService;
 
     @GetMapping("/branding")
     ApiResponse<BrandingResponse> get() {
-        return ApiResponse.ok(toResponse(mapper.selectById(SETTING_ID)));
+        return ApiResponse.ok(toResponse(settingCache.get()));
     }
 
     @AuditAction("修改站点外观")
@@ -84,6 +85,7 @@ public class BrandingController {
         setting.setSlogan(request.slogan().trim());
         setting.setUpdatedAt(LocalDateTime.now());
         if (isNew) mapper.insert(setting); else mapper.updateById(setting);
+        settingCache.invalidate();
         return ApiResponse.ok(toResponse(setting));
     }
 
@@ -111,6 +113,7 @@ public class BrandingController {
         setting.setFooterLinks(writeJson(footerLinks(request.footerLinks())));
         setting.setUpdatedAt(LocalDateTime.now());
         if (isNew) mapper.insert(setting); else mapper.updateById(setting);
+        settingCache.invalidate();
         return ApiResponse.ok(toResponse(setting));
     }
 
@@ -136,12 +139,13 @@ public class BrandingController {
             setting.setUpdatedAt(LocalDateTime.now());
             mapper.updateById(setting);
         }
+        settingCache.invalidate();
         return ApiResponse.ok(toResponse(setting));
     }
 
     @GetMapping("/branding/icon")
     ResponseEntity<byte[]> customIcon() {
-        BrandingSettingEntity setting = mapper.selectById(SETTING_ID);
+        BrandingSettingEntity setting = settingCache.get();
         if (setting == null || setting.getCustomIcon() == null) return ResponseEntity.notFound().build();
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noCache())

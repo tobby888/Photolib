@@ -4,6 +4,7 @@ import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.common.api.PageResponse;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
+import cn.photolib.photo.PhotoFilterCache;
 import cn.photolib.photo.PhotoService;
 import cn.photolib.photo.PhotoTags;
 import cn.photolib.photo.mapper.PhotoMapper;
@@ -12,10 +13,12 @@ import cn.photolib.photo.model.PhotoStatus;
 import cn.photolib.project.model.ProjectEntity;
 import cn.photolib.project.model.ProjectStatus;
 import cn.photolib.share.ProjectShareService;
+import cn.photolib.statistics.StatisticsCache;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -61,6 +64,18 @@ public class ProjectSelectionService {
     private final PhotoMapper photoMapper;
     private final JdbcClient jdbc;
     private final TransactionTemplate transactions;
+    private PhotoFilterCache photoFilterCache;
+    private StatisticsCache statisticsCache;
+
+    @Autowired(required = false)
+    void setPhotoFilterCache(PhotoFilterCache photoFilterCache) {
+        this.photoFilterCache = photoFilterCache;
+    }
+
+    @Autowired(required = false)
+    void setStatisticsCache(StatisticsCache statisticsCache) {
+        this.statisticsCache = statisticsCache;
+    }
 
     /** 确认框里展示多少张待删图片。 */
     static final int CLEANUP_SAMPLE_SIZE = 24;
@@ -257,6 +272,8 @@ public class ProjectSelectionService {
             List<PhotoEntity> found = deletableIds.isEmpty() ? List.of() : photoMapper.selectByIds(deletableIds);
             if (!found.isEmpty()) {
                 photoMapper.deleteByIds(found.stream().map(PhotoEntity::getId).toList());
+                if (photoFilterCache != null) photoFilterCache.invalidateAll();
+                if (statisticsCache != null) statisticsCache.invalidateAll();
             }
             return new DeletedBatch(found, candidates.adoptedSkipped(), filter);
         });

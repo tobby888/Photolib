@@ -1,9 +1,11 @@
 package cn.photolib.admin;
 
+import cn.photolib.common.cache.AppCacheRegistry;
+import cn.photolib.common.cache.TransactionalCache;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -19,12 +21,24 @@ import java.util.List;
  * 一张都没配时前端仍退回内置的灰底占位，所以这个功能可以随时清空。
  */
 @Service
-@RequiredArgsConstructor
 public class PlaceholderImageService {
     static final int MAX_IMAGES = 12;
+    private static final String ALL_KEY = "all";
 
     private final PlaceholderImageMapper mapper;
     private final BrandIconValidator imageValidator;
+    private final TransactionalCache<String, List<PlaceholderImageEntity>> metadataCache;
+    private final TransactionalCache<Long, PlaceholderImageEntity> imageBlobCache;
+
+    @Autowired
+    public PlaceholderImageService(PlaceholderImageMapper mapper, BrandIconValidator imageValidator,
+                                   AppCacheRegistry cacheRegistry) {
+        this.mapper = mapper;
+        this.imageValidator = imageValidator;
+        var ttl = cacheRegistry.properties().brandingTtl();
+        this.metadataCache = cacheRegistry.create("placeholder-image-meta", 4, ttl, false);
+        this.imageBlobCache = cacheRegistry.create("placeholder-image-blob", 32, ttl, true);
+    }
 
     List<PlaceholderImageView> list() {
         return metadata().stream().map(this::toView).toList();
@@ -36,15 +50,17 @@ public class PlaceholderImageService {
     }
 
     PlaceholderImageEntity getImage(long id) {
-        return mapper.selectById(id);
+        return imageBlobCache.get(id, mapper::selectById);
     }
 
     /** 只取 id、类型和更新时间，不读图片 BLOB——回应条件请求（304）时用不到图片字节。 */
     PlaceholderImageEntity getMetadata(long id) {
-        return mapper.selectOne(Wrappers.<PlaceholderImageEntity>lambdaQuery()
-                .select(PlaceholderImageEntity::getId, PlaceholderImageEntity::getImageContentType,
-                        PlaceholderImageEntity::getUpdatedAt)
-                .eq(PlaceholderImageEntity::getId, id));
+        for (PlaceholderImageEntity item : metadata()) {
+            if (item.getId() != null && item.getId() == id) {
+                return item;
+            }
+        }
+        return null;
     }
 
     /**
@@ -78,7 +94,8 @@ public class PlaceholderImageService {
         }
         // 所有文件都校验通过之后才落库：一批里有一张不合格时，不该留下半批。
         prepared.forEach(mapper::insert);
-        return list();
+        invalidateCaches();
+        return loadMetadata().stream().map(this::toView).toList();
     }
 
     @Transactional
@@ -86,7 +103,8 @@ public class PlaceholderImageService {
         if (mapper.deleteById(id) == 0) {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "占位图不存在或已被删除");
         }
-        return list();
+        invalidateCaches();
+        return loadMetadata().stream().map(this::toView).toList();
     }
 
     private String fileName(MultipartFile file) {
@@ -99,10 +117,19 @@ public class PlaceholderImageService {
     }
 
     private List<PlaceholderImageEntity> metadata() {
-        return mapper.selectList(Wrappers.<PlaceholderImageEntity>lambdaQuery()
+        return metadataCache.get(ALL_KEY, ignored -> loadMetadata());
+    }
+
+    private List<PlaceholderImageEntity> loadMetadata() {
+        return List.copyOf(mapper.selectList(Wrappers.<PlaceholderImageEntity>lambdaQuery()
                 .select(PlaceholderImageEntity::getId, PlaceholderImageEntity::getFileName,
                         PlaceholderImageEntity::getImageContentType, PlaceholderImageEntity::getUpdatedAt)
-                .orderByAsc(PlaceholderImageEntity::getId));
+                .orderByAsc(PlaceholderImageEntity::getId)));
+    }
+
+    private void invalidateCaches() {
+        metadataCache.invalidateAll();
+        imageBlobCache.invalidateAll();
     }
 
     private String url(PlaceholderImageEntity entity) {

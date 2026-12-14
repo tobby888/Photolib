@@ -2,6 +2,8 @@ package cn.photolib.notification;
 
 import cn.photolib.admin.AdminAlertEntity;
 import cn.photolib.admin.AdminAlertMapper;
+import cn.photolib.common.cache.AppCacheRegistry;
+import cn.photolib.common.cache.TransactionalCache;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.notification.wecom.WeComGateway;
@@ -12,6 +14,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.context.ApplicationEventPublisher;
@@ -40,6 +43,14 @@ public class NotificationService {
     private final MailGateway gateway;
     private final WeComGateway wecom;
     private final ApplicationEventPublisher events;
+    private TransactionalCache<Long, Long> unreadCountCache;
+
+    @Autowired(required = false)
+    void setCacheRegistry(AppCacheRegistry registry) {
+        if (registry == null) return;
+        this.unreadCountCache = registry.create("notification-unread-count", 4_096,
+                registry.properties().unreadCountTtl(), false);
+    }
 
     private static final Safelist MESSAGE_HTML = Safelist.basic()
             .addTags("p", "div", "h1", "h2", "h3", "img")
@@ -94,6 +105,7 @@ public class NotificationService {
         notification.setActionUrl(actionUrl);
         notification.setCreatedAt(LocalDateTime.now());
         userNotificationMapper.insert(notification);
+        invalidateUnreadCount(userId);
 
         queueDelivery(user, event, safeSubject, safeHtml, actionUrl);
     }
@@ -133,6 +145,7 @@ public class NotificationService {
             notification.setCreatedAt(now);
             userNotificationMapper.insert(notification);
         }
+        invalidateUnreadCounts(userIds);
     }
 
     /**
@@ -243,9 +256,36 @@ public class NotificationService {
     }
 
     public long unreadCount(Long userId) {
+        if (userId == null) return 0L;
+        if (unreadCountCache == null) {
+            return loadUnreadCount(userId);
+        }
+        Long count = unreadCountCache.get(userId, this::loadUnreadCount);
+        return count == null ? 0L : count;
+    }
+
+    private long loadUnreadCount(Long userId) {
         return userNotificationMapper.selectCount(Wrappers.<UserNotificationEntity>lambdaQuery()
                 .eq(UserNotificationEntity::getUserId, userId)
                 .isNull(UserNotificationEntity::getReadAt));
+    }
+
+    private void invalidateUnreadCount(Long userId) {
+        if (unreadCountCache != null && userId != null) {
+            unreadCountCache.invalidate(userId);
+        }
+    }
+
+    private void invalidateUnreadCounts(List<Long> userIds) {
+        if (unreadCountCache != null && userIds != null && !userIds.isEmpty()) {
+            unreadCountCache.invalidateKeys(userIds);
+        }
+    }
+
+    private void invalidateAllUnreadCounts() {
+        if (unreadCountCache != null) {
+            unreadCountCache.invalidateAll();
+        }
     }
 
     public UserNotificationEntity getForUser(Long id, Long userId) {
@@ -271,6 +311,7 @@ public class NotificationService {
         if (notification.getReadAt() == null) {
             notification.setReadAt(LocalDateTime.now());
             userNotificationMapper.updateById(notification);
+            invalidateUnreadCount(userId);
         }
     }
 
@@ -281,6 +322,7 @@ public class NotificationService {
         userNotificationMapper.update(update, Wrappers.<UserNotificationEntity>lambdaUpdate()
                 .eq(UserNotificationEntity::getUserId, userId)
                 .isNull(UserNotificationEntity::getReadAt));
+        invalidateUnreadCount(userId);
     }
 
     @Transactional
@@ -321,6 +363,11 @@ public class NotificationService {
             // 是 N 次调用而不是一次群发，换来的是"谁没收到"在日志里查得出来。
             queueDelivery(recipient, event, subject, safeHtml,
                     "/notifications/" + notification.getId());
+        }
+        if (broadcast) {
+            invalidateAllUnreadCounts();
+        } else {
+            invalidateUnreadCount(targetUserId);
         }
         return recipients.size();
     }

@@ -7,6 +7,7 @@ import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.uploadlimit.UploadLimit;
 import cn.photolib.uploadlimit.UploadLimitService;
+import cn.photolib.photo.PhotoFilterCache;
 import cn.photolib.photo.PhotoProcessingService;
 import cn.photolib.photo.PhotoService;
 import cn.photolib.photo.PhotoTags;
@@ -20,6 +21,7 @@ import cn.photolib.photo.model.PhotoEntity;
 import cn.photolib.photo.model.PhotoStatus;
 import cn.photolib.project.ProjectService;
 import cn.photolib.project.model.ProjectEntity;
+import cn.photolib.statistics.StatisticsCache;
 import cn.photolib.storage.ObjectStorageService;
 import cn.photolib.storage.StorageProperties;
 import cn.photolib.worklog.WorklogService;
@@ -27,6 +29,7 @@ import cn.photolib.worklog.model.WorklogEntity;
 import cn.photolib.worklog.model.WorklogStatus;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -116,6 +119,18 @@ public class ProjectShareUploadService {
     private final UploadLimitService uploadLimits;
     private final WorklogService worklogService;
     private final TransactionTemplate transactions;
+    private PhotoFilterCache photoFilterCache;
+    private StatisticsCache statisticsCache;
+
+    @Autowired(required = false)
+    void setPhotoFilterCache(PhotoFilterCache photoFilterCache) {
+        this.photoFilterCache = photoFilterCache;
+    }
+
+    @Autowired(required = false)
+    void setStatisticsCache(StatisticsCache statisticsCache) {
+        this.statisticsCache = statisticsCache;
+    }
 
     /**
      * 签一张上传票据，并在库里占好这一行（状态 UPLOADING）。
@@ -190,6 +205,7 @@ public class ProjectShareUploadService {
         // 与站内一致：记下直传地址的有效期，供清理任务判断何时能删（Flyway V50）。
         photo.setUploadUrlExpiresAt(abandonedUploads.uploadUrlExpiresAt());
         photoMapper.insert(photo);
+        if (photoFilterCache != null) photoFilterCache.invalidateAll();
         // 归属链接与站内一致：项目相册以 photo_project 为准。
         jdbc.sql("INSERT INTO photo_project (photo_id, project_id) VALUES (:photoId, :projectId)")
                 .param("photoId", photo.getId())
@@ -585,6 +601,8 @@ public class ProjectShareUploadService {
             List<PhotoEntity> found = toDeleteIds.isEmpty() ? List.of() : photoMapper.selectByIds(toDeleteIds);
             if (!found.isEmpty()) {
                 photoMapper.deleteByIds(found.stream().map(PhotoEntity::getId).toList());
+                if (photoFilterCache != null) photoFilterCache.invalidateAll();
+                if (statisticsCache != null) statisticsCache.invalidateAll();
             }
             return new DeleteOutcome(found, skipped, rows.size() - live.size());
         });

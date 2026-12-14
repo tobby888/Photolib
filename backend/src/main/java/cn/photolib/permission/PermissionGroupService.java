@@ -1,5 +1,6 @@
 package cn.photolib.permission;
 
+import cn.photolib.auth.AuthSessionCache;
 import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.auth.MfaSummary;
 import cn.photolib.auth.mfa.MfaPolicy;
@@ -8,13 +9,16 @@ import cn.photolib.campus.mapper.CampusMapper;
 import cn.photolib.campus.model.CampusEntity;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
+import cn.photolib.doc.DocAudience;
 import cn.photolib.permission.mapper.PermissionGroupMapper;
+import cn.photolib.user.UserLookupCache;
 import cn.photolib.user.mapper.UserMapper;
 import cn.photolib.user.model.UserEntity;
 import cn.photolib.user.model.UserRole;
 import cn.photolib.user.UserAvatarService;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -46,6 +50,24 @@ public class PermissionGroupService {
     private final JdbcClient jdbc;
     private final MfaService mfa;
     private final PermissionGroupCache cache;
+    private AuthSessionCache authSessionCache;
+    private UserLookupCache userLookupCache;
+    private DocAudience docAudience;
+
+    @Autowired(required = false)
+    void setAuthSessionCache(AuthSessionCache authSessionCache) {
+        this.authSessionCache = authSessionCache;
+    }
+
+    @Autowired(required = false)
+    void setUserLookupCache(UserLookupCache userLookupCache) {
+        this.userLookupCache = userLookupCache;
+    }
+
+    @Autowired(required = false)
+    void setDocAudience(DocAudience docAudience) {
+        this.docAudience = docAudience;
+    }
 
     public List<CategoryDefinition> definitions() {
         return Arrays.stream(PermissionCategory.values())
@@ -60,10 +82,12 @@ public class PermissionGroupService {
     }
 
     public List<GroupView> list() {
-        return mapper.selectList(Wrappers.<PermissionGroupEntity>lambdaQuery()
-                        .orderByDesc(PermissionGroupEntity::getBuiltIn)
-                        .orderByAsc(PermissionGroupEntity::getId))
-                .stream().map(this::toView).toList();
+        List<PermissionGroupEntity> groups = allGroups();
+        if (groups.isEmpty()) return List.of();
+        Map<Long, Long> counts = memberCountsByGroup();
+        return groups.stream()
+                .map(group -> toView(group, cachedPermissions(group), counts.getOrDefault(group.getId(), 0L)))
+                .toList();
     }
 
     public GroupView get(Long id) {
@@ -95,8 +119,8 @@ public class PermissionGroupService {
     }
 
     public PermissionGroupEntity requireByCode(String code) {
-        PermissionGroupEntity group = mapper.selectOne(Wrappers.<PermissionGroupEntity>lambdaQuery()
-                .eq(PermissionGroupEntity::getCode, code));
+        PermissionGroupEntity group = cache.getByCode(code, c -> mapper.selectOne(Wrappers.<PermissionGroupEntity>lambdaQuery()
+                .eq(PermissionGroupEntity::getCode, c)));
         if (group == null) {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "权限组不存在");
         }
@@ -108,38 +132,36 @@ public class PermissionGroupService {
     }
 
     public PermissionGroupEntity resolveForUser(UserEntity user) {
-        PermissionGroupEntity group = user.getPermissionGroupId() == null
-                ? null
-                : mapper.selectById(user.getPermissionGroupId());
-        return group == null ? resolveLegacyRole(user.getRole()) : group;
+        if (user.getPermissionGroupId() != null) {
+            for (PermissionGroupEntity group : allGroups()) {
+                if (user.getPermissionGroupId().equals(group.getId())) {
+                    return group;
+                }
+            }
+        }
+        return resolveLegacyRole(user.getRole());
     }
 
     /**
-     * {@link #resolveForUser} 的批量版：一条 SQL 取回所有用到的权限组，按用户 id 返回。
-     * 账号列表、消息收件人列表以前逐个用户查，一页 20 人就是上百条 SQL。
+     * {@link #resolveForUser} 的批量版：直接从缓存的全量权限组映射，不额外查询数据库。
      */
     public Map<Long, PermissionGroupEntity> resolveForUsers(Collection<UserEntity> users) {
-        List<Long> groupIds = users.stream().map(UserEntity::getPermissionGroupId)
-                .filter(Objects::nonNull).distinct().toList();
-        Map<Long, PermissionGroupEntity> groups = new HashMap<>();
-        if (!groupIds.isEmpty()) {
-            mapper.selectList(Wrappers.<PermissionGroupEntity>lambdaQuery()
-                            .in(PermissionGroupEntity::getId, groupIds))
-                    .forEach(group -> groups.put(group.getId(), group));
+        if (users.isEmpty()) return Map.of();
+        List<PermissionGroupEntity> all = allGroups();
+        Map<Long, PermissionGroupEntity> byId = new HashMap<>(all.size() * 2);
+        Map<String, PermissionGroupEntity> byCodeMap = new HashMap<>(all.size() * 2);
+        for (PermissionGroupEntity group : all) {
+            byId.put(group.getId(), group);
+            if (group.getCode() != null) byCodeMap.put(group.getCode(), group);
         }
-        Map<UserRole, PermissionGroupEntity> legacy = new EnumMap<>(UserRole.class);
-        PermissionGroupEntity[] noRole = new PermissionGroupEntity[1];
         Map<Long, PermissionGroupEntity> result = new HashMap<>();
         for (UserEntity user : users) {
             PermissionGroupEntity group = user.getPermissionGroupId() == null
-                    ? null : groups.get(user.getPermissionGroupId());
+                    ? null : byId.get(user.getPermissionGroupId());
             if (group == null) {
-                if (user.getRole() == null) {
-                    if (noRole[0] == null) noRole[0] = resolveLegacyRole(null);
-                    group = noRole[0];
-                } else {
-                    group = legacy.computeIfAbsent(user.getRole(), this::resolveLegacyRole);
-                }
+                String legacyCode = user.getRole() == null ? "NO_ACCESS" : user.getRole().name();
+                group = byCodeMap.get(legacyCode);
+                if (group == null) group = resolveLegacyRole(user.getRole());
             }
             result.put(user.getId(), group);
         }
@@ -183,6 +205,7 @@ public class PermissionGroupService {
             mapper.insert(group);
             replacePermissions(group.getId(), command.permissions());
             cache.invalidateAll();
+            invalidateUserLookups();
         } catch (DuplicateKeyException exception) {
             throw new BusinessException(ErrorCode.DUPLICATE_RESOURCE, "权限组代码已存在");
         }
@@ -233,6 +256,7 @@ public class PermissionGroupService {
         }
         replacePermissions(id, permissions);
         cache.invalidateAll();
+        invalidateUserLookups();
         return get(id);
     }
 
@@ -262,6 +286,9 @@ public class PermissionGroupService {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "权限组删除失败");
         }
         cache.invalidateAll();
+        if (authSessionCache != null) authSessionCache.invalidateAll();
+        invalidateUserLookups();
+        if (docAudience != null) docAudience.invalidateAll();
     }
 
     public AuthenticatedUser toPrincipal(UserEntity user) {
@@ -344,6 +371,8 @@ public class PermissionGroupService {
             jdbc.sql("INSERT INTO user_campus_permission(user_id, campus_id) VALUES (:userId, :campusId)")
                     .param("userId", userId).param("campusId", campusId).update();
         }
+        if (authSessionCache != null) authSessionCache.invalidateByUserId(userId);
+        invalidateUserLookups();
     }
 
     public void replaceUserCampusesValidation(DataScope scope, Set<Long> campusIds) {
@@ -429,12 +458,45 @@ public class PermissionGroupService {
     }
 
     private GroupView toView(PermissionGroupEntity group) {
-        Set<PermissionCode> codes = permissionCodes(group.getId());
+        return toView(group, permissionCodes(group.getId()), memberCount(group.getId()));
+    }
+
+    private GroupView toView(PermissionGroupEntity group, Set<PermissionCode> codes, long members) {
         return new GroupView(group.getId(), group.getCode(), group.getName(), group.getDescription(),
                 group.getDataScope(), photoVisibility(group), Boolean.TRUE.equals(group.getBuiltIn()),
-                Boolean.TRUE.equals(group.getLowest()), codes, memberCount(group.getId()),
+                Boolean.TRUE.equals(group.getLowest()), codes, members,
                 effectiveMfaPolicy(group.getCode(), group.getMfaPolicy(), codes),
                 group.getCreatedAt(), group.getUpdatedAt(), group.getVersion());
+    }
+
+    private List<PermissionGroupEntity> allGroups() {
+        return cache.getAll(() -> mapper.selectList(Wrappers.<PermissionGroupEntity>lambdaQuery()
+                .orderByDesc(PermissionGroupEntity::getBuiltIn)
+                .orderByAsc(PermissionGroupEntity::getId)));
+    }
+
+    private Set<PermissionCode> cachedPermissions(PermissionGroupEntity group) {
+        PermissionGroupCache.Snapshot snapshot = cache.get(group.getId(), id ->
+                new PermissionGroupCache.Snapshot(PermissionGroupCache.copy(group), permissionCodes(id)));
+        return snapshot == null ? permissionCodes(group.getId()) : snapshot.permissions();
+    }
+
+    private Map<Long, Long> memberCountsByGroup() {
+        Map<Long, Long> counts = new HashMap<>();
+        jdbc.sql("""
+                SELECT permission_group_id, COUNT(*) AS cnt
+                FROM app_user
+                WHERE deleted = FALSE AND permission_group_id IS NOT NULL
+                GROUP BY permission_group_id
+                """).query((rs, rowNum) -> {
+            counts.put(rs.getLong("permission_group_id"), rs.getLong("cnt"));
+            return null;
+        }).list();
+        return counts;
+    }
+
+    private void invalidateUserLookups() {
+        if (userLookupCache != null) userLookupCache.invalidateAll();
     }
 
     /**

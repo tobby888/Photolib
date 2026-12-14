@@ -1,9 +1,12 @@
 package cn.photolib.doc;
 
+import cn.photolib.common.cache.AppCacheRegistry;
+import cn.photolib.common.cache.TransactionalCache;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.doc.model.DocVisibility;
-import lombok.RequiredArgsConstructor;
+import cn.photolib.user.UserLookupCache;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
@@ -31,13 +34,30 @@ import java.util.TreeSet;
  * FILE_MANAGE），因为两边的编辑权限不一样。</p>
  */
 @Component
-@RequiredArgsConstructor
 public class DocAudience {
     /** 名单上限：这是给人手挑的名单，不是群发；再多就该新建一个权限组。 */
     static final int MAX_GROUPS = 50;
     static final int MAX_USERS = 500;
 
     private final JdbcClient jdbc;
+    private final TransactionalCache<ResourceType, Map<Long, Grants>> grantsCache;
+    private UserLookupCache userLookupCache;
+
+    @Autowired
+    public DocAudience(JdbcClient jdbc, AppCacheRegistry cacheRegistry) {
+        this.jdbc = jdbc;
+        this.grantsCache = cacheRegistry.create("doc-audience-grants", 8,
+                cacheRegistry.properties().docTtl(), false);
+    }
+
+    @Autowired(required = false)
+    void setUserLookupCache(UserLookupCache userLookupCache) {
+        this.userLookupCache = userLookupCache;
+    }
+
+    public void invalidateAll() {
+        grantsCache.invalidateAll();
+    }
 
     public enum ResourceType {
         DOC,
@@ -72,30 +92,29 @@ public class DocAudience {
     }
 
     public Grants load(ResourceType type, long resourceId) {
-        Map<Long, Grants> loaded = loadFor(type, List.of(resourceId));
-        return loaded.getOrDefault(resourceId, Grants.NONE);
+        return loadAll(type).getOrDefault(resourceId, Grants.NONE);
     }
 
-    /** 一类资源的全部名单。文档树最多 1000 个节点，整表读进来比逐个查便宜。 */
+    /** 一类资源的全部名单。文档树最多 1000 个节点，整表读进来走 Caffeine 缓存比逐个查便宜得多。 */
     public Map<Long, Grants> loadAll(ResourceType type) {
-        return group(jdbc.sql("""
+        return grantsCache.get(type, t -> Map.copyOf(group(jdbc.sql("""
                         SELECT resource_id, grantee_type, grantee_id FROM resource_access_grant
                         WHERE resource_type=:type
-                        """).param("type", type.name())
+                        """).param("type", t.name())
                 .query((rs, row) -> new Row(rs.getLong("resource_id"), rs.getString("grantee_type"),
                         rs.getLong("grantee_id")))
-                .list());
+                .list())));
     }
 
     public Map<Long, Grants> loadFor(ResourceType type, Collection<Long> resourceIds) {
         if (resourceIds == null || resourceIds.isEmpty()) return Map.of();
-        return group(jdbc.sql("""
-                        SELECT resource_id, grantee_type, grantee_id FROM resource_access_grant
-                        WHERE resource_type=:type AND resource_id IN (:ids)
-                        """).param("type", type.name()).param("ids", List.copyOf(resourceIds))
-                .query((rs, row) -> new Row(rs.getLong("resource_id"), rs.getString("grantee_type"),
-                        rs.getLong("grantee_id")))
-                .list());
+        Map<Long, Grants> all = loadAll(type);
+        Map<Long, Grants> subset = new HashMap<>();
+        for (Long id : resourceIds) {
+            Grants grants = all.get(id);
+            if (grants != null) subset.put(id, grants);
+        }
+        return subset;
     }
 
     /**
@@ -135,10 +154,18 @@ public class DocAudience {
         Grants list = grants == null ? Grants.NONE : grants;
         for (Long groupId : new TreeSet<>(list.groupIds())) insert(type, resourceId, "GROUP", groupId);
         for (Long userId : new TreeSet<>(list.userIds())) insert(type, resourceId, "USER", userId);
+        grantsCache.invalidate(type);
     }
 
     /** 挑选名单用的候选：全部权限组，以及全部启用中的账号（带所在权限组，方便按组辨认）。 */
     public Options options() {
+        if (userLookupCache != null) {
+            return userLookupCache.get("docAudienceOptions", this::loadOptions);
+        }
+        return loadOptions();
+    }
+
+    private Options loadOptions() {
         List<GroupOption> groups = jdbc.sql("""
                         SELECT g.id, g.name,
                                (SELECT COUNT(*) FROM app_user u

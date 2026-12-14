@@ -1,9 +1,11 @@
 package cn.photolib.admin;
 
+import cn.photolib.common.cache.AppCacheRegistry;
+import cn.photolib.common.cache.TransactionalCache;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,14 +23,26 @@ import java.util.Map;
 import java.util.Set;
 
 @Service
-@RequiredArgsConstructor
 public class ScheduledBrandIconService {
     static final int MAX_RULES = 20;
     static final ZoneId SYSTEM_ZONE = ZoneId.of("Asia/Shanghai");
     private static final int GREGORIAN_CYCLE_YEARS = 400;
+    private static final String ALL_KEY = "all";
 
     private final ScheduledBrandIconMapper mapper;
     private final BrandIconValidator iconValidator;
+    private final TransactionalCache<String, List<ScheduledBrandIconEntity>> metadataCache;
+    private final TransactionalCache<Long, ScheduledBrandIconEntity> iconBlobCache;
+
+    @Autowired
+    public ScheduledBrandIconService(ScheduledBrandIconMapper mapper, BrandIconValidator iconValidator,
+                                     AppCacheRegistry cacheRegistry) {
+        this.mapper = mapper;
+        this.iconValidator = iconValidator;
+        var ttl = cacheRegistry.properties().brandingTtl();
+        this.metadataCache = cacheRegistry.create("scheduled-brand-icon-meta", 4, ttl, false);
+        this.iconBlobCache = cacheRegistry.create("scheduled-brand-icon-blob", 32, ttl, true);
+    }
 
     List<ScheduledIconView> list() {
         return metadata().stream().map(this::toView).toList();
@@ -45,7 +59,7 @@ public class ScheduledBrandIconService {
     }
 
     ScheduledBrandIconEntity getIcon(long id) {
-        return mapper.selectById(id);
+        return iconBlobCache.get(id, mapper::selectById);
     }
 
     @Transactional
@@ -116,7 +130,9 @@ public class ScheduledBrandIconService {
                 mapper.updateById(entity);
             }
         }
-        return list();
+        metadataCache.invalidateAll();
+        iconBlobCache.invalidateAll();
+        return loadMetadata().stream().map(this::toView).toList();
     }
 
     private ScheduledBrandIconEntity resolveExisting(String id, int index,
@@ -187,10 +203,14 @@ public class ScheduledBrandIconService {
     }
 
     private List<ScheduledBrandIconEntity> metadata() {
-        return mapper.selectList(Wrappers.<ScheduledBrandIconEntity>lambdaQuery()
+        return metadataCache.get(ALL_KEY, ignored -> loadMetadata());
+    }
+
+    private List<ScheduledBrandIconEntity> loadMetadata() {
+        return List.copyOf(mapper.selectList(Wrappers.<ScheduledBrandIconEntity>lambdaQuery()
                 .select(ScheduledBrandIconEntity::getId, ScheduledBrandIconEntity::getCronExpression,
                         ScheduledBrandIconEntity::getIconContentType, ScheduledBrandIconEntity::getUpdatedAt)
-                .orderByAsc(ScheduledBrandIconEntity::getId));
+                .orderByAsc(ScheduledBrandIconEntity::getId)));
     }
 
     private ScheduledIconView toView(ScheduledBrandIconEntity entity) {

@@ -3,28 +3,43 @@ package cn.photolib.directory;
 import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.campus.CampusService;
 import cn.photolib.campus.model.CampusEntity;
+import cn.photolib.common.cache.AppCacheRegistry;
+import cn.photolib.common.cache.TransactionalCache;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.directory.mapper.CampusMemberMapper;
 import cn.photolib.permission.PermissionCode;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Service
-@RequiredArgsConstructor
 public class CampusMemberService {
+    private static final String ALL_KEY = "all";
+
     private final CampusMemberMapper mapper;
     private final CampusService campusService;
+    private final TransactionalCache<String, DirectorySnapshot> directoryCache;
+
+    @Autowired
+    public CampusMemberService(CampusMemberMapper mapper, CampusService campusService,
+                               AppCacheRegistry cacheRegistry) {
+        this.mapper = mapper;
+        this.campusService = campusService;
+        this.directoryCache = cacheRegistry.create("campus-members", 4,
+                cacheRegistry.properties().directoryTtl(), false);
+    }
 
     public List<CampusMemberEntity> list(Long campusId, Boolean enabled, AuthenticatedUser user) {
         if (!user.hasAnyPermission(PermissionCode.DIRECTORY_VIEW, PermissionCode.DIRECTORY_MANAGE,
@@ -39,14 +54,13 @@ public class CampusMemberService {
                 && !Boolean.TRUE.equals(campusService.get(campusId).getEnabled())) {
             return List.of();
         }
-        var query = Wrappers.<CampusMemberEntity>lambdaQuery()
-                .eq(campusId != null, CampusMemberEntity::getCampusId, campusId)
-                .in(user.isCampusScoped() && campusId == null, CampusMemberEntity::getCampusId,
-                        user.campusIds().isEmpty() ? List.of(-1L) : user.campusIds())
-                .eq(enabled != null, CampusMemberEntity::getEnabled, enabled)
-                .orderByAsc(CampusMemberEntity::getName)
-                .orderByAsc(CampusMemberEntity::getStudentId);
-        return mapper.selectList(query);
+        return snapshot().allByName().stream()
+                .filter(member -> campusId == null || campusId.equals(member.getCampusId()))
+                .filter(member -> !user.isCampusScoped() || campusId != null
+                        || user.campusIds().contains(member.getCampusId()))
+                .filter(member -> enabled == null || Objects.equals(enabled, member.getEnabled()))
+                .map(CampusMemberService::copy)
+                .toList();
     }
 
     /**
@@ -69,10 +83,10 @@ public class CampusMemberService {
                         || user.canAccessCampus(campus.getId()))
                 .collect(Collectors.toMap(CampusEntity::getId, CampusEntity::getName, (a, b) -> a));
         if (campusNames.isEmpty()) return List.of();
-        List<CampusMemberEntity> members = mapper.selectList(Wrappers.<CampusMemberEntity>lambdaQuery()
-                .eq(CampusMemberEntity::getEnabled, true)
-                .in(CampusMemberEntity::getCampusId, campusNames.keySet())
-                .orderByAsc(CampusMemberEntity::getId));
+        List<CampusMemberEntity> members = snapshot().allById().stream()
+                .filter(member -> Boolean.TRUE.equals(member.getEnabled())
+                        && campusNames.containsKey(member.getCampusId()))
+                .toList();
         LinkedHashMap<String, CampusMemberEntity> representative = new LinkedHashMap<>();
         LinkedHashMap<String, List<String>> campuses = new LinkedHashMap<>();
         for (CampusMemberEntity member : members) {
@@ -100,7 +114,7 @@ public class CampusMemberService {
         if (contactId == null) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "请从通讯录选择拍摄者");
         }
-        CampusMemberEntity member = require(contactId);
+        CampusMemberEntity member = requireCached(contactId);
         if (!Boolean.TRUE.equals(member.getEnabled())) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "请选择有效的通讯录成员");
         }
@@ -116,7 +130,7 @@ public class CampusMemberService {
      * 停用的成员、停用的校区照样不能选。
      */
     public CampusMemberEntity getAnyForWorklog(Long id) {
-        CampusMemberEntity member = require(id);
+        CampusMemberEntity member = requireCached(id);
         requireEnabledCampus(member.getCampusId());
         if (!Boolean.TRUE.equals(member.getEnabled())) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "请选择通讯录中的有效成员");
@@ -125,7 +139,7 @@ public class CampusMemberService {
     }
 
     public CampusMemberEntity getForWorklog(Long id, Long requestCampusId) {
-        CampusMemberEntity member = require(id);
+        CampusMemberEntity member = requireCached(id);
         requireEnabledCampus(member.getCampusId());
         if (!Boolean.TRUE.equals(member.getEnabled()) || !member.getCampusId().equals(requestCampusId)) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "请选择需求所属校区通讯录中的有效成员");
@@ -146,6 +160,7 @@ public class CampusMemberService {
             existing.setName(name.trim());
             existing.setEnabled(true);
             mapper.updateById(existing);
+            directoryCache.invalidateAll();
             return require(existing.getId());
         }
         CampusMemberEntity member = new CampusMemberEntity();
@@ -158,6 +173,7 @@ public class CampusMemberService {
         } catch (DuplicateKeyException exception) {
             throw new BusinessException(ErrorCode.DUPLICATE_RESOURCE, "该校区通讯录中已存在这个学号");
         }
+        directoryCache.invalidateAll();
         return member;
     }
 
@@ -179,6 +195,7 @@ public class CampusMemberService {
         } catch (DuplicateKeyException exception) {
             throw new BusinessException(ErrorCode.DUPLICATE_RESOURCE, "该校区通讯录中已存在这个学号");
         }
+        directoryCache.invalidateAll();
         return require(id);
     }
 
@@ -194,6 +211,52 @@ public class CampusMemberService {
         requireWritableCampus(member.getCampusId(), user);
         requireEnabledCampus(member.getCampusId());
         mapper.deletePhysically(member.getId());
+        directoryCache.invalidateAll();
+    }
+
+    private CampusMemberEntity requireCached(Long id) {
+        CampusMemberEntity member = id == null ? null : snapshot().byId().get(id);
+        if (member == null) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "通讯录成员不存在");
+        }
+        return copy(member);
+    }
+
+    private DirectorySnapshot snapshot() {
+        return directoryCache.get(ALL_KEY, ignored -> {
+            List<CampusMemberEntity> byName = mapper.selectList(Wrappers.<CampusMemberEntity>lambdaQuery()
+                    .orderByAsc(CampusMemberEntity::getName)
+                    .orderByAsc(CampusMemberEntity::getStudentId))
+                    .stream().map(CampusMemberService::copy).toList();
+            List<CampusMemberEntity> byIdList = byName.stream()
+                    .sorted(Comparator.comparing(CampusMemberEntity::getId,
+                            Comparator.nullsLast(Comparator.naturalOrder())))
+                    .toList();
+            Map<Long, CampusMemberEntity> byId = new HashMap<>(byName.size() * 2);
+            for (CampusMemberEntity item : byName) {
+                if (item.getId() != null) byId.put(item.getId(), item);
+            }
+            return new DirectorySnapshot(byName, byIdList, Map.copyOf(byId));
+        });
+    }
+
+    private static CampusMemberEntity copy(CampusMemberEntity source) {
+        CampusMemberEntity target = new CampusMemberEntity();
+        target.setId(source.getId());
+        target.setCampusId(source.getCampusId());
+        target.setStudentId(source.getStudentId());
+        target.setName(source.getName());
+        target.setEnabled(source.getEnabled());
+        target.setCreatedAt(source.getCreatedAt());
+        target.setUpdatedAt(source.getUpdatedAt());
+        target.setVersion(source.getVersion());
+        target.setDeleted(source.getDeleted());
+        return target;
+    }
+
+    private record DirectorySnapshot(List<CampusMemberEntity> allByName,
+                                     List<CampusMemberEntity> allById,
+                                     Map<Long, CampusMemberEntity> byId) {
     }
 
     private CampusMemberEntity require(Long id) {

@@ -1,5 +1,6 @@
 package cn.photolib.user;
 
+import cn.photolib.auth.AuthSessionCache;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.common.util.PublicId;
@@ -11,6 +12,7 @@ import cn.photolib.user.model.UserEntity;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -32,6 +34,12 @@ public class UserAvatarService {
     private final ObjectStorageService storage;
     private final UserAvatarValidator validator;
     private final UploadLimitService uploadLimits;
+    private AuthSessionCache authSessionCache;
+
+    @Autowired(required = false)
+    void setAuthSessionCache(AuthSessionCache authSessionCache) {
+        this.authSessionCache = authSessionCache;
+    }
 
     @Transactional
     public String replace(Long userId, MultipartFile file) throws IOException {
@@ -63,6 +71,7 @@ public class UserAvatarService {
         }
 
         cleanupAfterCommit(oldObjectKey);
+        if (authSessionCache != null) authSessionCache.invalidateByUserId(userId);
         return avatarUrl(require(userId));
     }
 
@@ -81,6 +90,7 @@ public class UserAvatarService {
                     "用户资料已被其他操作修改，请重试");
         }
         cleanupAfterCommit(oldObjectKey);
+        if (authSessionCache != null) authSessionCache.invalidateByUserId(userId);
     }
 
     public AvatarContent open(Long userId) {

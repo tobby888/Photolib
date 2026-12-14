@@ -55,6 +55,25 @@ management:
       enabled: false
 
 photolib:
+  cache:
+    # 进程内 Caffeine 缓存：减少高频只读查询直接打到数据库；所有写入口与整库回滚均做事务级精准失效。
+    enabled: ${CACHE_ENABLED:true}
+    auth-session-ttl: ${CACHE_AUTH_SESSION_TTL:30s}
+    permission-group-ttl: ${CACHE_PERMISSION_GROUP_TTL:5m}
+    branding-ttl: ${CACHE_BRANDING_TTL:10m}
+    campus-ttl: ${CACHE_CAMPUS_TTL:10m}
+    unread-count-ttl: ${CACHE_UNREAD_COUNT_TTL:5m}
+    upload-limit-ttl: ${CACHE_UPLOAD_LIMIT_TTL:5m}
+    doc-ttl: ${CACHE_DOC_TTL:5m}
+    teaching-ttl: ${CACHE_TEACHING_TTL:5m}
+    directory-ttl: ${CACHE_DIRECTORY_TTL:5m}
+    user-option-ttl: ${CACHE_USER_OPTION_TTL:2m}
+    dashboard-layout-ttl: ${CACHE_DASHBOARD_LAYOUT_TTL:10m}
+    dashboard-metrics-ttl: ${CACHE_DASHBOARD_METRICS_TTL:30s}
+    mail-template-ttl: ${CACHE_MAIL_TEMPLATE_TTL:10m}
+    photo-filter-ttl: ${CACHE_PHOTO_FILTER_TTL:60s}
+    statistics-ttl: ${CACHE_STATISTICS_TTL:60s}
+    idp-student-id-ttl: ${CACHE_IDP_STUDENT_ID_TTL:5m}
   preview-bootstrap-retry-delay: ${PREVIEW_BOOTSTRAP_RETRY_DELAY:30s}
   startup-missing-object-cleanup:
     enabled: ${STARTUP_MISSING_OBJECT_CLEANUP_ENABLED:true}
