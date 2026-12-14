@@ -1,3 +1,4 @@
+import { usePageCommand } from '../../useDialogCommand'
 import {
   Alert, App, Button, Card, Descriptions, Empty, Form, Input, InputNumber, Modal, Popconfirm, Select, Space,
   Switch, Tag, Tooltip, Typography,
@@ -71,6 +72,8 @@ export default function SmtpAccountsPanel({ onChanged }: { onChanged?: () => voi
     })
     setEditing('new')
   }
+
+  usePageCommand('createSmtp', !!overview.data, openCreate, !overview.loading)
 
   const openEdit = (account: SmtpAccount) => {
     form.resetFields()
@@ -336,8 +339,8 @@ export default function SmtpAccountsPanel({ onChanged }: { onChanged?: () => voi
   return <DataState loading={overview.loading} error={overview.error} onRetry={overview.reload}>
     {overview.data && <Space orientation="vertical" size={16} style={{ width: '100%' }}>
       <Alert type="info" showIcon
-        title="多发信邮箱按投递结果顺序顺延"
-        description="发信时会按列表从上到下依次尝试已启用的邮箱：只要前序邮箱投递失败（含登录失败、连接超时、限频或服务器拒收），就会自动切换下一个邮箱继续投递，直到投递成功或全部邮箱尝试完毕。保存后下一封邮件立即生效，无需重启。" />
+        title="发信失败时自动切换邮箱"
+        description="按列表顺序尝试已启用的邮箱，直到发送成功或全部失败。保存后从下一封邮件起生效。" />
       {!overview.data.encrypting && <Alert type="warning" showIcon
         title="当前未配置加密密钥"
         description="服务器未设置 SMTP_ENCRYPTION_KEY（且未设置 MFA_ENCRYPTION_KEY），后台保存的邮箱密码目前以未加密形式存储。建议在 .env 中配置 Base64 密钥并重新保存密码。" />}

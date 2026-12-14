@@ -53,8 +53,9 @@ test('账号管理页自动拉取认证中心资料，认证中心管的字段�
   const page = await read('pages/admin/UsersPage.tsx')
   assert.match(page, /url: '\/auth\/idp\/sync\/refresh'/)
   assert.match(page, /window\.setInterval\(/)
-  assert.match(page, /disabled=\{idpManaged\}/)
-  assert.match(page, /item\.idpLinked && idpConfig\.enabled/)
+  assert.doesNotMatch(page, /<Modal|<Switch|<Form|initialPassword|createUser|toggleUser|deleteUser|updateUserAccount/)
+  assert.doesNotMatch(page, /method: '(POST|PUT|DELETE)', url: ['`]\/users/)
+  assert.match(page, /href=\{idpConfig.usersUrl\}/)
 
   const controller = await readBackend('auth/IdpAuthController.java')
   assert.match(controller, /@PostMapping\("\/sync\/refresh"\)/)

@@ -4,7 +4,7 @@ import type { DashboardWidget, DashboardWidgetSize, DashboardWidgetType, Traffic
 import {
   TRAFFIC_RANGES, WIDGET_SIZES, WIDGET_TYPES, metricChoices, metricOf, seriesOf, widgetTitle, widgetTypeOf,
 } from '../../adminDashboard'
-import { ADMIN_SECTIONS } from '../../adminNav'
+import { ADMIN_PAGES } from '../../adminNav'
 
 interface EditorValues {
   type: DashboardWidgetType
@@ -19,7 +19,7 @@ interface EditorValues {
   limit?: number
 }
 
-const SHORTCUT_OPTIONS = ADMIN_SECTIONS.filter(section => section.key)
+const SHORTCUT_OPTIONS = ADMIN_PAGES.filter(section => section.key)
   .map(section => ({ value: section.key, label: section.label }))
 
 /** 添加 / 设置一个小面板。只收这个类型用得上的字段，别的一概不存。 */
@@ -44,7 +44,7 @@ export default function DashboardWidgetEditor({ open, widget, isNew, onCancel, o
     form.setFieldsValue({
       type: widget.type, title: widget.title, size: widget.size, metric: widget.metric,
       range: widget.range ?? '1h', warnAt: widget.warnAt, criticalAt: widget.criticalAt,
-      text: widget.text, links: widget.links ?? [], limit: widget.limit ?? 8,
+      text: widget.text, links: widget.links?.filter(key => SHORTCUT_OPTIONS.some(item => item.value === key)) ?? [], limit: widget.limit ?? 8,
     })
   }, [open, widget, form])
 

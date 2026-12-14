@@ -38,8 +38,6 @@ export const METRICS: readonly MetricDefinition[] = [
     description: '最近 7 天（含今天）新建的账号。', read: m => m.business?.users.newLast7Days ?? null },
   { key: 'users.newLast30Days', label: '近 30 天新注册', group: '用户', kind: 'count',
     description: '最近 30 天（含今天）新建的账号。', read: m => m.business?.users.newLast30Days ?? null },
-  { key: 'users.pendingRegistrations', label: '待审核注册', group: '用户', kind: 'count',
-    description: '持注册码提交、还没审核的申请。', read: m => m.business?.users.pendingRegistrations ?? null },
   { key: 'users.liveSessions', label: '有效登录会话', group: '用户', kind: 'count',
     description: '没有退出、也没过期的登录会话；一个人多台设备算多个。',
     read: m => m.business?.users.liveSessions ?? null },
@@ -301,7 +299,7 @@ export function createWidget(type: DashboardWidgetType): DashboardWidget {
     case 'gauge': return { ...base, metric: 'runtime.heapUsage', warnAt: 75, criticalAt: 90 }
     case 'trend': return { ...base, metric: 'traffic.requests', range: '1h' }
     case 'endpoints': return { ...base, limit: 8 }
-    case 'shortcuts': return { ...base, links: ['users', 'registration-review', 'audit-logs'] }
+    case 'shortcuts': return { ...base, links: ['users', 'permissions', 'audit-logs'] }
     case 'note': return { ...base, title: '便签', text: '' }
     default: return base
   }
@@ -324,13 +322,13 @@ export function defaultLayout(): DashboardLayout {
       { id: 'gauge-errors', type: 'gauge', size: 'small', metric: 'traffic.serverErrorRate', warnAt: 1, criticalAt: 5 },
       { id: 'status', type: 'status', size: 'medium' },
       { id: 'endpoints', type: 'endpoints', size: 'medium', limit: 8 },
-      { id: 'users-pending', type: 'stat', size: 'small', metric: 'users.pendingRegistrations', warnAt: 1 },
+      { id: 'users-enabled', type: 'stat', size: 'small', metric: 'users.enabled' },
       { id: 'users-new', type: 'stat', size: 'small', metric: 'users.newLast7Days' },
       { id: 'content-photos', type: 'stat', size: 'small', metric: 'content.photos' },
       { id: 'content-bytes', type: 'stat', size: 'small', metric: 'content.photoBytes' },
       { id: 'trend-registrations', type: 'trend', size: 'medium', metric: 'users.daily' },
       { id: 'shortcuts', type: 'shortcuts', size: 'medium',
-        links: ['users', 'registration-review', 'audit-logs', 'backups', 'upload-limits'] },
+        links: ['users', 'permissions', 'audit-logs', 'backups', 'upload-limits'] },
     ],
   }
 }

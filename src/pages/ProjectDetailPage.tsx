@@ -1,8 +1,10 @@
+import { quickButton } from '../quickButton'
 import {
-  App, Breadcrumb, Button, Card, Checkbox, Col, DatePicker, Form, Input,
+  App, Button, Card, Checkbox, Col, DatePicker, Form, Input,
   Modal, Radio, Row, Select, Space, Statistic, Tag, Tooltip, Typography,
 } from 'antd'
 import { useBatchDownloadProgress } from '../BatchDownloadModal'
+import PhotoSelectionActions from '../PhotoSelectionActions'
 import {
   ArrowLeftOutlined, CameraOutlined, CheckCircleOutlined, ClockCircleOutlined, DeleteOutlined, DisconnectOutlined,
   DownloadOutlined, EditOutlined, EyeOutlined,
@@ -68,20 +70,20 @@ const ProjectWorklogsDrawer = lazy(() => import('../ProjectWorklogsDrawer'))
 
 const projectStateCopy = {
   DRAFT: {
-    title: '项目仍在准备中',
-    description: '请先补充选题说明和执行边界。启动后，才可以发布图片需求。',
+    title: '准备启动',
+    description: '启动项目后即可发布需求。',
   },
   ACTIVE: {
-    title: '项目正在执行',
-    description: '可以继续创建和发布图片需求，收集素材并记录图片采纳。',
+    title: '项目管理',
+    description: '可发布需求、收图和记录采纳。',
   },
   COMPLETED: {
-    title: '项目已经完成',
+    title: '已完成',
     description: '需求与采纳记录已锁定。如需补充素材，管理员可以重新开放项目。',
   },
   CANCELLED: {
-    title: '项目已经取消',
-    description: '项目不再接受新需求，已有记录仍会保留用于追溯。',
+    title: '已取消',
+    description: '停止接收新需求，保留已有记录。',
   },
 }
 
@@ -830,26 +832,32 @@ export default function ProjectDetailPage() {
   const downloadablePhotoCount = useMemo(
     () => data.photos.filter(photo => isDownloadableStatus(photo.status)).length, [data.photos])
   const selectionFull = selectedAlbumPhotoIds.length >= 200
+  const albumActions = [
+    ...(canTag ? [
+      { key: 'add', label: '添加标签', icon: <TagsOutlined />, onClick: () => setTagMode('add') },
+      { key: 'remove', label: '移除标签', icon: <MinusCircleOutlined />, onClick: () => setTagMode('remove') },
+    ] : []),
+    ...(canTransferPhotos ? [{ key: 'transfer', label: '复制/移动', icon: <SwapOutlined />,
+      disabled: batchDownloading, onClick: () => setTransferOpen(true) }] : []),
+    ...(canShare ? [{ key: 'share', label: '分享所选', icon: <ShareAltOutlined />,
+      onClick: () => { setShareSelectedOnOpen(true); setShareOpen(true) } }] : []),
+    ...(canRemovePhotos ? [{ key: 'detach', label: '移出选题', icon: <DisconnectOutlined />, danger: true,
+      loading: removingPhotos, disabled: batchDownloading, onClick: confirmRemovePhotos }] : []),
+  ]
   return <DataState loading={loading} error={error} empty={!project} onRetry={reload}
     emptyText="找不到这个项目"
     emptyHint="它可能已经被删除，或者你参与的需求都不在这个项目下。">
     {project && <>
-      <Breadcrumb className="detail-breadcrumb" items={[
-        { title: <a onClick={() => navigate('/projects')}>选题项目</a> },
-        { title: project.title },
-      ]} />
       <section className="project-detail-hero">
         <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate('/projects')}>返回项目列表</Button>
         <div className="project-detail-heading">
           <div>
-            <Space><Tag variant="filled">PROJECT {project.id}</Tag>
+            <Space><Tag variant="filled">项目 #{project.id}</Tag>
               <Tag color={isEvent ? 'purple' : 'default'} variant="filled">
                 {isEvent ? '活动选题' : '创作选题'}</Tag>
               <StatusTag value={project.status} /></Space>
             <Typography.Title>{project.title}</Typography.Title>
-            {project.description
-              ? <MarkdownRenderer value={project.description} />
-              : <Typography.Paragraph>尚未添加项目说明。清晰的说明能帮助负责人准确理解拍摄目标。</Typography.Paragraph>}
+            {project.description && <MarkdownRenderer value={project.description} />}
             <div className="project-preset-tags">
               <Typography.Text type="secondary"><TagsOutlined /> 预设标签</Typography.Text>
               {presetTags.length
@@ -857,13 +865,13 @@ export default function ProjectDetailPage() {
                     onClick={() => onPhotoTagClick(tag)}>
                     {tag}</Tag>)
                 : <Typography.Text type="secondary">
-                    {isEvent ? '未设置。活动选题的选片人只能从预设标签里挑，请先定义一组' : '未设置，上传者可以自定义标签'}
+                    {isEvent ? '请先设置选片标签' : '允许自定义'}
                   </Typography.Text>}
             </div>
             {project.publicPhotosOnly && <div className="project-preset-tags">
               <Typography.Text type="secondary"><CameraOutlined /> 拍摄者</Typography.Text>
               <Tag color="cyan" variant="filled">仅接收公共照片</Tag>
-              <Typography.Text type="secondary">传进来的图都记在「公共照片」名下，不计被引</Typography.Text>
+              <Typography.Text type="secondary">不计被引</Typography.Text>
             </div>}
             {(isEvent || !!project.selectors?.length) && <div className="project-preset-tags">
               <Typography.Text type="secondary"><TeamOutlined /> 选片人</Typography.Text>
@@ -878,46 +886,42 @@ export default function ProjectDetailPage() {
               aria-pressed={!!project.pinned} onClick={() => void togglePin()}>
               {project.pinned ? '取消置顶' : '置顶'}</Button>
             {project.canSelect && <Button type="primary" icon={<ScissorOutlined />}
-              onClick={() => navigate(`/projects/${projectId}/select`)}>进入选片</Button>}
-            {project.canManageSelection && <Button icon={<TeamOutlined />} onClick={() => {
+              {...quickButton(() => navigate(`/projects/${projectId}/select`))}>进入选片</Button>}
+            {project.canManageSelection && <Button icon={<TeamOutlined />} {...quickButton(() => {
               setSelectorIds((project.selectors || []).map(selector => String(selector.userId)))
               setSelectorsOpen(true)
-            }}>指定选片人</Button>}
+            })}>指定选片人</Button>}
             {canAdopt && project.status === 'ACTIVE' &&
-              <Button icon={<FileImageOutlined />} onClick={() => setGalleryOpen(true)}>从图库添加图片</Button>}
-            <Button icon={<TeamOutlined />} onClick={() => setPhotographersOpen(true)}>被引图片作者</Button>
-            {canViewWorklogs && <Button icon={<ClockCircleOutlined />} onClick={() => setWorklogsOpen(true)}>
+              <Button icon={<FileImageOutlined />} {...quickButton(() => setGalleryOpen(true))}>从图库添加图片</Button>}
+            <Button icon={<TeamOutlined />} {...quickButton(() => setPhotographersOpen(true))}>被引图片作者</Button>
+            {canViewWorklogs && <Button icon={<ClockCircleOutlined />} {...quickButton(() => setWorklogsOpen(true))}>
               本选题工时</Button>}
             {canShare && <Button icon={<ShareAltOutlined />}
-              onClick={() => { setShareSelectedOnOpen(false); setShareOpen(true) }}>分享链接</Button>}
+              {...quickButton(() => { setShareSelectedOnOpen(false); setShareOpen(true) })}>分享链接</Button>}
             {canEdit && <>
             {project.status !== 'COMPLETED' && project.status !== 'CANCELLED' &&
-              <Button icon={<EditOutlined />} onClick={() => {
+              <Button icon={<EditOutlined />} {...quickButton(() => {
                 editForm.setFieldsValue({
                   title: project.title, description: project.description, tags: project.tags || [],
                   publicPhotosOnly: !!project.publicPhotosOnly,
                 })
                 setEditOpen(true)
-              }}>编辑项目</Button>}
-            {canCreateRequest && (project.status === 'DRAFT' || project.status === 'ACTIVE') &&
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => setRequestOpen(true)}>新建图片需求</Button>}
+              })}>编辑项目</Button>}
             </>}
           </Space>
         </div>
       </section>
 
       <Row gutter={[16, 16]} className="project-summary">
-        <Col xs={12} lg={6}><Card><Statistic title="图片需求" value={project.requestCount || 0} prefix={<UnorderedListOutlined />} /></Card></Col>
-        <Col xs={12} lg={6}><Card><Statistic title="项目图片" value={project.photoCount || 0} prefix={<FileImageOutlined />} /></Card></Col>
-        <Col xs={12} lg={6}><Card><Statistic title="已采纳" value={project.adoptionCount || 0} prefix={<CheckCircleOutlined />} /></Card></Col>
-        <Col xs={12} lg={6}><Card><Statistic title="当前版本" value={project.version} prefix={<CameraOutlined />} /></Card></Col>
+        <Col span={8}><Card><Statistic title="图片需求" value={project.requestCount || 0} prefix={<UnorderedListOutlined />} /></Card></Col>
+        <Col span={8}><Card><Statistic title="项目图片" value={project.photoCount || 0} prefix={<FileImageOutlined />} /></Card></Col>
+        <Col span={8}><Card><Statistic title="已采纳" value={project.adoptionCount || 0} prefix={<CheckCircleOutlined />} /></Card></Col>
       </Row>
 
       <CreatorCard title="选题创建人" creator={project.creator} createdAt={project.createdAt} />
 
       <Card className={`state-guide state-${project.status.toLowerCase()}`}>
         <div>
-          <Typography.Text className="eyebrow">STATUS GUIDE</Typography.Text>
           <Typography.Title level={4}>{projectStateCopy[project.status].title}</Typography.Title>
           <Typography.Paragraph>{projectStateCopy[project.status].description}</Typography.Paragraph>
         </div>
@@ -946,8 +950,8 @@ export default function ProjectDetailPage() {
         </Space>
       </Card>
 
-      <Card title="项目图片需求" extra={canCreateRequest && ['DRAFT', 'ACTIVE'].includes(project.status) &&
-        <Button type="link" icon={<PlusOutlined />} onClick={() => setRequestOpen(true)}>新建需求</Button>}>
+      <Card title="图片需求" extra={canCreateRequest && ['DRAFT', 'ACTIVE'].includes(project.status) &&
+        <Button type="primary" icon={<PlusOutlined />} {...quickButton(() => setRequestOpen(true))}>新建需求</Button>}>
         <ProjectRequestTable requests={data.requests} campuses={data.campuses} onOpen={onOpenRequest}
           emptyText={canViewRequests ? '这个项目还没有图片需求'
             : '你的权限组没有需求访问权限，这里不显示需求'} />
@@ -957,38 +961,10 @@ export default function ProjectDetailPage() {
         ref={galleryRef}
         className="project-photo-gallery"
         title={filtersActive
-          ? `需求图片（${filteredPhotos.length} / ${data.photos.length}）`
-          : `需求图片（${data.photos.length}）`}
-        extra={<Space wrap>
-          <Typography.Text type="secondary">汇总展示本选题下所有需求已上传的图片</Typography.Text>
-          {canSelectPhotos && <>
-            <Button type="link" disabled={!downloadablePhotoCount || batchDownloading}
-              onClick={selectAllVisiblePhotos}>{filtersActive ? '全选筛选结果' : '全选'}</Button>
-            {!!selectedAlbumPhotoIds.length && <Button type="link" disabled={batchDownloading}
-              onClick={() => setSelectedAlbumPhotoIds([])}>清空选择</Button>}
-          </>}
-          {canTag && <>
-            <Button icon={<TagsOutlined />} disabled={!selectedAlbumPhotoIds.length}
-              onClick={() => setTagMode('add')}>添加标签</Button>
-            <Button icon={<MinusCircleOutlined />} disabled={!selectedAlbumPhotoIds.length}
-              onClick={() => setTagMode('remove')}>移除标签</Button>
-          </>}
-          {canTransferPhotos &&
-            <Button icon={<SwapOutlined />} disabled={!selectedAlbumPhotoIds.length || batchDownloading}
-              onClick={() => setTransferOpen(true)}>复制/移动到选题</Button>}
-          {canShare &&
-            <Button icon={<ShareAltOutlined />} disabled={!selectedAlbumPhotoIds.length}
-              onClick={() => { setShareSelectedOnOpen(true); setShareOpen(true) }}>分享所选</Button>}
-          {canRemovePhotos &&
-            <Button danger icon={<DisconnectOutlined />} loading={removingPhotos}
-              disabled={!selectedAlbumPhotoIds.length || batchDownloading}
-              onClick={confirmRemovePhotos}>移出选题</Button>}
-          {canBatchDownload &&
-            <Button type="primary" icon={<DownloadOutlined />} loading={batchDownloading}
-              disabled={!selectedAlbumPhotoIds.length} onClick={() => void batchDownload()}>
-              打包下载{selectedAlbumPhotoIds.length ? `（${selectedAlbumPhotoIds.length}）` : ''}
-            </Button>}
-        </Space>}
+          ? `项目相册（${filteredPhotos.length} / ${data.photos.length}）`
+          : `项目相册（${data.photos.length}）`}
+        extra={canSelectPhotos && <Button type="link" disabled={!downloadablePhotoCount || batchDownloading}
+          onClick={selectAllVisiblePhotos}>{filtersActive ? '全选筛选结果' : '全选'}</Button>}
       >
         {!!data.photos.length && <ProjectPhotoFilterBar value={photoFilters} onChange={updatePhotoFilters}
           tagOptions={tagFilterOptions} photographerOptions={photographerOptions}
@@ -1047,19 +1023,9 @@ export default function ProjectDetailPage() {
               已选 <strong>{selectedAlbumPhotoIds.length}</strong> 张
             </span>
             <Space size={8} wrap>
-              {canTag && <Button size="small" icon={<TagsOutlined />}
-                onClick={() => setTagMode('add')}>加标签</Button>}
-              {canTag && <Button size="small" icon={<MinusCircleOutlined />}
-                onClick={() => setTagMode('remove')}>删标签</Button>}
-              {canTransferPhotos && <Button size="small" icon={<SwapOutlined />} disabled={batchDownloading}
-                onClick={() => setTransferOpen(true)}>复制/移动</Button>}
-              {canShare && <Button size="small" icon={<ShareAltOutlined />}
-                onClick={() => { setShareSelectedOnOpen(true); setShareOpen(true) }}>分享所选</Button>}
+              <PhotoSelectionActions actions={albumActions} />
               {canBatchDownload && <Button size="small" type="primary" icon={<DownloadOutlined />}
                 loading={batchDownloading} onClick={() => void batchDownload()}>打包下载</Button>}
-              {canRemovePhotos && <Button size="small" danger icon={<DisconnectOutlined />}
-                loading={removingPhotos} disabled={batchDownloading}
-                onClick={confirmRemovePhotos}>移出</Button>}
               <Button size="small" type="text" disabled={batchDownloading}
                 onClick={clearAlbumSelection}>清空</Button>
             </Space>
@@ -1069,7 +1035,7 @@ export default function ProjectDetailPage() {
 
       <Modal title="新建图片需求" width={780} open={requestOpen} onCancel={() => setRequestOpen(false)}
         onOk={createRequest} okText={publishMode === 'publish' ? '创建并发布' : '保存草稿'} confirmLoading={saving}>
-        <Typography.Paragraph type="secondary">需求将归属到“{project.title}”。可以保存单校区草稿，或向多个校区立即发布独立需求。</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">{project.title}</Typography.Paragraph>
         <Form form={requestForm} layout="vertical"
           initialValues={{ publishMode: project.status === 'ACTIVE' ? 'publish' : 'draft' }} requiredMark={false}>
           <Form.Item label="建立方式" name="publishMode">

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import { formatMetric, type ChartPoint, type MetricKind } from './adminDashboard'
 
 const PAD_LEFT = 52
@@ -26,6 +26,7 @@ export default function TrendChart({ points, kind, label, height = 176 }: {
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
+  const fillId = useId()
   const [hover, setHover] = useState<number | null>(null)
 
   useLayoutEffect(() => {
@@ -74,8 +75,16 @@ export default function TrendChart({ points, kind, label, height = 176 }: {
         textAnchor={order === 0 ? 'start' : order === xLabels.length - 1 ? 'end' : 'middle'}>
         {points[index].label}
       </text>)}
-      <path className="trend-chart-area" d={area} />
+      <defs>
+        <linearGradient id={fillId} x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0%" stopColor="var(--chart-color, var(--sky-steel))" stopOpacity=".26" />
+          <stop offset="100%" stopColor="var(--chart-color, var(--sky-steel))" stopOpacity=".015" />
+        </linearGradient>
+      </defs>
+      <path d={area} fill={`url(#${fillId})`} />
       <path className="trend-chart-line" d={line} />
+      {!active && points.length > 0 && <circle cx={x(points.length - 1)} cy={y(points[points.length - 1].value)}
+        r={4} fill="var(--chart-color, var(--sky-steel))" stroke="white" strokeWidth={2} />}
       {active && hover != null && <g className="trend-chart-hover">
         <line x1={x(hover)} x2={x(hover)} y1={PAD_TOP} y2={PAD_TOP + plotHeight} />
         <circle cx={x(hover)} cy={y(active.value)} r={4} />
@@ -87,11 +96,14 @@ export default function TrendChart({ points, kind, label, height = 176 }: {
       <span>{active.label}</span>
       <strong>{formatMetric(kind, active.value)}</strong>
     </div>}
-    <table className="visually-hidden">
-      <caption>{label}</caption>
-      <tbody>{points.map((point, index) => <tr key={index}>
-        <th scope="row">{point.label}</th><td>{formatMetric(kind, point.value)}</td>
-      </tr>)}</tbody>
-    </table>
+    {/* 表格的高度受所有行的最小高度限制，裁切放在外层，避免撑开页面的滚动范围。 */}
+    <div className="visually-hidden">
+      <table>
+        <caption>{label}</caption>
+        <tbody>{points.map((point, index) => <tr key={index}>
+          <th scope="row">{point.label}</th><td>{formatMetric(kind, point.value)}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
   </div>
 }

@@ -8,6 +8,16 @@ import { GRID_PAGE_SIZES, normalizePageSize } from './pagination.ts'
  */
 export const PHOTO_LIBRARY_PAGE_SIZE = 24
 
+/** 从当前可见的照片中，每张取一个还没出现过的标签。 */
+export function suggestedPhotoTags(photos: ReadonlyArray<{ tags: string[] }>): string[] {
+  const suggestions = new Set<string>()
+  for (const photo of photos) {
+    const tag = photo.tags?.find(value => value.trim() && !suggestions.has(value))
+    if (tag) suggestions.add(tag)
+  }
+  return [...suggestions]
+}
+
 /** 图库每页条数的候选值。后端 `GET /photos` 的 pageSize 上限是 100。 */
 export const PHOTO_LIBRARY_PAGE_SIZES = GRID_PAGE_SIZES
 

@@ -71,7 +71,7 @@ export function DataState({ loading, error, empty, emptyText, emptyHint, emptyAc
   children: ReactNode
 }) {
   if (loading) return <Skeleton active paragraph={{ rows: 7 }} />
-  if (error) return <Alert showIcon type="error" title="这块内容没能加载出来" description={error}
+  if (error) return <Alert showIcon type="error" title="加载失败" description={error}
     action={onRetry && <Button icon={<ReloadOutlined />} onClick={onRetry}>重试</Button>} />
   if (empty) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={
     <span className="empty-copy">
@@ -87,7 +87,7 @@ export function RoleGate({ allow, role, children }: { allow: string[]; role?: st
 }
 
 export function NotFound() {
-  return <Result status="404" title="页面不在镜头里" subTitle="它可能被移动或归档了。"
+  return <Result status="404" title="页面不存在" subTitle="页面可能已移动或归档。"
     extra={<Button type="primary" href="/">回到工作台</Button>} />
 }
 

@@ -1,6 +1,7 @@
+import { useDialogCommand } from '../../useDialogCommand'
 import { App, Button, Form, Input, Modal, Tag, Typography } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
-import { useState } from 'react'
+import { useAuth } from '../../auth'
 import { api } from '../../api'
 import type { Campus } from '../../types'
 import { ContentFitTable } from '../../ContentFitTable'
@@ -9,8 +10,9 @@ import { useLoad } from '../../hooks'
 /** 管理员面板 · 校区管理。校区代码创建后不可修改。 */
 export default function CampusesPage() {
   const { message } = App.useApp()
+  const { user } = useAuth()
   const [campusForm] = Form.useForm()
-  const [campusOpen, setCampusOpen] = useState(false)
+  const [campusOpen, setCampusOpen] = useDialogCommand('createCampus', user?.permissionGroupCode === 'ADMIN')
   const { data: campuses, reload: reloadCampuses } = useLoad(
     () => api<Campus[]>({ url: '/campuses' }), [] as Campus[], [],
   )
@@ -21,7 +23,7 @@ export default function CampusesPage() {
     } catch (e) { message.error((e as Error).message) }
   }
   return <>
-    <div className="tab-toolbar"><div><Typography.Title level={4}>校区资源</Typography.Title><Typography.Text type="secondary">校区代码创建后不可修改。</Typography.Text></div>
+    <div className="tab-toolbar"><Typography.Text type="secondary">校区代码创建后不可修改</Typography.Text>
       <Button type="primary" icon={<PlusOutlined />} onClick={() => setCampusOpen(true)}>新建校区</Button></div>
     <ContentFitTable rowKey="id" dataSource={campuses} pagination={false} columns={[
       { title: '代码', dataIndex: 'code', render: value => <Typography.Text code>{value}</Typography.Text> },

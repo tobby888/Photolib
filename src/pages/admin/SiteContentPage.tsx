@@ -145,7 +145,7 @@ export default function SiteContentPage() {
         </Form.Item>
         <Form.Item label="登录页底部提示" name="loginNotice"
           rules={[{ max: 200, message: '底部提示不能超过 200 个字符' }]}>
-          <Input showCount maxLength={200} placeholder="例如：首次登录后，系统会引导你修改初始密码" />
+          <Input showCount maxLength={200} placeholder="请使用统一认证账号登录" />
         </Form.Item>
         <Divider />
         <Form.Item label="页脚文案" name="footerText"

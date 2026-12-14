@@ -99,25 +99,25 @@ export function useBatchDownloadProgress() {
     open={Boolean(state)}
     title={`打包下载 ${state?.count ?? 0} 张图片`}
     closable
-    maskClosable={state?.stage !== 'running'}
+    mask={{ closable: state?.stage !== 'running' }}
     keyboard={state?.stage !== 'running'}
     onCancel={close}
     destroyOnHidden
     footer={state?.stage === 'running'
       ? <Button onClick={close}>停止等待</Button>
       : <Button type="primary" onClick={close}>关闭</Button>}>
-    {state && progress && <Space direction="vertical" size={10} style={{ width: '100%' }}>
+    {state && progress && <Space orientation="vertical" size={10} style={{ width: '100%' }}>
       <Progress
         percent={progress.percent}
         status={state.stage === 'failed' ? 'exception' : state.stage === 'done' ? 'success' : 'active'} />
       <Typography.Text strong>{state.stage === 'failed' ? '打包失败' : progress.title}</Typography.Text>
       {state.stage === 'running' && progress.detail && <Typography.Text type="secondary">{progress.detail}</Typography.Text>}
       {state.stage === 'running' && <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        图片多时要等几分钟，可以先做别的事，但请不要关闭这个页面。停止等待后后台不再自动下载，需要重新发起。
+        请保留此页面。停止等待后需重新发起下载。
       </Typography.Text>}
       {state.stage === 'failed' && <Typography.Text type="danger">{state.error}</Typography.Text>}
       {state.stage === 'done' && state.url && <Typography.Text type="secondary">
-        浏览器没有开始下载？<Typography.Link href={state.url}>点这里下载 ZIP</Typography.Link>
+        <Typography.Link href={state.url}>手动下载 ZIP</Typography.Link>
       </Typography.Text>}
     </Space>}
   </Modal>

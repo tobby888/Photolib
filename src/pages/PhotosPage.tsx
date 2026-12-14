@@ -1,12 +1,15 @@
+import { useDialogCommand, usePageCommand } from '../useDialogCommand'
 import {
   App, Button, Card, Checkbox, Col, DatePicker, Form, Input, Modal,
   Progress, Row, Select, Space, Tag, Typography, Upload,
 } from 'antd'
 import { useBatchDownloadProgress } from '../BatchDownloadModal'
+import PhotoSelectionActions from '../PhotoSelectionActions'
+import PhotoSearch from '../PhotoSearch'
 import {
   CloudUploadOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, FolderAddOutlined, InboxOutlined,
-  MinusCircleOutlined,
-  EyeOutlined, SearchOutlined, StarFilled, StarOutlined, TagsOutlined,
+  MinusCircleOutlined, FilterOutlined,
+  EyeOutlined, StarFilled, StarOutlined, TagsOutlined,
 } from '@ant-design/icons'
 import { lazy, Suspense, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
@@ -85,7 +88,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
   const [metadataOpen, setMetadataOpen] = useState(false)
   const [uploadForm] = Form.useForm()
   const uploadPublicPhoto = Boolean(Form.useWatch('publicPhoto', uploadForm))
-  const [uploadOpen, setUploadOpen] = useState(false)
+  const [uploadOpen, setUploadOpen] = useDialogCommand('upload', canUpload && !favoritesOnly)
   const [uploading, setUploading] = useState(false)
   const [uploadPhase, setUploadPhase] = useState<'uploading' | 'processing' | null>(null)
   const [uploadPercent, setUploadPercent] = useState(0)
@@ -102,9 +105,11 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
   const [projectPickerPhotos, setProjectPickerPhotos] = useState<Photo[]>([])
   const [favoriteUpdatingIds, setFavoriteUpdatingIds] = useState<Set<EntityId>>(() => new Set())
   const filters = readPhotoLibraryFilters(searchParams)
+  const [moreFilters, setMoreFilters] = useState(() => !!filters.tags.length || !!filters.photographers.length || hasExtraLibraryFilters(filters))
   const tagHistoryScope = 'library-tags'
   // 清空历史后让下拉框的候选（同一份历史）也跟着刷新。
   const [, rerenderTagHistory] = useReducer((count: number) => count + 1, 0)
+  usePageCommand('photoFilters', !favoritesOnly, () => setMoreFilters(true))
   const tagSearchKey = JSON.stringify(filters.tags)
   const photographerSearchKey = JSON.stringify(filters.photographers)
   const recentTags = readRecentTags(tagHistoryScope)
@@ -488,44 +493,49 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
     }
   }
   const clearSelection = () => setSelectedPhotos([])
+  const selectionActions = [
+    ...(canAddToProject ? [{ key: 'project', label: '添加到项目', icon: <FolderAddOutlined />,
+      onClick: () => openProjectPicker(selectedPhotos) }] : []),
+    ...(canTag ? [
+      { key: 'add', label: '添加标签', icon: <TagsOutlined />, onClick: () => setTagMode('add') },
+      { key: 'remove', label: '移除标签', icon: <MinusCircleOutlined />, onClick: () => setTagMode('remove') },
+    ] : []),
+    ...(canEditMetadata ? [{ key: 'edit', label: '编辑信息', icon: <EditOutlined />,
+      onClick: () => setMetadataOpen(true) }] : []),
+    ...(canDelete ? [{ key: 'delete', label: '删除', icon: <DeleteOutlined />, danger: true, onClick: batchRemove }] : []),
+  ]
   return <>
-    <PageTitle eyebrow={favoritesOnly ? 'FAVORITES' : 'LIBRARY'}
-      title={favoritesOnly ? '收藏图片' : '图片库'}
-      description={favoritesOnly ? '集中查看并管理你收藏的图片。' : '检索、查看并下载团队沉淀的每一帧。'}
-      extra={<Space wrap>
-        {canAddToProject && <Button size="large" icon={<FolderAddOutlined />} disabled={!selectedIds.length}
-          onClick={() => openProjectPicker(selectedPhotos)}>
-          添加到项目{selectedIds.length ? `（${selectedIds.length}）` : ''}
-        </Button>}
-        {canEditMetadata && <Button size="large" icon={<EditOutlined />} disabled={!selectedIds.length}
-          onClick={() => setMetadataOpen(true)}>
-          批量编辑信息{selectedIds.length ? `（${selectedIds.length}）` : ''}
-        </Button>}
-        {canTag && <Button size="large" icon={<TagsOutlined />} disabled={!selectedIds.length}
-          onClick={() => setTagMode('add')}>添加标签</Button>}
-        {canTag && <Button size="large" icon={<MinusCircleOutlined />} disabled={!selectedIds.length}
-          onClick={() => setTagMode('remove')}>移除标签</Button>}
-        {canDownload && <Button size="large" icon={<DownloadOutlined />} loading={batchDownloading}
-          disabled={!selectedIds.length} onClick={() => void batchDownload()}>
-          打包下载{selectedIds.length ? `（${selectedIds.length}）` : ''}
-        </Button>}
-        {canDelete && <Button danger size="large" icon={<DeleteOutlined />} disabled={!selectedIds.length}
-          onClick={batchRemove}>批量删除{selectedIds.length ? `（${selectedIds.length}）` : ''}</Button>}
-        {!!selectedIds.length && <Button size="large" onClick={() => setSelectedPhotos([])}>清空选择</Button>}
-        {!favoritesOnly && canUpload && <Button size="large" icon={<InboxOutlined />} onClick={() => navigate('/photos/batch-upload')}>ZIP 批量上传</Button>}
-        {!favoritesOnly && canUpload && <Button type="primary" size="large" icon={<CloudUploadOutlined />} onClick={() => setUploadOpen(true)}>上传图片</Button>}
-      </Space>} />
-    <Card className="filter-card">
-      <Space wrap>
-        <Input.Search allowClear placeholder="搜索标题、描述或标签" enterButton={<SearchOutlined />} style={{ width: 320 }}
+    <PageTitle title={favoritesOnly ? '收藏图片' : '图片库'}
+      extra={!favoritesOnly && canUpload && <>
+        <Button icon={<InboxOutlined />} onClick={() => navigate('/photos/batch-upload')}>批量上传</Button>
+        <Button type="primary" icon={<CloudUploadOutlined />} onClick={() => setUploadOpen(true)}>上传图片</Button>
+      </>} />
+    <Card className="filter-card library-filters">
+      <div className="library-toolbar">
+        <PhotoSearch setValue={setSearchText} filters={filters} favoritesOnly={favoritesOnly}
+          onUpload={canUpload && !favoritesOnly ? () => setUploadOpen(true) : undefined}
           value={searchText} onChange={event => setSearchText(event.target.value)}
-          onSearch={keyword => setFilters({ ...filters, page: 1, keyword })} />
-        <Select value={filters.status} style={{ width: 150 }} options={[
+          onClear={() => {
+            setSearchText('')
+            if (filters.keyword) setFilters({ ...filters, page: 1, keyword: '' })
+          }}
+          onSearch={keyword => {
+            setSearchText(keyword)
+            setFilters({ ...filters, page: 1, keyword })
+          }} />
+        <Select aria-label="图片状态" value={filters.status} style={{ width: 128 }} options={[
           { value: 'AVAILABLE', label: '可用图片' }, { value: 'PROCESSING', label: '处理中' }, { value: 'ARCHIVED', label: '已归档' },
         ]} onChange={(status: PhotoLibraryStatus) => setFilters({ ...filters, page: 1, status })} />
+        <Button icon={<FilterOutlined />} aria-expanded={moreFilters} onClick={() => setMoreFilters(!moreFilters)}>
+          {moreFilters ? '收起筛选' : '更多筛选'}
+          {!moreFilters && (filters.tags.length > 0 || filters.photographers.length > 0 || hasExtraLibraryFilters(filters)) && ' · 已筛选'}
+        </Button>
+        {filtersActive && <Button type="link" onClick={clearFilters}>清空筛选</Button>}
+      </div>
+      {moreFilters && <Space wrap className="library-extra">
         <TagSelect presets={recentTags} value={filters.tags}
           onChange={selectTags}
-          placeholder="按标签筛选（回车添加，同时包含）" style={{ width: 280 }} />
+          placeholder="标签（回车添加）" style={{ width: 280 }} />
         {filters.tags.length > 1 && <Select value={filters.tagMatch ?? 'all'} style={{ width: 132 }}
           aria-label="多个标签的匹配方式" options={[
             { value: 'all', label: '同时包含' }, { value: 'any', label: '任意其一' },
@@ -550,26 +560,23 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
         <Select value={filters.inProject ?? ''} style={{ width: 140 }} aria-label="是否进过选题" options={[
           { value: '', label: '选题不限' }, { value: 'yes', label: '已进选题' }, { value: 'no', label: '未进任何选题' },
         ]} onChange={(value: PhotoLibraryFlag | '') => setFlag('inProject', value)} />
-        {filtersActive && <Button type="link" onClick={clearFilters}>清空筛选</Button>}
-      </Space>
-      <RecentTagChips scope={tagHistoryScope} selected={filters.tags} onChange={setTagFilters}
-        onClear={rerenderTagHistory} />
+      </Space>}
+      {moreFilters && <RecentTagChips scope={tagHistoryScope} selected={filters.tags} onChange={setTagFilters}
+        onClear={rerenderTagHistory} />}
       <div className="library-selection-bar">
         <Typography.Text type="secondary">
-          {filtersActive ? `筛选出 ${data.total} 张图片` : `共 ${data.total} 张图片`}
+          {filtersActive ? `筛选结果 · ${data.total} 张` : `共 ${data.total} 张`}
         </Typography.Text>
         {(canAddToProject || canDownload || canDelete || canTag)
           && (filters.status === 'AVAILABLE' || filters.status === 'ARCHIVED') && <Space size={4} wrap>
-          <Button type="link" size="small" loading={selectingAll} disabled={!data.total}
+          {data.total > filters.pageSize && <Button type="link" size="small" loading={selectingAll} disabled={!data.total}
             onClick={() => void selectAllFiltered()}>
             {filtersActive ? '全选筛选结果' : '全选'}（{Math.min(data.total, MAX_LIBRARY_SELECTION)}）
-          </Button>
+          </Button>}
           <Button type="link" size="small" disabled={!data.items.length} onClick={selectCurrentPage}>全选本页</Button>
           <Button type="link" size="small" disabled={!data.items.length} onClick={invertCurrentPage}>反选本页</Button>
-          {!!selectedIds.length && <Typography.Text>
-            已选 {selectedIds.length} 张{selectedPhotos.some(photo => !data.items.some(item => item.id === photo.id))
-              ? '（含其他页或其他筛选条件下选的）' : ''}
-          </Typography.Text>}
+          {selectedPhotos.some(photo => !data.items.some(item => item.id === photo.id)) &&
+            <Typography.Text type="secondary">含其他页已选图片</Typography.Text>}
         </Space>}
       </div>
     </Card>
@@ -578,17 +585,9 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
         ? `没有匹配 ${searchLabel} 的图片`
         : favoritesOnly ? '还没有收藏任何图片'
           : filters.status === 'AVAILABLE' ? '图库里还没有可用图片' : '这个状态下没有图片'}
-      emptyHint={searchLabel
-        ? filters.tags.length
-          ? '图片必须同时包含所选标签，换个标签或清空筛选再看看。'
-          : filters.keyword
-            ? '标题、描述和标签都会被搜索，换个词或清空搜索框再看看。'
-            : filters.photographers.length
-              ? '所选拍摄者在当前状态下没有图片，换个人或清空筛选再看看。'
-              : '换个拍摄日期范围或放宽筛选条件再看看。'
-        : favoritesOnly ? '在图片上点收藏，之后就能在这里集中查看。'
-          : filters.status === 'AVAILABLE' ? '上传的图片处理完成后会出现在这里。' : '换一个状态筛选试试。'}>
-      <Row gutter={[16, 20]} className="photo-grid">
+      emptyHint={searchLabel ? '调整或清空筛选条件。' : favoritesOnly ? '点图片上的星标即可收藏。'
+        : filters.status === 'AVAILABLE' ? '图片处理完成后会显示在这里。' : '请选择其他状态。'}>
+      <Row gutter={[16, 20]} className="photo-grid library-grid">
         {data.items.map(photo => {
           const isSelected = selectedIdSet.has(photo.id)
           return <Col xs={24} sm={12} lg={8} xxl={6} key={photo.id}>
@@ -671,13 +670,14 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
                   onKeyDown={event => event.stopPropagation()} />}
               </Space>
             </div>
-            <div className="photo-badges"><Space size={4}><PhotoStatusTag photo={photo} />
+            <div className="photo-badges"><Space size={4}>{photo.status !== 'AVAILABLE' && <PhotoStatusTag photo={photo} />}
               {!!photo.adoptionCount && <Tag color="gold">已采纳 × {photo.adoptionCount}</Tag>}
             </Space></div>
           </div>}>
             <Typography.Title level={5} className="photo-card-line" title={photo.title || '未命名图片'}>
               {photo.title || '未命名图片'}</Typography.Title>
-            <Space size={4} wrap>{photo.tags?.slice(0, 3).map(tag => <Tag variant="filled" key={tag}>{tag}</Tag>)}</Space>
+            {!!photo.tags?.length && <div className="library-tags">{photo.tags.slice(0, 3).map(tag =>
+              <button key={tag} title={tag} onClick={() => { selectTags([tag]); setMoreFilters(true) }}>{tag}</button>)}</div>}
             <div className="photo-meta"><span>{photo.photographerName}</span><span>{dayjs(photo.takenAt).format('YYYY.MM.DD')}</span></div>
           </Card>
         </Col>
@@ -690,7 +690,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
     </DataState>
     <Modal title="上传单张图片" width={680} open={uploadOpen} onCancel={() => { if (!uploading) setUploadOpen(false) }} onOk={submitUpload}
       okText="开始上传" confirmLoading={uploading} destroyOnHidden
-      maskClosable={!uploading} closable={!uploading} cancelButtonProps={{ disabled: uploading }}>
+      mask={{ closable: !uploading }} closable={!uploading} cancelButtonProps={{ disabled: uploading }}>
       <Form form={uploadForm} layout="vertical" requiredMark={false}>
         <Form.Item name="file" valuePropName="fileList" getValueFromEvent={e => e.fileList} rules={[{ required: true, message: '请选择图片' }]}>
           <Upload.Dragger accept=".jpg,.jpeg,.png,.gif" maxCount={1} beforeUpload={async file => {
@@ -708,7 +708,9 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
             }
             return false
           }}>
-            <p className="ant-upload-drag-icon"><InboxOutlined /></p><p className="ant-upload-text">拖拽图片到这里，或点击选择</p><p className="ant-upload-hint">支持 JPG / PNG / GIF（动图原样保存，不压缩），单张不超过 {describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)}</p>
+            <p className="ant-upload-drag-icon"><InboxOutlined /></p>
+            <p className="ant-upload-text">拖入图片或点击选择</p>
+            <p className="ant-upload-hint">JPG、PNG、GIF · 最大 {describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)} · 动图原样保存</p>
           </Upload.Dragger>
         </Form.Item>
         <Row gutter={16}><Col span={12}><Form.Item label="图片标题" name="title" rules={[{ required: true }]}><Input /></Form.Item></Col>
@@ -734,7 +736,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
         <Typography.Text type="secondary">
           {uploadPhase === 'uploading'
             ? `正在上传到对象存储… ${uploadPercent}%`
-            : '上传完成，后台正在压缩生成成品图与缩略图，请稍候…'}
+            : '正在生成成品图与缩略图…'}
         </Typography.Text>
       </div>}
     </Modal>
@@ -753,9 +755,9 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
       onCancel={() => { if (!projectSaving) closeProjectPicker() }}
       onOk={() => void addPhotosToProject()}
       okText="添加到所选项目" okButtonProps={{ disabled: !selectedProjectId }}
-      confirmLoading={projectSaving} maskClosable={!projectSaving} closable={!projectSaving}
+      confirmLoading={projectSaving} mask={{ closable: !projectSaving }} closable={!projectSaving}
       cancelButtonProps={{ disabled: projectSaving }} destroyOnHidden>
-      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+      <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
           将所选 {projectPickerPhotos.length} 张图片加入一个进行中的选题项目。添加后图片只会进入项目相册，
           不会自动标记为采纳。
@@ -798,16 +800,9 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
             已选 <strong>{selectedIds.length}</strong> 张
           </span>
           <Space size={8} wrap>
-            {canAddToProject && <Button size="small" icon={<FolderAddOutlined />}
-              onClick={() => openProjectPicker(selectedPhotos)}>添加到项目</Button>}
-            {canTag && <Button size="small" icon={<TagsOutlined />}
-              onClick={() => setTagMode('add')}>加标签</Button>}
-            {canEditMetadata && <Button size="small" icon={<EditOutlined />}
-              onClick={() => setMetadataOpen(true)}>改信息</Button>}
+            <PhotoSelectionActions actions={selectionActions} />
             {canDownload && <Button size="small" type="primary" icon={<DownloadOutlined />}
               loading={batchDownloading} onClick={() => void batchDownload()}>打包下载</Button>}
-            {canDelete && <Button size="small" danger icon={<DeleteOutlined />}
-              onClick={batchRemove}>删除</Button>}
             <Button size="small" type="text" onClick={clearSelection}>清空</Button>
           </Space>
         </div>

@@ -137,7 +137,10 @@ test('LiquidGlassSurface 仅在方案 C 分支通过动态 import 懒加载 liqu
   assert.match(source, /import\(['"]liquid-gl['"]\)/)
 })
 
-test('桌面端侧栏与悬浮胶囊接入双引擎，且勾选数量变化不再触发整页快照重拍', () => {
+test('桌面端顶栏、侧栏与悬浮胶囊接入双引擎，且勾选数量变化不再触发整页快照重拍', () => {
+  for (const source of [appSourcePath, adminShellSourcePath]) {
+    assert.match(readFileSync(source, 'utf8'), /<Header className="topbar liquid-glass-host">\s*<LiquidGlassSurface\s+preset="topbar"/)
+  }
   assert.match(readFileSync(appSourcePath, 'utf8'), /preset="sidebar"/)
   assert.match(readFileSync(adminShellSourcePath, 'utf8'), /preset="adminSidebar"/)
   assert.match(readFileSync(projectDetailSourcePath, 'utf8'), /preset="floatingDock"/)

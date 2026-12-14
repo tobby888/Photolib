@@ -118,16 +118,12 @@ export default function LoginPage() {
             返回重新输入密码
           </Button>
         </> : <>
-        <Typography.Text className="eyebrow">欢迎回来</Typography.Text>
-        <Typography.Title level={2}>登录{branding.title}</Typography.Title>
-        <Typography.Paragraph type="secondary">
-          {idpOnly ? '请通过统一身份认证中心 (PhotolibIdp) 登录工作台。' : '使用你的账号或邮箱继续工作。'}
-        </Typography.Paragraph>
+        <Typography.Title level={2}>登录 {branding.title}</Typography.Title>
         {sessionNotice && <Alert className="login-notice" type="info" showIcon title={sessionNotice} />}
         {idpOnly ? (
           <Button block type="primary" size="large" loading={idpLoading}
             onClick={() => void startIdpLogin()}>
-            使用统一认证中心 (PhotolibIdp) 单点登录 <ArrowRightOutlined />
+            统一身份登录 <ArrowRightOutlined />
           </Button>
         ) : (
           <>
@@ -138,19 +134,21 @@ export default function LoginPage() {
               <Form.Item label="密码" name="password" rules={[{ required: true, message: '请输入密码' }]}>
                 <Input.Password prefix={<LockOutlined />} placeholder="请输入密码" autoComplete="current-password" />
               </Form.Item>
-              <div className="form-between"><Checkbox>记住账号</Checkbox><Typography.Text type="secondary">忘记密码请联系管理员</Typography.Text></div>
+              <div className="form-between"><Checkbox>记住账号</Checkbox>
+                {idpConfig?.enabled && <Typography.Text type="secondary">密码由统一认证中心管理</Typography.Text>}
+              </div>
               <Button block type="primary" htmlType="submit" loading={loading}>登录 <ArrowRightOutlined /></Button>
             </Form>
             {idpConfig?.enabled && <Button block size="large" style={{ marginTop: 10 }} loading={idpLoading}
-              onClick={() => void startIdpLogin()}>使用统一认证中心 (PhotolibIdp) 单点登录</Button>}
+              onClick={() => void startIdpLogin()}>统一身份登录</Button>}
           </>
         )}
-        <Button block type="link" className="register-entry" icon={<IdcardOutlined />}
-          onClick={() => idpConfig?.registerUrl ? window.location.assign(idpConfig.registerUrl) : navigate('/register')}>
-          有注册码？前往统一认证中心申请注册账号
-        </Button>
+        {idpConfig?.enabled && idpConfig.registerUrl && <Button block type="link" className="register-entry" icon={<IdcardOutlined />}
+          href={idpConfig.registerUrl}>
+          前往统一认证中心注册
+        </Button>}
         </>}
-        <Divider plain>不用登录也能看</Divider>
+        <Divider plain>访客入口</Divider>
         <Space.Compact block>
           <Button size="large" style={{ width: '50%' }} icon={<TeamOutlined />}
             onClick={() => navigate('/recruitment')}>我要报名</Button>

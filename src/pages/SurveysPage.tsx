@@ -1,3 +1,4 @@
+import { useDialogCommand, useRouteTab } from '../useDialogCommand'
 import {
   ArrowRightOutlined,
   CalendarOutlined,
@@ -143,8 +144,8 @@ export default function SurveysPage() {
   const canFill = hasPermission(user, 'SURVEY_ACCESS')
   const canManage = hasAnyPermission(user, 'SURVEY_CREATE', 'SURVEY_RESULT_VIEW')
   const canCreate = hasPermission(user, 'SURVEY_CREATE')
-  const [tab, setTab] = useState(canFill ? 'mine' : 'manage')
-  const [creating, setCreating] = useState(false)
+  const [tab, setTab] = useRouteTab([...(canFill ? ['mine'] : []), ...(canManage ? ['manage'] : [])])
+  const [creating, setCreating] = useDialogCommand('createSurvey', canCreate)
   const [reloadKey, setReloadKey] = useState(0)
 
   const items = [
@@ -153,7 +154,7 @@ export default function SurveysPage() {
   ]
 
   return <>
-    <PageTitle eyebrow="SURVEY" title="问卷" description="发给部里的成员填写，结果可以在这里查看和导出。"
+    <PageTitle title="问卷"
       extra={canCreate && <Button type="primary" size="large" icon={<PlusOutlined />} onClick={() => setCreating(true)}>新建问卷</Button>} />
     {items.length > 1
       ? <Tabs activeKey={tab} onChange={setTab} items={items} />

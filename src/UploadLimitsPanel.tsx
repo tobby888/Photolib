@@ -1,5 +1,5 @@
 import { Alert, App, Button, Card, Col, InputNumber, Row, Space, Tag, Typography } from 'antd'
-import { CloudUploadOutlined, RedoOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons'
+import { RedoOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from './api'
 import { DataState } from './components'
@@ -80,10 +80,7 @@ export default function UploadLimitsPanel() {
   return <>
     <div className="tab-toolbar">
       <div>
-        <Typography.Title level={4}><CloudUploadOutlined /> 上传限额</Typography.Title>
-        <Typography.Text type="secondary">
-          全站所有上传的文件大小上限、ZIP 压缩包里的图片张数上限，以及文件库的空间、个数、QPS 与下载流量限制，都在这里统一管理。保存后立即生效。
-        </Typography.Text>
+        <Typography.Text type="secondary">保存后全站立即生效</Typography.Text>
       </div>
       <Space wrap>
         <Button icon={<RedoOutlined />} onClick={() => void reload()}>刷新</Button>

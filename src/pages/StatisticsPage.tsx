@@ -1,3 +1,4 @@
+import { usePageCommand } from '../useDialogCommand'
 import {
   App, Button, Card, Col, DatePicker, Descriptions, Input, InputNumber, Modal, Progress, Row, Segmented, Select, Space,
   Statistic, Tabs, Tag, Typography,
@@ -46,10 +47,10 @@ type StatisticsTab = 'members' | 'adoptions' | 'analysis' | 'salary'
 const TABS: StatisticsTab[] = ['members', 'adoptions', 'analysis', 'salary']
 
 const DESCRIPTIONS: Record<StatisticsTab, string> = {
-  members: '按选题结束时间统计工时（管理员填了自定义选题的工时按工作日期算），并对应每位成员的被引张数；可按被引张数、校区、工时情况筛选。',
-  adoptions: '看图片在什么时候、被哪些选题引用，谁的图被引得多；可按选题、校区、摄影师筛选。',
-  analysis: '按工作日期筛选、汇总工时，条件可以自由组合，并用图表看走势与分布。',
-  salary: '按选题结算工资：所选时间内结束的选题（以及工作日期在所选时间内的自定义选题），每人按工资公式算一次；公式可以用拍摄时长、修图时长、被引张数等字段和 max、min 等函数。',
+  members: '按选题结束时间统计工时和被引张数，自定义选题按工作日期统计。',
+  adoptions: '按选题、校区或摄影师查看图片被引记录。',
+  analysis: '按工作日期查看工时趋势与分布。',
+  salary: '每个选题按人结算，常规选题按结束时间、自定义选题按工作日期计入。',
 }
 
 export default function StatisticsPage() {
@@ -60,6 +61,8 @@ export default function StatisticsPage() {
   const canCalculateSalary = hasPermission(user, 'SALARY_CALCULATE')
   const [settlementOpen, setSettlementOpen] = useState(false)
   const [exportMailOpen, setExportMailOpen] = useState(false)
+  usePageCommand('settlementMail', canSendSettlement, () => setSettlementOpen(true))
+  usePageCommand('exportMail', canSendExportMail, () => setExportMailOpen(true))
   // 页签进 URL：选题详情页「在统计面板分析」带着 ?tab=analysis&projectId= 跳过来，直接落在分析页签并预填选题条件。
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedTab = searchParams.get('tab') as StatisticsTab | null
@@ -144,7 +147,7 @@ export default function StatisticsPage() {
   const maxAdopted = Math.max(1, ...ranked.map(m => m.adoptedCount))
   const maxBucket = Math.max(1, ...distribution.map(bucket => bucket.count))
   return <div className="statistics-page">
-    <PageTitle eyebrow="INSIGHTS" title="数据统计" description={DESCRIPTIONS[tab]}
+    <PageTitle title="数据统计" description={DESCRIPTIONS[tab]}
       extra={tab === 'members' && <Space wrap>
         {canSendSettlement && <Button size="large" icon={<MailOutlined />} onClick={() => setSettlementOpen(true)}>发送清算单</Button>}
         {canSendExportMail && <Button size="large" icon={<FileExcelOutlined />} onClick={() => setExportMailOpen(true)}>发送导出信息</Button>}

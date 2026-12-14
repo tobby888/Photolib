@@ -391,6 +391,9 @@ public class PhotoService {
         return Wrappers.<PhotoEntity>lambdaQuery()
                 .and(StringUtils.hasText(keyword), q -> q
                         .apply(LikeFilter.contains("title"), likeKeyword)
+                        .or().apply(LikeFilter.contains("stored_file_name"), likeKeyword)
+                        .or().apply(LikeFilter.contains("photographer_name"), likeKeyword)
+                        .or().apply(LikeFilter.contains("photographer_student_id"), likeKeyword)
                         .or().apply(LikeFilter.contains("description"), likeKeyword)
                         .or().apply(LikeFilter.contains("tags_json"), likeKeyword))
                 .inSql(projectId != null, PhotoEntity::getId,

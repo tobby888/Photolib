@@ -1,12 +1,13 @@
+import { useDialogCommand } from '../useDialogCommand'
 import {
-  App, Button, Card, DatePicker, Descriptions, Drawer, Form, Input, Modal,
+  App, Button, Card, DatePicker, Descriptions, Drawer, Form, Grid, Input, Modal,
   Radio, Select, Space, Tag, Typography,
 } from 'antd'
 import {
-  CheckOutlined, DeleteOutlined, EyeOutlined, PlusOutlined, RollbackOutlined, SearchOutlined,
+  CheckOutlined, DeleteOutlined, EyeOutlined, PlusOutlined, RollbackOutlined, ReloadOutlined,
 } from '@ant-design/icons'
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { api, emptyPage, qs } from '../api'
 import { useAuth } from '../auth'
@@ -23,7 +24,8 @@ import RequestAssigneeSelect from '../RequestAssigneeSelect'
 import { canViewProjects, hasPermission } from '../permissions'
 import { REQUEST_ACTION_MIN_WIDTH } from '../tableActionWidths'
 import ListPagination from '../ListPagination'
-import { TABLE_PAGE_SIZES, turnPage } from '../pagination'
+import { TABLE_PAGE_SIZES } from '../pagination'
+import { usePagedQuery } from '../usePagedQuery'
 
 const statuses = [
   ['DRAFT', '草稿'], ['PUBLISHED', '待接单'], ['ACCEPTED', '执行中'],
@@ -34,27 +36,27 @@ export default function RequestsPage() {
   const { user } = useAuth()
   const { message, modal } = App.useApp()
   const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
+  const { params: searchParams, pagination, filterBy, paginate } = usePagedQuery(TABLE_PAGE_SIZES, 20)
   const [form] = Form.useForm()
   const publishMode = Form.useWatch('publishMode', form) || 'publish'
   const requestCampusIds = Form.useWatch('campusIds', form)
+  const mobile = !Grid.useBreakpoint().md
   const campusScoped = user?.dataScope === 'CAMPUS'
   const canCreate = hasPermission(user, 'REQUEST_CREATE')
   const canConfirm = hasPermission(user, 'REQUEST_CONFIRM')
   const canClose = hasPermission(user, 'REQUEST_CLOSE')
   const canDelete = hasPermission(user, 'REQUEST_DELETE')
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useDialogCommand('createRequest', canCreate)
   const [detail, setDetail] = useState<PhotoRequest | null>(null)
   const [selectedRequestByBatch, setSelectedRequestByBatch] = useState<Record<string, EntityId>>({})
   // 部分校区发布失败时记下已成功的那一批；重试时带回这个批次号，重试成功的校区才会并进同一行。
   const [retryBatch, setRetryBatch] = useState<{ projectId: EntityId; batchId: string } | null>(null)
   const [saving, setSaving] = useState(false)
-  const [filters, setFilters] = useState({
-    page: 1,
-    pageSize: 20,
-    status: '',
+  const filters = {
+    ...pagination,
+    status: statuses.find(item => item.value === searchParams.get('status'))?.value ?? '',
     projectId: searchParams.get('projectId') || undefined,
-  })
+  }
   const { data, loading, error, reload } = useLoad(
     () => api<PageData<PhotoRequest>>({ url: '/requests', params: qs({ ...filters }) }),
     emptyPage<PhotoRequest>(), [filters.page, filters.pageSize, filters.status, filters.projectId],
@@ -195,7 +197,9 @@ export default function RequestsPage() {
       },
     })
   }
-  const actions = (item: PhotoRequest) => <Space>
+  const projectName = (item: PhotoRequest) =>
+    options.projects.find(project => project.id === item.projectId)?.title || `项目 #${item.projectId}`
+  const actions = (item: PhotoRequest) => <Space wrap={mobile}>
     {(!campusScoped || item.status !== 'PUBLISHED') && <Button type="text" icon={<EyeOutlined />} onClick={() => navigate(`/requests/${item.id}`)}>
       {campusScoped ? '交付图片' : '详情'}
     </Button>}
@@ -211,50 +215,65 @@ export default function RequestsPage() {
     {canDelete && <Button type="text" danger icon={<DeleteOutlined />} onClick={() => deleteRequest(item)}>删除</Button>}
   </Space>
   return <>
-    <PageTitle eyebrow="REQUESTS" title="图片需求" description={campusScoped ? '查看授权校区的拍摄任务；接受后才能进入需求并管理交付图片。' : '把选题拆成清晰、可执行的拍摄任务。'}
+    <PageTitle title="图片需求" description={campusScoped ? '接单后可查看详情并交付图片。' : undefined}
       extra={canCreate && <Button type="primary" size="large" icon={<PlusOutlined />} onClick={() => setOpen(true)}>新建需求</Button>} />
     <Card className="filter-card">
       <Space wrap>
         <Select allowClear placeholder="全部项目" showSearch optionFilterProp="label" style={{ width: 220 }}
           value={filters.projectId}
           options={options.projects.map(p => ({ value: p.id, label: p.title }))}
-          onChange={(projectId) => setFilters({ ...filters, page: 1, projectId })} />
-        <Select allowClear placeholder="全部状态" style={{ width: 160 }} options={statuses}
-          onChange={(status = '') => setFilters({ ...filters, page: 1, status })} />
-        <Button icon={<SearchOutlined />} onClick={reload}>刷新</Button>
+          onChange={projectId => filterBy('projectId', projectId)} />
+        <Select allowClear placeholder="全部状态" style={{ width: 160 }} options={statuses} value={filters.status || undefined}
+          onChange={status => filterBy('status', status)} />
+        <Button icon={<ReloadOutlined />} onClick={reload}>刷新</Button>
       </Space>
     </Card>
-    <Card>
+    <Card className="request-list">
       <DataState loading={loading} error={error} empty={!data.items.length} onRetry={reload}
         emptyText={filters.projectId || filters.status
           ? '没有符合筛选条件的需求'
           : campusScoped ? '你的授权校区暂时没有需求' : '还没有图片需求'}
         emptyHint={filters.projectId || filters.status
-          ? '换个项目或状态再看看。'
+          ? '请调整项目或状态。'
           : campusScoped
-            ? '部长发布新的拍摄任务后，会出现在这里，你可以直接接单。'
-            : '先在选题项目里建一个需求，再发布给对应校区。'}>
-        <ContentFitTable<RequestBatchRow> rowKey="key" dataSource={batches} pagination={false} columns={[
+            ? '新任务发布后即可接单。'
+            : '在项目中创建需求并发布到校区。'}>
+        {mobile ? batches.map(batch => {
+          const item = selectedRequest(batch)
+          return <article key={batch.key} className="request-summary">
+            <div>
+              <strong>{item.title}</strong>
+              <RequestBatchStatusCell batch={batch} selected={item} />
+            </div>
+            <span>{projectName(item)} · {dayjs(item.deadline).format('MM-DD HH:mm')} 截止</span>
+            <div>
+              <RequestBatchCampusCell batch={batch} selected={item} campusName={campusName}
+                onSelect={requestId => selectRequest(batch, requestId)} />
+              {actions(item)}
+            </div>
+          </article>
+        }) : <ContentFitTable<RequestBatchRow> rowKey="key" dataSource={batches} pagination={false} columns={[
           { title: '需求', render: (_, batch) => {
             const item = batch.representative
-            return <div className="table-title"><strong>{item.title}</strong><span>项目 #{item.projectId}</span></div>
+            return <div className="table-title"><strong>{item.title}</strong><span>{projectName(item)}</span></div>
           } },
           { title: '校区', render: (_, batch) =>
             <RequestBatchCampusCell batch={batch} selected={selectedRequest(batch)} campusName={campusName}
               onSelect={requestId => selectRequest(batch, requestId)} /> },
           { title: '截止时间', render: (_, batch) => {
-            const value = batch.representative.deadline
-            return <span className={dayjs(value).isBefore(dayjs()) ? 'danger-text' : ''}>{dayjs(value).format('MM-DD HH:mm')}</span>
+            const item = selectedRequest(batch)
+            const value = item.deadline
+            return <span className={!['COMPLETED', 'CANCELLED'].includes(item.status) && dayjs(value).isBefore(dayjs()) ? 'danger-text' : ''}>{dayjs(value).format('MM-DD HH:mm')}</span>
           } },
           { title: '状态', render: (_, batch) => <RequestBatchStatusCell batch={batch} selected={selectedRequest(batch)} /> },
           { title: '操作', key: 'action', fixed: 'right', minWidth: REQUEST_ACTION_MIN_WIDTH,
             className: 'table-action-cell', render: (_, batch) => actions(selectedRequest(batch)) },
-        ]} />
+        ]} />}
         {/* 分页按需求条数算，一批多校区发布会在表格里并成一行（src/requestBatch.ts），
             所以「共 N 条」说的是需求数，不是表格行数。 */}
         <ListPagination page={filters.page} pageSize={filters.pageSize} total={data.total}
           sizes={TABLE_PAGE_SIZES} showTotal={total => `共 ${total} 条需求`}
-          onChange={(page, pageSize) => setFilters(turnPage(filters, page, pageSize))} />
+          onChange={(page, pageSize) => paginate(page, pageSize)} />
       </DataState>
     </Card>
     <Modal title="新建图片需求" width={780} open={open} onCancel={() => setOpen(false)} onOk={create}
@@ -290,7 +309,7 @@ export default function RequestsPage() {
         </Form.Item>
       </Form>
     </Modal>
-    <Drawer title="需求详情" width={480} open={!!detail} onClose={() => setDetail(null)}
+    <Drawer title="需求详情" size={480} open={!!detail} onClose={() => setDetail(null)}
       extra={detail && actions(detail)}>
       {detail && <>
         <div className="detail-hero"><Tag variant="filled">REQ-{detail.id}</Tag><Typography.Title level={3}>{detail.title}</Typography.Title>

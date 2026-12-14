@@ -8,9 +8,21 @@ import {
   normalizePhotographerFilter,
   photoLibraryRequestParams,
   readPhotoLibraryFilters,
+  suggestedPhotoTags,
   withPhotoLibrarySearch,
   writePhotoLibraryFilters,
 } from '../src/photoLibrarySearch.ts'
+
+test('搜索提示从可见图片中每张取一个不同的标签，跳过空值', () => {
+  assert.deepEqual(suggestedPhotoTags([
+    { tags: ['建筑', '校园', '图书馆'] },
+    { tags: [] },
+    { tags: ['建筑', '校园'] },
+    { tags: ['建筑', '校园'] },
+    { tags: [' ', '运动'] },
+  ]), ['建筑', '校园', '运动'])
+  assert.deepEqual(suggestedPhotoTags([]), [])
+})
 
 test('photo library filters use safe defaults for empty or invalid query parameters', () => {
   assert.deepEqual(readPhotoLibraryFilters(new URLSearchParams()), DEFAULT_PHOTO_LIBRARY_FILTERS)

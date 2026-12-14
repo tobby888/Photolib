@@ -125,6 +125,13 @@ public class IdpAuthController {
         return isEnabled() && idpOnlyLogin;
     }
 
+    /** 双登录只影响登录方式。接入统一认证后，成员资料和密码一律在认证中心维护。 */
+    public void requireLocalAccountManagement() {
+        if (isEnabled()) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "请在统一认证中心管理账号和密码");
+        }
+    }
+
     @GetMapping("/config")
     public ApiResponse<IdpConfigView> config() {
         boolean enabled = isEnabled();

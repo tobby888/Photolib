@@ -1,3 +1,4 @@
+import { usePageCommand } from './useDialogCommand'
 import {
   Alert, App, Button, Card, Checkbox, Col, Descriptions, Form, Input, Modal, Row, Select, Space,
   Tag, Typography,
@@ -106,6 +107,8 @@ export default function PermissionGroupsPanel() {
     form.setFieldsValue({ dataScope: 'CAMPUS', photoVisibility: 'SELF', mfaPolicy: 'OFF' })
     setGroupOpen(true)
   }
+
+  usePageCommand('createGroup', true, openCreate)
 
   const openEdit = (group: PermissionGroup) => {
     setEditing(group)
@@ -268,7 +271,7 @@ export default function PermissionGroupsPanel() {
       </DataState>
     </Card>
 
-    <Card title="账户权限组与校区授权" extra={<Space wrap>
+    <Card className="member-authorization" title="成员授权" extra={<Space wrap>
       <Select allowClear style={{ width: 220 }} placeholder="按权限组筛选账户"
         value={permissionGroupFilter}
         options={groupsState.data.map(group => ({ value: group.id, label: group.name }))}
@@ -279,7 +282,7 @@ export default function PermissionGroupsPanel() {
         }} />
     </Space>}>
       <Typography.Paragraph type="secondary">
-        校区范围账号可同时授权多个校区；全局权限组不使用校区授权。此处变更会在账号下一次请求时立即生效。
+        校区可多选，全局权限组无需选择。保存后下次请求生效。
       </Typography.Paragraph>
       <DataState loading={usersState.loading || campusesState.loading}
         error={usersState.error || campusesState.error} empty={!usersState.data.items.length}
@@ -287,7 +290,7 @@ export default function PermissionGroupsPanel() {
         emptyText={search || permissionGroupFilter ? '没有符合筛选条件的账号' : '还没有可授权的账号'}
         emptyHint={search || permissionGroupFilter
           ? '换个关键词，或清掉权限组筛选再看看。'
-          : '先在“账号管理”里创建成员账号，再回到这里分配权限组和校区。'}>
+          : '成员从统一认证中心同步后，即可分配权限组和校区。'}>
         <ContentFitTable rowKey="id" dataSource={usersState.data.items}
           pagination={serverTablePagination(userPaging, usersState.data.total,
             (page, pageSize) => setUserPaging(current => turnPage(current, page, pageSize)),

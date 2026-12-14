@@ -140,17 +140,13 @@ export default function DirectoryPage() {
     })
   }
 
-  const description = canManage
-    ? '按授权校区维护摄影人员通讯录，供上传拍摄者与工时人员选择。'
-    : '查看摄影人员通讯录。'
-
   const manageExtra = canManage
     ? <Button type="primary" size="large" icon={<PlusOutlined />}
         disabled={showCampusPicker && !selectedCampus} onClick={openCreate}>添加成员</Button>
     : undefined
 
   return <>
-    <PageTitle eyebrow="DIRECTORY" title="通讯录" description={description} extra={manageExtra} />
+    <PageTitle title="通讯录" extra={manageExtra} />
 
     <>
       <Card className="filter-card">
@@ -181,7 +177,7 @@ export default function DirectoryPage() {
       <Card>
         {showCampusPicker && !selectedCampus
           ? !searching
-            ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择校区查看通讯录，或直接输入姓名、学号在全部校区中搜索" />
+            ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择校区，或按姓名、学号搜索" />
             : <DataState loading={loading} error={error} empty={!globalHits.length} onRetry={reload}
                 emptyText="全部校区里都没有找到匹配的成员"
                 emptyHint="换个关键词试试，姓名和学号都支持只输入一部分。">

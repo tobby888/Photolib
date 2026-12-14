@@ -1,16 +1,17 @@
+import { useDialogCommand } from './useDialogCommand'
 import {
-  Alert, App as AntApp, Badge, Button, Dropdown, Grid, Layout, Menu, Popover, Progress, Result, Space, Typography,
+  Alert, App as AntApp, Badge, Button, Dropdown, Grid, Layout, Menu, Popover, Progress, Result, Space,
 } from 'antd'
 import {
   BarChartOutlined, BellOutlined, BookOutlined, CameraOutlined, CloudUploadOutlined, ContactsOutlined, ControlOutlined,
   FormOutlined,
-  DashboardOutlined, EnvironmentOutlined, FilePdfOutlined, FolderOutlined, KeyOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
+  AppstoreOutlined, DownOutlined, EnvironmentOutlined, FilePdfOutlined, FolderOutlined, KeyOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
   SafetyCertificateOutlined,
   MessageOutlined, ReadOutlined, StarOutlined, TeamOutlined, TrophyOutlined,
   UnorderedListOutlined, UserOutlined,
 } from '@ant-design/icons'
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './auth'
 import { NotFound } from './components'
 import { api } from './api'
@@ -25,6 +26,9 @@ import RouteErrorBoundary from './RouteErrorBoundary'
 import SiteFooter from './SiteFooter'
 import UserAvatar from './UserAvatar'
 import LiquidGlassSurface from './LiquidGlassSurface'
+import { LibrarySearch } from './PhotoSearch'
+import { Personalization, QuickAccessButton } from './Personalization'
+import { WorkspaceNav } from './workspaceNav'
 import SlidingNavStage from './SlidingNavIndicator'
 
 const LoginPage = lazy(() => import('./pages/LoginPage'))
@@ -89,7 +93,7 @@ function BrandCopy({ title, slogan }: Pick<BrandingSettings, 'title' | 'slogan'>
     let active = true
     const fitTitle = () => {
       titleElement.style.fontSize = ''
-      const availableWidth = Math.max(0, copy.clientWidth - 1)
+      const availableWidth = copy.clientWidth
       const requiredWidth = titleElement.scrollWidth
       const maximumFontSize = Number.parseFloat(window.getComputedStyle(titleElement).fontSize)
       if (!availableWidth || !requiredWidth || !maximumFontSize || requiredWidth <= availableWidth) return
@@ -282,12 +286,12 @@ function Shell() {
   const navigate = useNavigate()
   const location = useLocation()
   const screens = Grid.useBreakpoint()
-  const [collapsed, setCollapsed] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => window.innerWidth < 768)
   const branding = useBranding()
-  const [avatarSettingsOpen, setAvatarSettingsOpen] = useState(false)
-  const [shortcutSettingsOpen, setShortcutSettingsOpen] = useState(false)
+  const [avatarSettingsOpen, setAvatarSettingsOpen] = useDialogCommand('avatarSettings', !!user)
+  const [shortcutSettingsOpen, setShortcutSettingsOpen] = useDialogCommand('photoKeys', !!user)
   const [twoFactorOpen, setTwoFactorOpen] = useState(false)
-  const mobile = !screens.md
+  const mobile = screens.md === undefined ? window.innerWidth < 768 : !screens.md
   useEffect(() => {
     setCollapsed(mobile)
   }, [mobile])
@@ -297,44 +301,15 @@ function Shell() {
   const shellPollingEnabled = !!user && user.dataScope !== 'NONE'
   // 原「系统管理」已经搬进独立的管理员面板；图库这边只留入口（顶栏按钮 + 头像菜单）。
   const isAdmin = user?.permissionGroupCode === 'ADMIN'
-  const nav = useMemo(() => {
-    const common = [{ key: '/', icon: <DashboardOutlined />, label: '工作台' }]
-    if (canViewProjects(user)) common.push(
-      { key: '/projects', icon: <FolderOutlined />, label: '选题项目' })
-    if (hasPermission(user, 'REQUEST_VIEW')) common.push(
-      { key: '/requests', icon: <UnorderedListOutlined />, label: '图片需求' })
-    // 开放项目上传只看这一个权限：能交图报工时的成员不一定能浏览全部选题。
-    if (hasPermission(user, 'PROJECT_OPEN_UPLOAD')) common.push(
-      { key: '/open-project-upload', icon: <CloudUploadOutlined />, label: '开放项目上传' })
-    if (hasPermission(user, 'PHOTO_VIEW')) common.push(
-      { key: '/photos', icon: <CameraOutlined />, label: '图片库' },
-      { key: '/favorites', icon: <StarOutlined />, label: '收藏图片' })
-    if (hasAnyPermission(user, 'WORKLOG_SUBMIT', 'WORKLOG_CONFIRM', 'WORKLOG_EXPORT')) common.push(
-      { key: '/worklogs', icon: <BookOutlined />, label: '工时记录' })
-    if (hasAnyPermission(user, 'DIRECTORY_VIEW', 'DIRECTORY_MANAGE')) common.push(
-      { key: '/directory', icon: <ContactsOutlined />, label: '通讯录' })
-    // 好图精选的查看与下载不设限，所以入口对每个能进系统的账号都显示；
-    // 发布、删除和手动截止在页面内按 FEATURED_MANAGE 收起。
-    common.push({ key: '/featured', icon: <TrophyOutlined />, label: '好图精选' })
-    if (hasPermission(user, 'RECRUITMENT_VIEW')) common.push(
-      { key: '/recruitments', icon: <TeamOutlined />, label: '成员招募' })
-    // 三个问卷权限任一都能进：填写人看「发给我的」，发起人和看结果的人看「问卷管理」。
-    if (hasAnyPermission(user, 'SURVEY_ACCESS', 'SURVEY_CREATE', 'SURVEY_RESULT_VIEW')) common.push(
-      { key: '/surveys', icon: <FormOutlined />, label: '问卷' })
-    // 文档中心对每个能进系统的账号都显示，不按 DOC_MANAGE 收起：
-    // "需要登录才能看"的文档正是给普通成员准备的，按编辑权限藏入口
-    // 等于让唯一能看到它们的人找不到入口。编辑器在页面内按权限收起。
-    common.push({ key: '/documents', icon: <ReadOutlined />, label: '文档中心' })
-    // 教学资料和图片库同受众：能进图库就能看，所以入口跟着 PHOTO_VIEW 显示。
-    if (hasPermission(user, 'PHOTO_VIEW')) common.push(
-      { key: '/teaching', icon: <FilePdfOutlined />, label: '教学资料' })
-    common.push({ key: '/notifications', icon: <MessageOutlined />, label: '消息中心' })
-    if (hasPermission(user, 'STATISTICS_DOWNLOAD')) common.push(
-      { key: '/statistics', icon: <BarChartOutlined />, label: '数据统计' })
-    if (hasPermission(user, 'MANAGER_CAMPUS_ASSIGN')) common.push(
-      { key: '/manager-campuses', icon: <EnvironmentOutlined />, label: '负责人校区' })
-    return common
-  }, [user])
+  const sections = useContext(WorkspaceNav)
+  useEffect(() => {
+    if (!mobile || collapsed) return
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setCollapsed(true)
+    }
+    window.addEventListener('keydown', dismiss)
+    return () => window.removeEventListener('keydown', dismiss)
+  }, [mobile, collapsed])
 
   if (!user) return <Navigate to="/login" replace state={{ from: location }} />
   // 被强制两步验证却还没绑定：先去绑定，排在首次改密之前（后端在绑定前也不放行改密）。
@@ -362,9 +337,11 @@ function Shell() {
     : location.pathname.startsWith('/survey-responses/')
       ? '/surveys'
       : location.pathname === '/' ? '/' : `/${location.pathname.split('/')[1]}`
-  return <Layout className="app-shell">
+  const showSearch = !/^\/(photos|favorites)\/?$/.test(location.pathname)
+  return <Layout className="app-shell workspace">
     <div className="app-shell-ambient" aria-hidden="true" />
-    <Sider className="side-nav liquid-glass-host" width={236} collapsedWidth={mobile ? 0 : 72}
+    {mobile && !collapsed && <button type="button" className="nav-scrim" aria-label="关闭菜单" onClick={() => setCollapsed(true)} />}
+    <Sider className="side-nav liquid-glass-host" width={218} collapsedWidth={mobile ? 0 : 72}
       collapsed={collapsed} breakpoint="md" trigger={null} theme="light">
       <LiquidGlassSurface
         preset="sidebar"
@@ -372,23 +349,18 @@ function Shell() {
         refreshKey={collapsed ? 'collapsed' : 'expanded'}
         disabled={mobile}
       />
-      <div className="brand" data-liquid-ignore="" onClick={() => navigate('/')}>
+      <button type="button" className="brand" data-liquid-ignore="" aria-label={branding.title} title={branding.slogan}
+        onClick={() => { navigate('/'); if (mobile) setCollapsed(true) }}>
         <div className={`brand-mark ${(branding.displayIconType ?? branding.iconType) === 'custom' ? 'brand-mark-custom' : ''}`}>
           <BrandGlyph branding={branding} />
         </div>
         {!collapsed && <BrandCopy title={branding.title} slogan={branding.slogan} />}
-      </div>
+      </button>
       <div className="side-nav-scroll" data-liquid-ignore="">
-        {!collapsed && <Typography.Text className="nav-section">工作空间</Typography.Text>}
         <SlidingNavStage activeKey={selected} collapsed={collapsed} variant="light">
-          <Menu theme="light" mode="inline" selectedKeys={[selected]} items={nav}
+          <Menu theme="light" mode="inline" selectedKeys={[selected]} items={sections}
             onClick={({ key }) => { navigate(key); if (mobile) setCollapsed(true) }} />
         </SlidingNavStage>
-      </div>
-      <div className="side-foot" data-liquid-ignore="">
-        {!collapsed && <div className="storage-note">
-          <span>工作流</span><strong>拍摄 · 归档 · 采纳</strong>
-        </div>}
       </div>
     </Sider>
     <Layout className="app-shell-main">
@@ -400,15 +372,16 @@ function Shell() {
           disabled={mobile}
         />
         <div className="topbar-leading" data-liquid-ignore="">
-          <Button type="text" className="collapse-button"
+          <Button type="text" className="collapse-button" aria-label={collapsed ? '展开侧栏' : '收起侧栏'} aria-expanded={!collapsed}
             icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
             onClick={() => setCollapsed(!collapsed)} />
-          <div className="topbar-context">
-            <span>{branding.title} /</span>
-            <strong>{nav.find((item) => item.key === selected)?.label}</strong>
-          </div>
+          {mobile
+            ? <strong className="bar-brand">{branding.title}</strong>
+            : showSearch && <LibrarySearch key={location.pathname} mobile={false} />}
         </div>
         <div className="topbar-actions" data-liquid-ignore="">
+          {mobile && showSearch && <LibrarySearch key={location.pathname} mobile />}
+          <QuickAccessButton />
           {isAdmin && <Button className="admin-entry-button" icon={<ControlOutlined />}
             aria-label="进入管理员面板" onClick={() => navigate('/admin')}>
             {!mobile && '管理员面板'}
@@ -425,18 +398,17 @@ function Shell() {
             { key: 'logout', icon: <LogoutOutlined />, label: '退出登录', danger: true,
               onClick: async () => { await logout(); message.success('已安全退出'); navigate('/login') } },
             ] }}>
-            <Space className="user-menu">
-              <UserAvatar avatarUrl={user.avatarUrl} label={user.displayName}
-                style={{ background: '#edf3f0', color: '#28594f' }} />
-              {!mobile && <div><strong>{user.displayName}</strong><span>{user.permissionGroupName || user.role}</span></div>}
-            </Space>
+            <button type="button" className="user-menu" title={user.permissionGroupName || user.role} aria-label={`${user.displayName} 的账号菜单`}>
+              <UserAvatar avatarUrl={user.avatarUrl} label={user.displayName} />
+              {!mobile && <><strong>{user.displayName}</strong><DownOutlined /></>}
+            </button>
           </Dropdown>
         </div>
       </Header>
       <Content className="content">
         <PreviewGenerationBanner shellPollingEnabled={shellPollingEnabled} />
         <div className="route-stage" key={location.pathname}>
-          <RouteErrorBoundary><Suspense fallback={<div className="route-loading">正在整理工作台…</div>}><Routes>
+          <RouteErrorBoundary><Suspense fallback={<div className="route-loading">加载中…</div>}><Routes>
             <Route path="/" element={<DashboardPage />} />
             <Route path="/projects" element={canViewProjects(user) ? <ProjectsPage /> : <Navigate to="/" />} />
             <Route path="/projects/:projectId" element={canViewProjects(user) ? <ProjectDetailPage /> : <Navigate to="/" />} />
@@ -509,7 +481,49 @@ export default function App() {
   const { user, sessionVerified } = useAuth()
   const branding = useBranding()
   const location = useLocation()
-  return <Suspense fallback={<div className="route-loading">正在进入{branding.title}…</div>}><Routes>
+  const sections = useMemo(() => {
+    const common = [{ key: '/', icon: <AppstoreOutlined />, label: '工作台', section: '工作空间' }]
+    if (canViewProjects(user)) common.push(
+      { key: '/projects', icon: <FolderOutlined />, label: '选题项目', section: '工作空间' })
+    if (hasPermission(user, 'REQUEST_VIEW')) common.push(
+      { key: '/requests', icon: <UnorderedListOutlined />, label: '图片需求', section: '工作空间' })
+    // 开放项目上传只看这一个权限：能交图报工时的成员不一定能浏览全部选题。
+    if (hasPermission(user, 'PROJECT_OPEN_UPLOAD')) common.push(
+      { key: '/open-project-upload', icon: <CloudUploadOutlined />, label: '开放项目上传', section: '工作空间' })
+    if (hasPermission(user, 'PHOTO_VIEW')) common.push(
+      { key: '/photos', icon: <CameraOutlined />, label: '图片库', section: '影像' },
+      { key: '/favorites', icon: <StarOutlined />, label: '收藏图片', section: '影像' })
+    if (hasAnyPermission(user, 'WORKLOG_SUBMIT', 'WORKLOG_CONFIRM', 'WORKLOG_EXPORT')) common.push(
+      { key: '/worklogs', icon: <BookOutlined />, label: '工时记录', section: '工作空间' })
+    if (hasAnyPermission(user, 'DIRECTORY_VIEW', 'DIRECTORY_MANAGE')) common.push(
+      { key: '/directory', icon: <ContactsOutlined />, label: '通讯录', section: '团队' })
+    common.push({ key: '/notifications', icon: <MessageOutlined />, label: '消息中心', section: '团队' })
+    // 好图精选的查看与下载不设限，所以入口对每个能进系统的账号都显示；
+    // 发布、删除和手动截止在页面内按 FEATURED_MANAGE 收起。
+    common.push({ key: '/featured', icon: <TrophyOutlined />, label: '好图精选', section: '影像' })
+    if (hasPermission(user, 'RECRUITMENT_VIEW')) common.push(
+      { key: '/recruitments', icon: <TeamOutlined />, label: '成员招募', section: '团队' })
+    // 三个问卷权限任一都能进：填写人看「发给我的」，发起人和看结果的人看「问卷管理」。
+    if (hasAnyPermission(user, 'SURVEY_ACCESS', 'SURVEY_CREATE', 'SURVEY_RESULT_VIEW')) common.push(
+      { key: '/surveys', icon: <FormOutlined />, label: '问卷', section: '团队' })
+    // 文档中心对每个能进系统的账号都显示，不按 DOC_MANAGE 收起：
+    // "需要登录才能看"的文档正是给普通成员准备的，按编辑权限藏入口
+    // 等于让唯一能看到它们的人找不到入口。编辑器在页面内按权限收起。
+    common.push({ key: '/documents', icon: <ReadOutlined />, label: '文档中心', section: '资料' })
+    // 教学资料和图片库同受众：能进图库就能看，所以入口跟着 PHOTO_VIEW 显示。
+    if (hasPermission(user, 'PHOTO_VIEW')) common.push(
+      { key: '/teaching', icon: <FilePdfOutlined />, label: '教学资料', section: '资料' })
+    if (hasPermission(user, 'STATISTICS_DOWNLOAD')) common.push(
+      { key: '/statistics', icon: <BarChartOutlined />, label: '数据统计', section: '工作空间' })
+    if (hasPermission(user, 'MANAGER_CAMPUS_ASSIGN')) common.push(
+      { key: '/manager-campuses', icon: <EnvironmentOutlined />, label: '负责人校区', section: '团队' })
+    return ['工作空间', '影像', '团队', '资料'].map(label => ({
+      key: label, label, type: 'group' as const,
+      children: common.filter(item => item.section === label).map(({ key, icon, label }) => ({ key, icon, label })),
+    })).filter(group => group.children.length)
+  }, [user])
+  const storageKey = `photolib.appearance.v1.${user?.id ?? 'guest'}.${user?.permissionGroupCode ?? ''}`
+  return <WorkspaceNav value={sections}><Suspense fallback={<div className="route-loading">正在进入{branding.title}…</div>}><Routes>
     <Route path="/login" element={user ? <Navigate to={afterLoginRoute(user, location.state)} replace /> : <LoginPage />} />
     <Route path="/auth/callback" element={<IdpCallbackPage />} />
     {/* 注册页和报名页同理：只把后端确认过的成员弹回去，光看乐观读出的 `user` 会把访客也弹走。 */}
@@ -551,7 +565,9 @@ export default function App() {
     {/* 两步验证的绑定 / 建议页。去向判定在页面里，见 TwoFactorPage。 */}
     <Route path="/two-factor" element={!user ? <Navigate to="/login" replace /> : <TwoFactorPage />} />
     {/* 管理员面板：登录、两步验证、首次改密和「是不是系统管理员」的守卫都在 AdminShell 里。 */}
-    <Route path="/admin/*" element={<AdminShell />} />
-    <Route path="/*" element={<Shell />} />
-  </Routes></Suspense>
+    <Route element={<Personalization key={storageKey} storageKey={storageKey}><Outlet /></Personalization>}>
+      <Route path="/admin/*" element={<AdminShell />} />
+      <Route path="/*" element={<Shell />} />
+    </Route>
+  </Routes></Suspense></WorkspaceNav>
 }

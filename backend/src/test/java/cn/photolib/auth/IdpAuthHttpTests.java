@@ -3,6 +3,7 @@ package cn.photolib.auth;
 import cn.photolib.WebRoutingConfig;
 import cn.photolib.auth.mfa.MfaService;
 import cn.photolib.auth.mfa.WebAuthnSupport;
+import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.GlobalExceptionHandler;
 import cn.photolib.user.UserService;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +22,7 @@ import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -101,6 +103,8 @@ class IdpAuthHttpTests {
                 "https://auth.example.test", "", "photolib",
                 "example-photolib-idp-secret-for-test-only", "true");
         assertThat(enforced.isIdpOnlyLogin()).isTrue();
+        assertThatThrownBy(enforced::requireLocalAccountManagement)
+                .isInstanceOf(BusinessException.class);
 
         IdpAuthController dualLogin = new IdpAuthController(
                 authService, null, userService,
@@ -108,12 +112,15 @@ class IdpAuthHttpTests {
                 "example-photolib-idp-secret-for-test-only", "'false'");
         assertThat(dualLogin.isEnabled()).isTrue();
         assertThat(dualLogin.isIdpOnlyLogin()).isFalse();
+        assertThatThrownBy(dualLogin::requireLocalAccountManagement)
+                .isInstanceOf(BusinessException.class);
 
         IdpAuthController unconfigured = new IdpAuthController(
                 authService, null, userService,
                 "", "", "photolib", "", "true");
         assertThat(unconfigured.isEnabled()).isFalse();
         assertThat(unconfigured.isIdpOnlyLogin()).isFalse();
+        unconfigured.requireLocalAccountManagement();
     }
 
     @Test
