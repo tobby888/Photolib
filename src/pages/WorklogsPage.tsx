@@ -1,3 +1,4 @@
+import { useDialogCommand, usePageCommand } from '../useDialogCommand'
 import {
   App, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Segmented, Select, Space, Tag,
 } from 'antd'
@@ -82,7 +83,6 @@ export default function WorklogsPage() {
   const [form] = Form.useForm()
   // 管理员更正已报上来的工时（姓名、学号、日期、时长、说明），后端只放行权限组 ADMIN。
   const [correcting, setCorrecting] = useState<Worklog | null>(null)
-  const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
@@ -129,7 +129,9 @@ export default function WorklogsPage() {
   }
   const reviewer = hasPermission(user, 'WORKLOG_CONFIRM')
   const canExport = hasPermission(user, 'WORKLOG_EXPORT')
+  usePageCommand('exportWorklog', canExport, () => setExportOpen(true))
   const canSubmit = hasPermission(user, 'WORKLOG_SUBMIT')
+  const [open, setOpen] = useDialogCommand('submitWorklog', canSubmit)
   const canSubmitAny = hasPermission(user, 'WORKLOG_SUBMIT_ANY')
   const isAdmin = user?.permissionGroupCode === 'ADMIN'
   // /projects 要选题查看权限；没有的人（只管报工时的账号）就不显示选题下拉，免得一打开就报错。
@@ -383,9 +385,7 @@ export default function WorklogsPage() {
 
   return <>
     <PageTitle
-      eyebrow="WORKLOGS"
       title="工时记录"
-      description={canSubmit && !reviewer ? '记录每一次拍摄与修图投入。' : '审核成员工时，让每份投入都有迹可循。'}
       extra={<Space>
         {canExport && (
           <Button size="large" icon={<DownloadOutlined />} loading={exporting} onClick={() => setExportOpen(true)}>

@@ -110,6 +110,7 @@ public class AccessTokenFilter extends OncePerRequestFilter {
 
     private boolean isAllowedBeforePasswordChange(String path) {
         return path.equals("/api/v1/auth/me")
+                || path.equals("/api/v1/auth/idp/config")
                 || path.equals("/api/v1/auth/initial-password")
                 || path.equals("/api/v1/auth/logout")
                 || isMfaSelfService(path)
@@ -140,6 +141,7 @@ public class AccessTokenFilter extends OncePerRequestFilter {
 
     private boolean isAllowedWithoutSystemAccess(String path) {
         return path.equals("/api/v1/auth/me")
+                || path.equals("/api/v1/auth/idp/config")
                 || path.equals("/api/v1/auth/initial-password")
                 || path.equals("/api/v1/auth/password")
                 || path.equals("/api/v1/auth/logout")

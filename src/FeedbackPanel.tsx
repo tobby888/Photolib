@@ -1,3 +1,4 @@
+import { useDialogCommand } from './useDialogCommand'
 import { App, Button, Input, List, Modal, Radio, Select, Space, Tag, Typography } from 'antd'
 import { MessageOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
@@ -25,7 +26,7 @@ export default function FeedbackPanel() {
   const isAdmin = user?.permissionGroupCode === 'ADMIN'
   const [status, setStatus] = useState<FeedbackStatus | ''>('')
   const [page, setPage] = useState(1)
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useDialogCommand('createFeedback', true)
   const [submitting, setSubmitting] = useState(false)
   const [title, setTitle] = useState('')
   const [category, setCategory] = useState<FeedbackCategory>('ISSUE')

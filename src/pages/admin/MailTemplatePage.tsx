@@ -1,3 +1,4 @@
+import { useRouteTab } from '../../useDialogCommand'
 import { Segmented, Space, Tabs } from 'antd'
 import { useState } from 'react'
 import NotificationMailEditor from './NotificationMailEditor'
@@ -15,7 +16,8 @@ export default function MailTemplatePage() {
   const [layoutRevision, setLayoutRevision] = useState(0)
   const [smtpRevision, setSmtpRevision] = useState(0)
 
-  return <Tabs items={[
+  const [tab, setTab] = useRouteTab(['smtp', 'layout', 'content'])
+  return <Tabs activeKey={tab} onChange={setTab} items={[
     { key: 'smtp', label: '发信邮箱', children: <SmtpAccountsPanel onChanged={() => setSmtpRevision(revision => revision + 1)} /> },
     { key: 'layout', label: '公共模板', children: <NotificationMailEditor smtpRevision={smtpRevision}
       onLayoutSaved={() => setLayoutRevision(revision => revision + 1)} /> },

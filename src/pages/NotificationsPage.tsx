@@ -1,4 +1,5 @@
-import { App, Badge, Button, Card, Form, Input, List, Modal, Radio, Select, Space, Tabs, Typography } from 'antd'
+import { useDialogCommand, useRouteTab } from '../useDialogCommand'
+import { App, Badge, Button, Card, Form, Input, Modal, Radio, Select, Tabs, Typography } from 'antd'
 import { NotificationOutlined, SendOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { useState } from 'react'
@@ -20,8 +21,8 @@ export default function NotificationsPage() {
   const { message } = App.useApp()
   const navigate = useNavigate()
   const canSend = hasPermission(user, 'MESSAGE_SEND')
-  const [tab, setTab] = useState('messages')
-  const [open, setOpen] = useState(false)
+  const [tab, setTab] = useRouteTab(['messages', 'feedback'])
+  const [open, setOpen] = useDialogCommand('sendMessage', canSend)
   const [sending, setSending] = useState(false)
   const [broadcast, setBroadcast] = useState(true)
   const [contentHtml, setContentHtml] = useState('')
@@ -69,7 +70,7 @@ export default function NotificationsPage() {
     }
   }
   return <>
-    <PageTitle eyebrow="MESSAGE CENTER" title="消息中心" description="查看工作通知与管理消息，提交网站问题反馈。" />
+    <PageTitle title="消息中心" />
     <Card>
       <Tabs activeKey={tab} onChange={setTab} items={[
         {
@@ -78,22 +79,22 @@ export default function NotificationsPage() {
               <Button type="primary" icon={<SendOutlined />} onClick={() => setOpen(true)}>发送消息</Button>
             </div>}
             <DataState loading={loading} error={error} empty={!data.length} onRetry={reload}
-              emptyText="还没有收到消息"
-              emptyHint="需求发布、工时审核这些事发生时，通知会送到这里。">
-              <List dataSource={data} renderItem={(item) =>
-                <List.Item className="message-list-item" onClick={() => void openNotification(item)}>
+              emptyText="暂无消息">
+              {data.map(item =>
+                <button type="button" className="message-list-item" key={item.id} onClick={() => void openNotification(item)}>
                   <Badge dot={!item.readAt} offset={[-3, 4]}>
-                    <div className="message-list-icon"><NotificationOutlined /></div>
+                    <span className="message-list-icon"><NotificationOutlined /></span>
                   </Badge>
-                  <div className="message-list-main">
-                    <Space><Typography.Text strong={!item.readAt}>{item.title}</Typography.Text>
+                  <span className="message-list-main">
+                    <span className="message-list-title">
+                      <Typography.Text strong={!item.readAt}>{item.title}</Typography.Text>
                       {(item.eventType === 'BROADCAST_MESSAGE' || item.eventType === 'DIRECT_MESSAGE') &&
                         <Typography.Text type="secondary">管理消息</Typography.Text>}
-                    </Space>
-                    <Typography.Paragraph type="secondary" ellipsis={{ rows: 1 }}>{item.content}</Typography.Paragraph>
-                    <Typography.Text type="secondary">{dayjs(item.createdAt).format('YYYY-MM-DD HH:mm')}</Typography.Text>
-                  </div>
-                </List.Item>} />
+                      <time dateTime={item.createdAt}>{dayjs(item.createdAt).format('YYYY-MM-DD HH:mm')}</time>
+                    </span>
+                    <Typography.Text type="secondary" ellipsis>{item.content}</Typography.Text>
+                  </span>
+                </button>)}
             </DataState>
           </>,
         },

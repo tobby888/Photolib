@@ -381,6 +381,30 @@ class PhotoServiceTests {
     }
 
     @Test
+    void keywordMatchesFileAndPhotographerSnapshotWithinTheFilteredLibrary() {
+        jdbc.sql("""
+                INSERT INTO photo
+                    (id, title, stored_file_name, photographer_student_id, photographer_name,
+                     uploaded_by, campus_id, taken_at, tags_json, size, content_type, object_key, sha256, status)
+                VALUES
+                    (1791, '湖上晨雾', 'DSC_8091.jpg', '20260981', '顾渔舟',
+                     :adminId, :campusId, NOW(), '["湖岸"]', 1000, 'image/jpeg', 'photos/1791.jpg', :sha1, 'AVAILABLE'),
+                    (1792, '夜景', 'DSCX8091.jpg', '20260981', '顾渔舟',
+                     :adminId, :campusId, NOW(), '["星空"]', 1000, 'image/jpeg', 'photos/1792.jpg', :sha2, 'AVAILABLE')
+                """)
+                .param("adminId", adminUser.id()).param("campusId", testCampus.getId())
+                .param("sha1", "a".repeat(64)).param("sha2", "b".repeat(64)).update();
+        for (String word : List.of("晨雾", "DSC_8091", "湖岸", "顾渔", "20260981")) {
+            var result = photoService.list(1, 1, word, null, null, null, null,
+                    null, null, null, false, false, false, List.of(), adminUser);
+            assertThat(result.total()).as(word).isEqualTo(word.equals("顾渔") || word.equals("20260981") ? 2 : 1);
+            var filtered = photoService.list(1, 1, word, null, null, null, null,
+                    null, null, null, false, false, false, List.of("湖岸"), adminUser);
+            assertThat(filtered.items()).extracting(PhotoService.PhotoView::id).containsExactly(1791L);
+        }
+    }
+
+    @Test
     void listPhotos_byTags_shouldRequireAllTagsExactly() {
         jdbc.sql("""
                 INSERT INTO photo

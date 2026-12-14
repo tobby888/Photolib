@@ -1,3 +1,4 @@
+import { useDialogCommand } from '../useDialogCommand'
 import {
   DeleteOutlined, DownloadOutlined, EditOutlined, FilePdfOutlined, FilePptOutlined, FileWordOutlined,
   PlusOutlined, ReloadOutlined, SearchOutlined, SwapOutlined, TagsOutlined, UploadOutlined,
@@ -167,7 +168,7 @@ export default function TeachingPage() {
   // 上传 / 换文件时的进度；null 表示当前没有文件在传。
   const [uploadPercent, setUploadPercent] = useState<number | null>(null)
 
-  const [uploadOpen, setUploadOpen] = useState(false)
+  const [uploadOpen, setUploadOpen] = useDialogCommand('uploadTeaching', canManage)
   const [uploadFile, setUploadFile] = useState<File | null>(null)
   const [uploadForm] = Form.useForm<MaterialFormValues>()
 
@@ -177,7 +178,7 @@ export default function TeachingPage() {
   const [replaceTarget, setReplaceTarget] = useState<TeachingMaterial | null>(null)
   const [replaceFile, setReplaceFile] = useState<File | null>(null)
 
-  const [renameOpen, setRenameOpen] = useState(false)
+  const [renameOpen, setRenameOpen] = useDialogCommand('renameCategory', canManage)
   const [renameForm] = Form.useForm<{ from: string; to: string }>()
 
   const list = useLoad(
@@ -367,9 +368,6 @@ export default function TeachingPage() {
     <div className="documents-toolbar">
       <div>
         <Typography.Title level={4} style={{ margin: 0 }}>教学资料</Typography.Title>
-        <Typography.Text type="secondary">
-        教学文件，摄影分享与后期工具
-        </Typography.Text>
       </div>
       {canManage && <Space>
         <Button icon={<TagsOutlined />} onClick={() => setRenameOpen(true)}>重命名分类</Button>
@@ -379,7 +377,7 @@ export default function TeachingPage() {
 
     <div className="teaching-body">
       <Card className="teaching-sidebar" size="small">
-        <Space direction="vertical" style={{ width: '100%' }} size="small">
+        <Space orientation="vertical" style={{ width: '100%' }} size="small">
           <Input allowClear prefix={<SearchOutlined />} placeholder="按标题或简介搜索"
             value={keyword} onChange={event => setKeyword(event.target.value)} />
           <Select allowClear style={{ width: '100%' }} placeholder="按分类筛选"
@@ -443,14 +441,14 @@ export default function TeachingPage() {
           {selected.description && <Typography.Paragraph type="secondary">
             {selected.description}</Typography.Paragraph>}
           <FilePreview material={selected} onDownload={() => void download(selected)} />
-        </> : (!list.loading && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description="从左边选一份资料开始阅读" />)}
+        </> : (!list.loading && !!list.data.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description="请选择资料" />)}
       </div>
     </div>
 
     {/* 传大文件可能要好几分钟：传的过程中不让关弹窗，否则进度条没了请求却还在跑。 */}
     <Modal open={uploadOpen} title="上传教学资料" okText="发布" confirmLoading={submitting}
-      closable={uploadPercent === null} maskClosable={uploadPercent === null} keyboard={uploadPercent === null}
+      closable={uploadPercent === null} mask={{ closable: uploadPercent === null }} keyboard={uploadPercent === null}
       cancelButtonProps={{ disabled: uploadPercent !== null }}
       onOk={() => void submitUpload()}
       onCancel={() => { setUploadOpen(false); setUploadFile(null); uploadForm.resetFields() }}>
@@ -469,7 +467,7 @@ export default function TeachingPage() {
     </Modal>
 
     <Modal open={!!replaceTarget} title="替换文件" okText="替换" confirmLoading={submitting}
-      closable={uploadPercent === null} maskClosable={uploadPercent === null} keyboard={uploadPercent === null}
+      closable={uploadPercent === null} mask={{ closable: uploadPercent === null }} keyboard={uploadPercent === null}
       cancelButtonProps={{ disabled: uploadPercent !== null }}
       onOk={() => void submitReplace()}
       onCancel={() => { setReplaceTarget(null); setReplaceFile(null) }}>

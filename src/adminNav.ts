@@ -24,9 +24,9 @@ export const ADMIN_SECTIONS: readonly AdminSection[] = [
   { key: 'branding', label: '面板品牌', group: '站点外观', description: '品牌名称、Slogan、图标与定时图标。' },
   { key: 'site', label: '页面定制', group: '站点外观', description: '登录页文案、全站页脚与缺图占位图。' },
   { key: 'mail-template', label: '邮件模板', group: '站点外观', description: '管理发信邮箱（支持多邮箱按顺序故障顺延）、公共邮件版式，以及工时通知与清算单的主题和正文。' },
-  { key: 'users', label: '账号管理', group: '成员与权限', description: '创建、停用、重置和删除成员账号。' },
-  { key: 'registration-codes', label: '注册码', group: '成员与权限', description: '生成注册码，让同学自助申请账号。' },
-  { key: 'registration-review', label: '注册审核', group: '成员与权限', description: '审核持注册码提交的注册申请。' },
+  { key: 'users', label: '成员列表', group: '成员与权限', description: '查看统一认证中心同步的成员。' },
+  { key: 'registration-codes', label: '注册码', group: '成员与权限', description: '注册码已迁至统一认证中心。' },
+  { key: 'registration-review', label: '注册审核', group: '成员与权限', description: '注册审核已迁至统一认证中心。' },
   { key: 'permissions', label: '权限管理', group: '成员与权限', description: '权限组、数据范围与图库可见范围。' },
   { key: 'campuses', label: '校区管理', group: '成员与权限', description: '校区资源与启用状态。' },
   { key: 'two-factor', label: '两步验证', group: '安全与运维', description: '全站两步验证开关与各组策略。' },
@@ -36,6 +36,9 @@ export const ADMIN_SECTIONS: readonly AdminSection[] = [
   { key: 'upload-limits', label: '上传限额', group: '安全与运维', description: '各类上传的大小与数量上限。' },
   { key: 'oss-consistency', label: 'OSS 文件核对', group: '安全与运维', description: '核对图库记录与对象存储中的实际文件；核对结果持久缓存，复查间隔内不重复发起计费的 HEAD 请求。另可修正迁移图片的占位学号（legacy-photo）。' },
 ]
+
+// 旧通知与书签仍能打开迁移说明，站内菜单、搜索和快捷入口只列出本地页面。
+export const ADMIN_PAGES = ADMIN_SECTIONS.filter(item => !['registration-codes', 'registration-review'].includes(item.key))
 
 export const ADMIN_GROUPS: readonly AdminSectionGroup[] = ['概览', '站点外观', '成员与权限', '安全与运维']
 

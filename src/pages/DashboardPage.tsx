@@ -1,118 +1,165 @@
-import { Button, Card, Col, List, Progress, Row, Space, Statistic, Typography } from 'antd'
+import { Button } from 'antd'
 import {
-  ArrowRightOutlined, CameraOutlined, CheckCircleOutlined, ClockCircleOutlined,
-  FolderOutlined, PlusOutlined,
+  ArrowRightOutlined, CalendarOutlined, CameraOutlined, CloudUploadOutlined, FolderOpenOutlined,
+  LeftOutlined, PictureOutlined, PlusOutlined, RightOutlined,
 } from '@ant-design/icons'
-import { useNavigate } from 'react-router-dom'
+import { useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { useAuth } from '../auth'
 import { api, emptyPage } from '../api'
 import type { PageData, Photo, PhotoRequest, Project } from '../types'
-import { DataState, StatusTag } from '../components'
+import { DataState, statusText } from '../components'
 import { useLoad, useRefreshOnResume } from '../hooks'
 import { canViewProjects, hasPermission } from '../permissions'
 import { PreviewPhotoImg } from '../PreviewPhoto'
+import { pickPlaceholderImage, usePlaceholderImages } from '../photoPlaceholder'
 import { refreshPhotoPreviewUrl } from '../previewRefresh'
+import './dashboard.css'
 
-const requestProgress: Record<PhotoRequest['status'], number> = {
-  DRAFT: 10, PUBLISHED: 20, ACCEPTED: 45, SUBMITTED: 80, COMPLETED: 100, CANCELLED: 0,
+function RecentPhotos({ photos, total }: { photos: Photo[]; total: number }) {
+  const placeholders = usePlaceholderImages()
+  const [selection, setSelection] = useState<string>()
+  const index = Math.max(0, photos.findIndex(photo => photo.id === selection))
+  const current = photos[index]
+  const move = (step: number) => setSelection(photos[(index + step + photos.length) % photos.length].id)
+  const image = (photo: Photo) => photo.thumbnailUrl
+    ? <PreviewPhotoImg src={photo.thumbnailUrl} alt="" loading="eager"
+        fallback={pickPlaceholderImage(placeholders, photo.id)} refresh={() => refreshPhotoPreviewUrl(photo.id)} />
+    : <CameraOutlined />
+  if (!current) return <div className="desk-empty"><PictureOutlined />暂无入库图片<Link to="/photos">打开图片库</Link></div>
+
+  return <section className="desk-viewer" aria-label="最近入库" onKeyDown={event => {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      move(event.key === 'ArrowLeft' ? -1 : 1)
+    }
+  }}>
+    <div className="desk-stage">
+      <Link className="desk-cover" to={`/photos/${current.id}`} aria-label={`查看图片：${current.title}`}>
+        {image(current)}
+        <span className="desk-caption" aria-live="polite">
+          <strong>{current.title || '未命名图片'}</strong>
+          <span>{[current.photographerName, current.takenAt && dayjs(current.takenAt).format('YYYY.MM.DD')].filter(Boolean).join('  ·  ')}</span>
+        </span>
+      </Link>
+      <Link className="desk-library" to="/photos" title={`图片库 · ${total} 张`}>
+        <PictureOutlined /> 最近入库 <ArrowRightOutlined />
+      </Link>
+      {photos.length > 1 && <div className="desk-paging">
+        <span>{String(index + 1).padStart(2, '0')} / {String(photos.length).padStart(2, '0')}</span>
+        <button aria-label="上一张" onClick={() => move(-1)}><LeftOutlined /></button>
+        <button aria-label="下一张" onClick={() => move(1)}><RightOutlined /></button>
+      </div>}
+    </div>
+    {photos.length > 1 && <div className="desk-strip">
+      {photos.map(photo => <button key={photo.id} aria-label={`预览：${photo.title}`} title={photo.title}
+        aria-pressed={photo.id === current.id} onClick={() => setSelection(photo.id)}>{image(photo)}</button>)}
+    </div>}
+  </section>
+}
+
+function Schedule({ requests, projects, campusScoped }: {
+  requests: PhotoRequest[]; projects: Project[]; campusScoped: boolean
+}) {
+  const today = dayjs()
+  const deadlines = requests
+    .filter(item => ['PUBLISHED', 'ACCEPTED', 'SUBMITTED'].includes(item.status))
+    .sort((a, b) => {
+      const first = dayjs(a.deadline)
+      const second = dayjs(b.deadline)
+      // 已过截止时间的记录排在未截止任务之后，避免挤掉临近交付的需求。
+      if (first.isBefore(today) !== second.isBefore(today)) return first.isBefore(today) ? 1 : -1
+      return first.isBefore(today) ? second.diff(first) : first.diff(second)
+    })
+    .slice(0, 5)
+  return <section className="desk-schedule">
+    <div className="desk-section-title">
+      <h2>近期需求</h2>
+      <Link to="/requests">全部需求 <ArrowRightOutlined /></Link>
+    </div>
+    {deadlines.length ? <div className="desk-events">{deadlines.map(item => {
+      const due = dayjs(item.deadline)
+      const day = due.startOf('day').diff(today.startOf('day'), 'day')
+      const project = projects.find(project => project.id === item.projectId)
+      const path = campusScoped && item.status === 'PUBLISHED' ? '/requests' : `/requests/${item.id}`
+      return <Link to={path} key={item.id} className="desk-event" title={`${item.title} · ${due.format('YYYY-MM-DD HH:mm')} 截止`}>
+        <time dateTime={item.deadline} className={day === 0 ? 'is-today' : ''}>
+          <strong>{due.format('DD')}</strong>
+          {day === 0 ? '今天' : day === 1 ? '明天' : due.format('M 月')}
+        </time>
+        <span className="desk-event-copy">
+          <strong>{item.title}</strong>
+          <span>{due.format('HH:mm')} {due.isBefore(today) ? '已截止' : '截止'}{project && ` · ${project.title}`}</span>
+        </span>
+        <span className="desk-status" data-status={item.status}>{statusText(item.status)}</span>
+      </Link>
+    })}</div> : <div className="desk-empty"><CalendarOutlined />暂无待处理需求</div>}
+  </section>
 }
 
 export default function DashboardPage() {
   const { user } = useAuth()
   const navigate = useNavigate()
-  const { data, loading, error, reload, refresh } = useLoad(async () => {
-    const [projects, requests, photos] = await Promise.all([
-      canViewProjects(user) ? api<PageData<Project>>({ url: '/projects', params: { page: 1, pageSize: 8 } }).catch(() => emptyPage<Project>()) : emptyPage<Project>(),
-      hasPermission(user, 'REQUEST_VIEW') ? api<PageData<PhotoRequest>>({ url: '/requests', params: { page: 1, pageSize: 8 } }).catch(() => emptyPage<PhotoRequest>()) : emptyPage<PhotoRequest>(),
-      hasPermission(user, 'PHOTO_VIEW') ? api<PageData<Photo>>({ url: '/photos', params: { page: 1, pageSize: 8, status: 'AVAILABLE' } }).catch(() => emptyPage<Photo>()) : emptyPage<Photo>(),
-    ])
-    return { projects, requests, photos }
-  }, {
-    projects: emptyPage<Project>(), requests: emptyPage<PhotoRequest>(), photos: emptyPage<Photo>(),
-  }, [user?.permissionGroupId])
-  useRefreshOnResume(refresh)
+  const showPhotos = hasPermission(user, 'PHOTO_VIEW')
+  const showProjects = canViewProjects(user)
+  const showRequests = hasPermission(user, 'REQUEST_VIEW')
+  const photos = useLoad(() => showPhotos
+    ? api<PageData<Photo>>({ url: '/photos', params: { page: 1, pageSize: 8, status: 'AVAILABLE' } })
+    : Promise.resolve(emptyPage<Photo>()), emptyPage<Photo>(), [user?.id, showPhotos])
+  useRefreshOnResume(photos.refresh)
+  const projects = useLoad(() => showProjects
+    ? api<PageData<Project>>({ url: '/projects', params: { page: 1, pageSize: 8, status: 'ACTIVE' } })
+    : Promise.resolve(emptyPage<Project>()), emptyPage<Project>(), [user?.id, showProjects])
+  const requests = useLoad(() => showRequests
+    ? api<PageData<PhotoRequest>>({ url: '/requests', params: { page: 1, pageSize: 20 } })
+    : Promise.resolve(emptyPage<PhotoRequest>()), emptyPage<PhotoRequest>(), [user?.id, showRequests])
 
-  const active = data.projects.items.filter((item) => item.status === 'ACTIVE').length
-  const pending = data.requests.items.filter((item) => ['PUBLISHED', 'ACCEPTED'].includes(item.status)).length
-  const completed = data.requests.items.filter((item) => item.status === 'COMPLETED').length
-  const nearDeadlines = data.requests.items
-    .filter((item) => item.status !== 'COMPLETED' && item.status !== 'CANCELLED')
-    .sort((a, b) => dayjs(a.deadline).valueOf() - dayjs(b.deadline).valueOf())
-    .slice(0, 4)
-
-  return <>
-    <section className="dashboard-header">
-      <div>
-        <Typography.Text className="eyebrow">{dayjs().format('YYYY 年 M 月 D 日 · dddd')}</Typography.Text>
-        <Typography.Title level={1}>欢迎回来，{user?.displayName}</Typography.Title>
-        <Typography.Paragraph>当前权限组：{user?.permissionGroupName || '未命名权限组'}。让我们一起记录每个精彩瞬间，用影像讲述校园故事。</Typography.Paragraph>
+  return <div className="desk">
+    <header className="desk-title">
+      <div><h1>工作台</h1><span>{dayjs().format('M月D日')} · {new Intl.DateTimeFormat('zh-CN', { weekday: 'long' }).format(new Date())}</span></div>
+      <div className="desk-actions">
+        {showProjects && hasPermission(user, 'PROJECT_CREATE') &&
+          <Button icon={<PlusOutlined />} title="新建项目" aria-label="新建项目" onClick={() => navigate('/projects', { state: { createProject: true } })}>新建项目</Button>}
+        {showPhotos && hasPermission(user, 'PHOTO_UPLOAD') &&
+          <Button type="primary" icon={<CloudUploadOutlined />} onClick={() => navigate('/photos', { state: { upload: true } })}>上传图片</Button>}
       </div>
-      <Space wrap>
-        {hasPermission(user, 'PROJECT_CREATE') &&
-          <Button type="primary" size="large" icon={<PlusOutlined />} onClick={() => navigate('/projects')}>新建项目</Button>}
-        {hasPermission(user, 'PHOTO_UPLOAD') &&
-          <Button size="large" icon={<CameraOutlined />} onClick={() => navigate('/photos')}>上传图片</Button>}
-      </Space>
-    </section>
-
-    <DataState loading={loading} error={error} onRetry={reload}>
-      <Row className="studio-metrics">
-        <Col xs={12} md={12} xl={6}><Statistic title="进行中项目" value={active} prefix={<FolderOutlined />} suffix={<small>个</small>} /></Col>
-        <Col xs={12} md={12} xl={6}><Statistic title="待处理需求" value={pending} prefix={<CheckCircleOutlined />} suffix={<small>项</small>} /></Col>
-        <Col xs={12} md={12} xl={6}><Statistic title="图库资产" value={data.photos.total} prefix={<CameraOutlined />} suffix={<small>张</small>} /></Col>
-        <Col xs={12} md={12} xl={6}><Statistic title="近期交付" value={completed} prefix={<ClockCircleOutlined />} suffix={<small>项</small>} /></Col>
-      </Row>
-
-      <Row gutter={[18, 18]} className="gallery-dashboard">
-        <Col xs={24} xl={16}>
-          <Card className="recent-gallery" title="最近入库"
-            extra={<Button type="link" onClick={() => navigate('/photos')}>查看全部 <ArrowRightOutlined /></Button>}>
-            {data.photos.items.length ? <div className="contact-sheet">
-              {data.photos.items.slice(0, 8).map((photo) =>
-                <button key={photo.id} className="contact-frame" onClick={() => navigate('/photos')} aria-label={`查看图片：${photo.title}`}>
-                  {photo.thumbnailUrl
-                    ? <PreviewPhotoImg
-                        src={photo.thumbnailUrl} alt={photo.title}
-                        refresh={() => refreshPhotoPreviewUrl(photo.id)} />
-                    : <div className="contact-placeholder"><CameraOutlined /><span>{photo.title || '未命名图片'}</span></div>}
-                  <span className="contact-caption">{photo.title || '未命名图片'}</span>
-                </button>)}
-            </div> : <div className="gallery-empty">
-              <CameraOutlined />
-              <strong>图库等待第一组作品</strong>
-              <span>上传图片后，最新素材会在这里形成工作联系表。</span>
-              <Button type="primary" onClick={() => navigate('/photos')}>前往图片库</Button>
-            </div>}
-          </Card>
-
-        </Col>
-
-        <Col xs={24} xl={8}>
-          <Card className="deadline-card" title="即将截止"
-            extra={<Button type="link" onClick={() => navigate('/requests')}>查看全部 <ArrowRightOutlined /></Button>}>
-            <List dataSource={nearDeadlines} locale={{ emptyText: '近期没有截止任务' }}
-              renderItem={(item) => <List.Item className="deadline-item" onClick={() => navigate('/requests')}>
-                <div className="deadline-date"><strong>{dayjs(item.deadline).format('DD')}</strong><span>{dayjs(item.deadline).format('MM 月')}</span></div>
-                <div><Typography.Text strong>{item.title}</Typography.Text><Typography.Text type="secondary">剩余 {Math.max(0, dayjs(item.deadline).diff(dayjs(), 'day'))} 天</Typography.Text></div>
-              </List.Item>} />
-          </Card>
-
-          <Card className="work-queue" title="我的待办"
-            extra={<Button type="link" onClick={() => navigate('/requests')}>查看全部 <ArrowRightOutlined /></Button>}>
-            <List dataSource={data.requests.items.slice(0, 5)} locale={{ emptyText: '暂无待处理任务' }}
-              renderItem={(item) => <List.Item className="queue-item" onClick={() => navigate('/requests')}>
-                <div className="queue-type"><CameraOutlined /></div>
-                <div className="queue-copy">
-                  <Space wrap><Typography.Text strong>{item.title}</Typography.Text><StatusTag value={item.status} /></Space>
-                  <Typography.Text type="secondary">{dayjs(item.deadline).format('M 月 D 日 HH:mm')} 截止</Typography.Text>
-                </div>
-                <Progress percent={requestProgress[item.status]} showInfo={false} size="small"
-                  strokeColor="var(--v2-accent)" />
-              </List.Item>} />
-          </Card>
-        </Col>
-      </Row>
-    </DataState>
-  </>
+    </header>
+    {(showPhotos || showRequests) && <div className={showPhotos && showRequests ? 'desk-grid' : 'desk-grid single'}>
+      {showPhotos && <DataState loading={photos.loading} error={photos.error} onRetry={photos.reload}>
+        <RecentPhotos photos={photos.data.items} total={photos.data.total} />
+      </DataState>}
+      {showRequests && <DataState loading={requests.loading} error={requests.error} onRetry={requests.reload}>
+        <Schedule requests={requests.data.items} projects={projects.data.items} campusScoped={user?.dataScope === 'CAMPUS'} />
+      </DataState>}
+    </div>}
+    {showProjects && <section>
+      <div className="desk-section-title">
+        <h2>进行中项目 {!projects.loading && !projects.error && <span>{projects.data.total}</span>}</h2>
+        <Link to="/projects">全部项目 <ArrowRightOutlined /></Link>
+      </div>
+      <DataState loading={projects.loading} error={projects.error} onRetry={projects.reload}
+        empty={!projects.data.items.length} emptyText="暂无进行中的项目">
+        <div className="desk-projects">
+          {projects.data.items.slice(0, 3).map(project => {
+            const cover = photos.data.items.find(photo => photo.thumbnailUrl &&
+              (photo.projectId === project.id || photo.relatedProjectIds?.includes(project.id)))
+            return <Link key={project.id} className="desk-project" to={`/projects/${project.id}`}>
+              <span className="desk-project-art">{cover?.thumbnailUrl ?
+                <PreviewPhotoImg src={cover.thumbnailUrl} alt="" refresh={() => refreshPhotoPreviewUrl(cover.id)} />
+                : <FolderOpenOutlined />}</span>
+              <span><strong title={project.title}>{project.title}</strong>
+                <span>{project.photoCount ?? 0} 张图片 · {project.requestCount ?? 0} 项需求</span></span>
+              <RightOutlined />
+            </Link>
+          })}
+        </div>
+      </DataState>
+    </section>}
+    {!showProjects && !showPhotos && !showRequests && <div className="desk-projects">
+      <Link className="desk-project" to="/featured">好图精选 <RightOutlined /></Link>
+      <Link className="desk-project" to="/documents">文档中心 <RightOutlined /></Link>
+      <Link className="desk-project" to="/notifications">消息中心 <RightOutlined /></Link>
+    </div>}
+  </div>
 }

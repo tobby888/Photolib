@@ -57,9 +57,8 @@ export default function ManagerCampusesPage() {
 
   return <>
     <PageTitle
-      eyebrow="CAMPUS ASSIGNMENT"
       title="负责人校区"
-      description="为校区负责人指定或修改负责校区。修改后，负责人的项目、需求、图库和通讯录权限将按新校区生效。"
+      description="校区变更会同步影响项目、需求、图库和通讯录权限。"
     />
     <Card>
       <div className="tab-toolbar">

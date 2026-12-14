@@ -10,13 +10,6 @@ export const AUTHORIZATION_ACTION_MIN_WIDTH = calculateActionColumnWidth([[
   { label: '保存授权', icon: true },
 ]])
 
-export const USER_ACTION_MIN_WIDTH = calculateActionColumnWidth([[
-  { fixedWidth: 28 },
-  { label: '修改邮箱', icon: true },
-  { label: '重置密码' },
-  { label: '删除' },
-]])
-
 export const DIRECTORY_ACTION_MIN_WIDTH = calculateActionColumnWidth([[
   { label: '编辑', icon: true },
   { label: '停用', icon: true },

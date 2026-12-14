@@ -1,3 +1,4 @@
+import { quickButton } from '../quickButton'
 import {
   Alert, App, Button, Card, Checkbox, Col, DatePicker, Descriptions, Form, Input, Progress,
   Result, Row, Select, Space, Statistic, Tag, Typography, Upload,
@@ -286,11 +287,9 @@ export default function RequestDeliveryPage() {
 
       <section className="delivery-hero">
         <div>
-          <Typography.Text className="eyebrow">REQUEST DELIVERY · REQ-{request.id}</Typography.Text>
+          <Typography.Text type="secondary">需求 #{request.id}</Typography.Text>
           <Typography.Title>{request.title}</Typography.Title>
-          {request.description
-            ? <MarkdownRenderer value={request.description} />
-            : <Typography.Paragraph>暂无拍摄说明</Typography.Paragraph>}
+          {request.description && <MarkdownRenderer value={request.description} />}
           <Space wrap>
             <StatusTag value={request.status} />
             <Tag>{campusName}</Tag>
@@ -316,10 +315,11 @@ export default function RequestDeliveryPage() {
         </Space>} />}
 
       <Row gutter={[18, 18]} className="delivery-metrics">
-        <Col xs={12} md={8}><Statistic title="当前列表" value={photosState.data.total} suffix="张" /></Col>
-        <Col xs={12} md={8}><Statistic title="项目" value={requestState.data.project?.title || `#${request.projectId}`} /></Col>
-        <Col xs={12} md={8}><Statistic title="剩余时间"
-          value={dayjs(request.deadline).isBefore(dayjs()) ? '已截止' : `${Math.max(1, dayjs(request.deadline).diff(dayjs(), 'day'))} 天`} /></Col>
+        <Col xs={12} md={8}><Statistic title="当前图片" value={photosState.data.total} suffix="张" /></Col>
+        <Col xs={12} md={8}><Statistic title="截止日期"
+          value={dayjs(request.deadline).isBefore(dayjs()) ? '已截止'
+            : dayjs(request.deadline).isSame(dayjs(), 'day') ? '今天' : dayjs(request.deadline).format('M 月 D 日')} /></Col>
+        <Col xs={24} md={8}><Statistic title="项目" value={requestState.data.project?.title || `#${request.projectId}`} /></Col>
       </Row>
 
       <CreatorCard title="需求创建人" creator={request.creator} createdAt={request.createdAt} />
@@ -338,8 +338,8 @@ export default function RequestDeliveryPage() {
           </Space>}>
             <DataState loading={photosState.loading} error={photosState.error}
               empty={!photosState.data.items.length} onRetry={photosState.reload}
-              emptyText="这个状态下还没有图片"
-              emptyHint="上传交付图片后，会先进入“处理中”，压缩完成才变成可用图片。">
+              emptyText="暂无此状态的图片"
+              emptyHint="新图可在“处理中”查看。">
               <div className="delivery-gallery">
                 {photosState.data.items.map(photo => <article key={photo.id}>
                   <div
@@ -397,7 +397,7 @@ export default function RequestDeliveryPage() {
                       </PhotoPlaceholder>}
                     {photo.animated && <AnimatedHoverLayer src={photo.animationUrl} alt={photo.title}
                       playing={hoverPlayback.playingKey === String(photo.id)} />}
-                    <PhotoStatusTag photo={photo} />
+                    {photo.status !== 'AVAILABLE' && <PhotoStatusTag photo={photo} />}
                   </div>
                   <strong>{photo.title || '未命名图片'}</strong>
                   <span>{dayjs(photo.createdAt).format('MM-DD HH:mm')}</span>
@@ -410,7 +410,7 @@ export default function RequestDeliveryPage() {
         {canUpload && <Col xs={24} xl={9}>
           <Card className="delivery-upload-card" title={<Space><CloudUploadOutlined />上传交付图片</Space>}
             extra={<Button type="link" icon={<InboxOutlined />}
-              onClick={() => navigate(`/photos/batch-upload?requestId=${request.id}&projectId=${request.projectId}`)}>
+              {...quickButton(() => navigate(`/photos/batch-upload?requestId=${request.id}&projectId=${request.projectId}`))}>
               上传 ZIP
             </Button>}>
             {membersState.error && <Alert showIcon type="warning"

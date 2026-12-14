@@ -1,0 +1,112 @@
+.ant-alert.ant-alert-info {
+  color: var(--v2-ink-2);
+  background: var(--v2-info, #f2f8f6);
+  border-color: var(--v2-accent-border);
+  border-radius: 12px;
+}
+.ant-alert-info .ant-alert-icon { color: var(--v2-accent); }
+.ant-alert-info .ant-alert-title { color: var(--v2-ink); font-weight: 600; }
+.ant-alert-info .ant-alert-description { color: var(--v2-ink-2); }
+.topbar .quick-trigger { color: var(--v2-ink-2); font-size: 18px; }
+.topbar .quick-trigger:hover { background: var(--v2-accent-soft); color: var(--v2-accent); }
+.personal-panel .ant-modal-container {
+  border-radius: 22px;
+  border: 1px solid white;
+  background: rgb(252 253 253 / 96%);
+  box-shadow: 0 16px 60px #10282829;
+  backdrop-filter: blur(24px);
+}
+.personal-panel .ant-modal-header { background: transparent; }
+.personal-panel .ant-modal-title { font-size: 20px; }
+.personal-panel .ant-tabs-nav { margin-bottom: 18px; }
+.personal-panel .ant-tabs-tab-active .ant-tabs-tab-btn { color: var(--v2-accent); }
+.quick-name, .quick-add, .quick-row, .quick-row > button:first-child, .theme-color, .theme-color label,
+.theme-sample, .theme-swatches { display: flex; align-items: center; gap: 10px; }
+.quick-add .ant-select { min-width: 0; flex: 1; }
+.quick-explain, .personal-note { display: block; margin: 12px 0; color: var(--v2-muted); font-size: 12px; }
+.personal-note { margin: 16px 0 0; }
+.quick-list { margin-top: 14px; max-height: min(36dvh, 330px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.quick-row { gap: 2px; padding: 4px; border-top: 1px solid var(--v2-border); }
+.quick-row > button:first-child { min-width: 0; flex: 1; padding: 10px 8px; font: inherit; background: transparent; border: 0; cursor: pointer; text-align: left; border-radius: 8px; }
+.quick-row > button:first-child { color: var(--v2-ink); }
+.quick-row > button:first-child:disabled { color: var(--v2-muted); cursor: default; }
+.quick-row > button:first-child:hover { background: var(--v2-accent-soft); }
+.quick-row > button:first-child .anticon, .quick-row > button:first-child:hover strong { color: var(--v2-accent); }
+.quick-row strong, .search-destinations strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 550; }
+.quick-row small, .search-destinations small { margin-left: auto; color: var(--v2-muted); flex: none; }
+.quick-empty { border: 1px dashed var(--v2-border-strong); min-height: 110px; display: grid; place-content: center; text-align: center; gap: 9px; border-radius: 14px; color: var(--v2-muted); }
+.quick-empty .anticon { display: block; font-size: 18px; color: var(--v2-accent); }
+.quick-located { animation: quick-highlight 4.5s both; }
+@keyframes quick-highlight {
+  0%, 85% { outline: 3px solid var(--v2-accent); outline-offset: 4px; }
+  100% { outline: 3px solid transparent; outline-offset: 4px; }
+}
+.theme-sample {
+  justify-content: space-between;
+  background: radial-gradient(ellipse at 90% 120%, #ffffff40, transparent 65%),
+    linear-gradient(125deg, var(--v2-accent-hover), var(--v2-accent));
+  border-radius: 14px; color: white; padding: 22px;
+}
+.theme-sample span { border-radius: 20px; background: #ffffff25; border: 1px solid #ffffff60; padding: 6px 12px; font-size: 12px; }
+.theme-sample span { flex: none; }
+.theme-sample strong { font-size: 23px; letter-spacing: -.04em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.theme-swatches { margin: 24px 4px; justify-content: space-between; gap: 4px; }
+.theme-swatches button { width: clamp(24px, 7vw, 34px); aspect-ratio: 1; border-radius: 50%; cursor: pointer; border: 0; color: white; display: grid; place-items: center; }
+.theme-swatches button[aria-pressed="true"] { outline: 2px solid var(--v2-accent); outline-offset: 3px; }
+.theme-color label { white-space: nowrap; cursor: pointer; }
+.theme-color input[type="color"] { width: 32px; height: 32px; background: transparent; padding: 0; border: none; cursor: pointer; }
+.theme-color .ant-input { max-width: 120px; font: 14px monospace; }
+.theme-color .ant-btn { margin-left: auto; padding-inline: 0; }
+.search-destinations button.search-pin { padding: 4px; border-radius: 6px; }
+.search-destinations .search-pin[aria-pressed="false"] .anticon { color: var(--v2-muted); }
+.search-destinations .search-pin:is(:hover, [aria-pressed="true"]) { background: var(--v2-accent-soft); }
+.search-modes button.search-settings { margin-left: auto; font-size: 16px; padding-inline: 7px; }
+.search-modes button small { font-size: 11px; font-variant-numeric: tabular-nums; }
+.search-fields { color: var(--v2-muted); font-size: 12px; margin: -4px 16px 12px; }
+/* 让玻璃层仍能采到环境光。滑动指示器只用渐变和阴影。 */
+[data-personal-color] .app-shell .app-shell-ambient {
+  background:
+    radial-gradient(510px 430px at 6% 6%, color-mix(in srgb, var(--theme-light) 26%, transparent), transparent 76%),
+    radial-gradient(380px 410px at 12% 62%, color-mix(in srgb, var(--v2-accent) 13%, transparent), transparent 75%),
+    radial-gradient(690px 360px at 83% -50px, color-mix(in srgb, var(--theme-light) 15%, transparent), transparent 76%),
+    color-mix(in srgb, var(--theme-light) 2%, #f8f9fb);
+}
+[data-personal-color] .side-nav-glass-indicator-light {
+  background: linear-gradient(130deg, var(--v2-ring), #ffffffca, var(--v2-ring));
+  box-shadow: inset 0 1px 0 white, 0 5px 14px var(--v2-ring);
+}
+[data-personal-color] .side-nav-glass-indicator-dark {
+  background: linear-gradient(125deg, var(--v2-accent), color-mix(in srgb, var(--v2-accent) 55%, #ffffff30));
+  box-shadow: inset 0 1px 0 #ffffff70, 0 3px 16px var(--v2-ring);
+}
+[data-personal-color] .admin-shell .admin-side-nav[data-liquidgl-active="true"]::before,
+[data-personal-color] .admin-shell .admin-side-nav .liquid-glass-backdrop {
+  background: linear-gradient(155deg, color-mix(in srgb, var(--v2-accent) 40%, #142338da), #182331cd);
+}
+[data-personal-color] .admin-side-nav .brand-mark:has(> svg) { color: var(--v2-accent-border); }
+[data-personal-color] .admin-dashboard .dashboard-widget-type-stat[data-metric="users.total"] {
+  background: repeating-radial-gradient(circle at 105% 150%, transparent 0 12px, #ffffff10 13px 14px),
+    linear-gradient(116deg, var(--v2-accent-hover), var(--v2-accent));
+  border-color: var(--v2-accent); box-shadow: inset 0 1px #ffffff40, 0 7px 18px var(--v2-ring);
+}
+[data-personal-color] .admin-dashboard .dashboard-widget {
+  --chart-color: var(--v2-accent);
+  --gauge-rail: var(--v2-accent-soft);
+}
+[data-personal-color] .admin-section-card .ant-table .ant-table-thead > tr > th {
+  background: var(--v2-info); color: var(--v2-ink-2);
+}
+[data-personal-color] .search-modes button[aria-pressed="true"],
+[data-personal-color] .search-hints [role="option"]:is(:hover, [aria-selected="true"]),
+[data-personal-color] .search-tags [role="option"] { background: var(--v2-accent-soft); border-color: var(--v2-accent-border); }
+@media (max-width: 500px) {
+  .personal-panel .ant-modal-container { padding: 18px 15px; }
+  .quick-add { flex-wrap: wrap; }
+  .quick-add .ant-select { flex-basis: 145px; }
+  .quick-name { flex-wrap: wrap; }
+  .quick-name .ant-input { flex: 1; min-width: 100px; }
+  .search-modes button { gap: 4px; padding-inline: 7px; }
+  .search-destinations [role="option"] { gap: 7px; }
+  .search-destinations small { max-width: 90px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .topbar .quick-trigger { width: 28px; }
+}

@@ -1,3 +1,4 @@
+import { usePageCommand } from '../useDialogCommand'
 import {
   App, Button, Card, Col, DatePicker, Form, Input, InputNumber, Modal, Radio, Row,
   Select, Space, Tag, Tree, Typography,
@@ -84,6 +85,8 @@ export default function FeaturedCollectionsPage() {
     })
     setModalOpen(true)
   }
+
+  usePageCommand('publishFeatured', canManage, openCreate)
 
   const openEdit = (collection: FeaturedCollection) => {
     setEditing(collection)
@@ -216,8 +219,7 @@ export default function FeaturedCollectionsPage() {
   const treeData = useMemo(() => tree.map(node => toTreeNode(node, covered)), [tree, covered])
 
   return <div className="page">
-    <PageTitle eyebrow="好图精选" title="好图精选"
-      description="部长发布征集要求，各校区负责人从图库选图并补充拍摄思路；截止后自动生成按校区分章的 Word 文档。"
+    <PageTitle title="好图精选"
       extra={canManage && <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>发布精选</Button>} />
 
     <Card className="filter-card">
@@ -250,7 +252,7 @@ export default function FeaturedCollectionsPage() {
                   {collection.submissionOpen ? '去填写' : '查看'}
                 </Button>,
               ]}>
-              <Space direction="vertical" size={6} style={{ width: '100%' }}>
+              <Space orientation="vertical" size={6} style={{ width: '100%' }}>
                 <Typography.Paragraph type="secondary" ellipsis={{ rows: 2 }} style={{ marginBottom: 0 }}>
                   {collection.requirementText || '（未填写要求）'}
                 </Typography.Paragraph>

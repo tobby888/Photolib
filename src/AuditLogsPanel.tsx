@@ -132,8 +132,7 @@ export default function AuditLogsPanel() {
   return <>
     <div className="tab-toolbar">
       <div>
-        <Typography.Title level={4}>操作日志</Typography.Title>
-        <Typography.Text type="secondary">谁在什么时候对什么做了什么、成功没有。点一行看请求参数和失败原因。</Typography.Text>
+        <Typography.Text type="secondary">点击记录查看详情</Typography.Text>
       </div>
       <Button icon={<DownloadOutlined />} onClick={() => void exportLogs()}>导出日志</Button>
     </div>

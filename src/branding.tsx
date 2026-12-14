@@ -1,4 +1,4 @@
-import { AimOutlined, BulbOutlined, CameraOutlined, PictureOutlined, StarOutlined } from '@ant-design/icons'
+import { BulbOutlined, CameraOutlined, PictureOutlined, StarOutlined } from '@ant-design/icons'
 import { cloneElement, createContext, useContext, useEffect, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react'
 import { api } from './api'
 import type { BrandingSettings } from './types'
@@ -17,7 +17,10 @@ export const defaultBranding: BrandingSettings = {
 interface GlyphProps { className?: string; style?: CSSProperties }
 
 export const brandIcons: Record<BrandingSettings['builtinIcon'], ReactElement<GlyphProps>> = {
-  camera: <CameraOutlined />, aperture: <AimOutlined />, picture: <PictureOutlined />,
+  camera: <CameraOutlined />, aperture: <svg viewBox="0 0 36 36" width="1em" height="1em" fill="currentColor" aria-hidden="true">
+    {Array.from({ length: 6 }, (_, i) => <path key={i} transform={`rotate(${60 * i} 18 18)`}
+      d="M2.5 11.65A16.75 16.75 0 0 1 14 1.73L19.76 11.65Z" />)}
+  </svg>, picture: <PictureOutlined />,
   bulb: <BulbOutlined />, star: <StarOutlined />,
 }
 

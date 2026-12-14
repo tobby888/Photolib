@@ -15,7 +15,7 @@ export default function RegistrationReviewPanel() {
     icon={<AuditOutlined />}
     title="注册申请审核已迁移至统一身份认证中心 (PhotolibIdp)"
     subTitle={<Typography.Paragraph type="secondary">
-      持注册码提交的账号申请统一在 PhotolibIdp 认证中心内审核，通过后可在「账号管理」同步或由成员直接单点登录进入本系统。
+      持注册码提交的账号申请统一在 PhotolibIdp 认证中心内审核，通过后可在「成员列表」同步或由成员直接单点登录进入本系统。
     </Typography.Paragraph>}
     extra={idp.reviewsUrl ? <Button type="primary" href={idp.reviewsUrl} target="_blank" rel="noreferrer">
       打开 PhotolibIdp 注册审核

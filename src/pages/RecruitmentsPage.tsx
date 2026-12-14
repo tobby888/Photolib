@@ -1,3 +1,4 @@
+import { usePageCommand } from '../useDialogCommand'
 import {
   ArrowRightOutlined,
   CalendarOutlined,
@@ -101,6 +102,7 @@ export default function RecruitmentsPage() {
     })
     setModalOpen(true)
   }
+  usePageCommand('createRecruitment', canPublish, openCreate)
 
   const create = async () => {
     let values: CreateValues
@@ -145,7 +147,7 @@ export default function RecruitmentsPage() {
   }
 
   return <>
-    <PageTitle eyebrow="RECRUITMENT" title="新成员招募" description="做一张报名表、定好报名时间，同学交上来的报名都会汇总在这里。"
+    <PageTitle title="新成员招募"
       extra={canPublish && <Button type="primary" size="large" icon={<PlusOutlined />} onClick={openCreate}>发起招募</Button>} />
     <Card className="filter-card">
       <Space wrap>

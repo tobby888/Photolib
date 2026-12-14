@@ -251,8 +251,8 @@ export default function BatchUploadPage() {
     <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate(returnPath)} disabled={submitting}>
       返回{requestId ? '需求交付' : '图片库'}
     </Button>
-    <PageTitle eyebrow="BATCH UPLOAD" title="ZIP 批量上传"
-      description="后台自动解压 JPG / PNG / GIF，图片标题使用原文件名（不含扩展名）。压缩包里的每一层文件夹名会识别成标签，导入前可以逐张确认、修改。动图原样保存，不压缩。" />
+    <PageTitle title="ZIP 批量上传"
+      description="支持 JPG、PNG 和 GIF，动图保留原文件。文件名用作标题，各级文件夹名用作标签，导入前可修改。" />
     <Card loading={context.loading}>
       {context.data.request && <Alert showIcon type="info" style={{ marginBottom: 20 }}
         message={`上传到需求：${context.data.request.title}`}

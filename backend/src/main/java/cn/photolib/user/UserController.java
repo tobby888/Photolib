@@ -3,6 +3,7 @@ package cn.photolib.user;
 import cn.photolib.audit.AuditAction;
 import cn.photolib.audit.AuditInterceptor;
 import cn.photolib.auth.AuthenticatedUser;
+import cn.photolib.auth.IdpAuthController;
 import cn.photolib.auth.mfa.RequiresStepUp;
 import cn.photolib.common.api.ApiResponse;
 import cn.photolib.common.api.PageResponse;
@@ -43,12 +44,14 @@ public class UserController {
             "企业微信 UserID 只能包含字母、数字和 _-@. ，且不超过 64 个字符";
 
     private final UserService userService;
+    private final IdpAuthController idpAuth;
 
     @AuditAction("新建账号")
     @PostMapping
     @PreAuthorize("hasRole('ADMIN')")
     @RequiresStepUp
     ApiResponse<UserService.CreatedUser> create(@Valid @RequestBody CreateRequest request) {
+        idpAuth.requireLocalAccountManagement();
         return ApiResponse.ok(userService.create(new UserService.CreateUser(
                 request.username(), request.displayName(), request.role(), request.campusId(),
                 request.phone(), request.email(), request.wecomUserid(),
@@ -95,6 +98,7 @@ public class UserController {
     @RequiresStepUp
     ApiResponse<UserService.UserView> update(@PathVariable Long id, @Valid @RequestBody UpdateRequest request,
                                              HttpServletRequest http) {
+        idpAuth.requireLocalAccountManagement();
         UserService.Updated updated = userService.updateTracked(id, new UserService.UpdateUser(
                 request.displayName(), request.role(), request.campusId(), request.phone(),
                 request.email(), request.wecomUserid(), request.enabled(), request.version(),
@@ -131,6 +135,7 @@ public class UserController {
     @PreAuthorize("hasRole('ADMIN')")
     @RequiresStepUp
     ApiResponse<ResetPasswordResponse> resetPassword(@PathVariable Long id) {
+        idpAuth.requireLocalAccountManagement();
         return ApiResponse.ok(new ResetPasswordResponse(userService.resetPassword(id)));
     }
 
@@ -139,6 +144,7 @@ public class UserController {
     @PreAuthorize("hasRole('ADMIN')")
     @RequiresStepUp
     ApiResponse<UserService.UserView> enable(@PathVariable Long id) {
+        idpAuth.requireLocalAccountManagement();
         return ApiResponse.ok(userService.setEnabled(id, true));
     }
 
@@ -147,6 +153,7 @@ public class UserController {
     @PreAuthorize("hasRole('ADMIN')")
     @RequiresStepUp
     ApiResponse<UserService.UserView> disable(@PathVariable Long id) {
+        idpAuth.requireLocalAccountManagement();
         return ApiResponse.ok(userService.setEnabled(id, false));
     }
 
@@ -155,6 +162,7 @@ public class UserController {
     @PreAuthorize("hasRole('ADMIN')")
     @RequiresStepUp
     ApiResponse<Void> delete(@PathVariable Long id, @AuthenticationPrincipal AuthenticatedUser current) {
+        idpAuth.requireLocalAccountManagement();
         userService.delete(id, current.id());
         return ApiResponse.ok();
     }

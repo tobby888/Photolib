@@ -13,7 +13,7 @@ import { DataState, NotFound, PageTitle } from './components'
 import { canManageTwoFactor } from './permissions'
 import { loadMfaOverview, loadStepUpStatus, stepUpWithCode, stepUpWithSecurityKey } from './mfa'
 import {
-  ADMIN_GROUPS, ADMIN_SECTIONS, adminPath, adminSectionOf, legacyAdminRedirect, type AdminSection,
+  ADMIN_GROUPS, ADMIN_PAGES, ADMIN_SECTIONS, adminPath, adminSectionOf, legacyAdminRedirect, type AdminSection,
 } from './adminNav'
 import { ADMIN_SECTION_ICONS as ICONS } from './adminIcons'
 import RouteErrorBoundary from './RouteErrorBoundary'
@@ -22,6 +22,9 @@ import UserAvatar from './UserAvatar'
 import LiquidGlassSurface from './LiquidGlassSurface'
 import SlidingNavStage from './SlidingNavIndicator'
 import { api, withoutStepUpPrompt } from './api'
+import { LibrarySearch } from './PhotoSearch'
+import { QuickAccessButton } from './Personalization'
+import './pages/admin/admin.css'
 
 const AdminDashboardPage = lazy(() => import('./pages/admin/AdminDashboardPage'))
 const BrandingSettingsPage = lazy(() => import('./pages/admin/BrandingSettingsPage'))
@@ -46,7 +49,7 @@ const { Header, Sider, Content } = Layout
 /** 各项管理页的外框：标题 + 卡片。数据面板自己排版，不套这一层。 */
 function SectionPage({ section, children }: { section: AdminSection; children: ReactNode }) {
   return <>
-    <PageTitle eyebrow="ADMINISTRATION" title={section.label} description={section.description} />
+    <PageTitle title={section.label} />
     <Card className="admin-section-card">{children}</Card>
   </>
 }
@@ -120,7 +123,7 @@ function StepUpGate({ children }: { children: ReactNode }) {
 
   if (state === 'open') return children
   return <>
-    <PageTitle eyebrow="ADMINISTRATION" title="管理员面板" description="进入管理员面板前，请先完成两步验证。" />
+    <PageTitle title="管理员面板" description="进入管理员面板前，请先完成两步验证。" />
     <DataState loading={state === 'checking' && !error} error={error}>
       <Card className="admin-step-up-card" title={<span><SafetyCertificateOutlined /> 验证身份</span>}>
         <Typography.Paragraph type="secondary">验证后 15 分钟内，管理操作和删除操作不再询问。</Typography.Paragraph>
@@ -144,11 +147,22 @@ export default function AdminShell() {
   const navigate = useNavigate()
   const location = useLocation()
   const screens = Grid.useBreakpoint()
-  const mobile = !screens.md
-  const [collapsed, setCollapsed] = useState(false)
+  const mobile = screens.md === undefined ? window.innerWidth < 768 : !screens.md
+  const [collapsed, setCollapsed] = useState(() => window.innerWidth < 768)
+  useEffect(() => {
+    document.querySelector('.admin-content')?.scrollTo(0, 0)
+  }, [location.pathname])
   useEffect(() => {
     setCollapsed(mobile)
   }, [mobile])
+  useEffect(() => {
+    if (!mobile || collapsed) return
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setCollapsed(true)
+    }
+    window.addEventListener('keydown', dismiss)
+    return () => window.removeEventListener('keydown', dismiss)
+  }, [mobile, collapsed])
 
   if (!user) return <Navigate to="/login" replace state={{ from: location }} />
   if (user.mfa?.enrollmentRequired) {
@@ -165,7 +179,7 @@ export default function AdminShell() {
     type: 'group' as const,
     key: group,
     label: collapsed ? null : group,
-    children: ADMIN_SECTIONS.filter(item => item.group === group).map(item => ({
+    children: ADMIN_PAGES.filter(item => item.group === group).map(item => ({
       key: adminPath(item.key), icon: ICONS[item.key], label: item.label,
     })),
   }))
@@ -173,7 +187,8 @@ export default function AdminShell() {
 
   return <Layout className="app-shell admin-shell">
     <div className="app-shell-ambient admin-shell-ambient" aria-hidden="true" />
-    <Sider className="side-nav admin-side-nav liquid-glass-host liquid-glass-dark" width={236} collapsedWidth={mobile ? 0 : 72}
+    {mobile && !collapsed && <button type="button" className="nav-scrim" aria-label="关闭菜单" onClick={() => setCollapsed(true)} />}
+    <Sider className="side-nav admin-side-nav liquid-glass-host liquid-glass-dark" width={218} collapsedWidth={mobile ? 0 : 72}
       collapsed={collapsed} breakpoint="md" trigger={null} theme="light">
       <LiquidGlassSurface
         preset="adminSidebar"
@@ -181,7 +196,8 @@ export default function AdminShell() {
         refreshKey={collapsed ? 'collapsed' : 'expanded'}
         disabled={mobile}
       />
-      <div className="brand" data-liquid-ignore="" onClick={() => navigate('/admin')}>
+      <button type="button" className="brand" data-liquid-ignore="" aria-label="管理员面板"
+        onClick={() => { navigate('/admin'); if (mobile) setCollapsed(true) }}>
         <div className={`brand-mark ${(branding.displayIconType ?? branding.iconType) === 'custom' ? 'brand-mark-custom' : ''}`}>
           <BrandGlyph branding={branding} />
         </div>
@@ -189,7 +205,7 @@ export default function AdminShell() {
           <strong className="brand-title">管理员面板</strong>
           <span title={branding.title}>{branding.title}</span>
         </div>}
-      </div>
+      </button>
       <div className="side-nav-scroll" data-liquid-ignore="">
         <SlidingNavStage activeKey={current ? adminPath(current.key) : ''} collapsed={collapsed} variant="dark">
           <Menu theme="light" mode="inline" selectedKeys={current ? [adminPath(current.key)] : []} items={menuItems}
@@ -199,7 +215,7 @@ export default function AdminShell() {
       <div className="side-foot" data-liquid-ignore="">
         <Button block className="admin-back-button" icon={<AppstoreOutlined />} onClick={backToGallery}
           aria-label="返回图库面板">
-          {!collapsed && '返回图库面板'}
+          {!collapsed && '返回工作台'}
         </Button>
       </div>
     </Sider>
@@ -212,19 +228,15 @@ export default function AdminShell() {
           disabled={mobile}
         />
         <div className="topbar-leading" data-liquid-ignore="">
-          <Button type="text" className="collapse-button" aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
+          <Button type="text" className="collapse-button" aria-label={collapsed ? '展开侧栏' : '收起侧栏'} aria-expanded={!collapsed}
             icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
             onClick={() => setCollapsed(!collapsed)} />
-          <div className="topbar-context">
-            <span>管理员面板 /</span>
-            <strong>{current?.label ?? '页面不存在'}</strong>
-          </div>
+          {mobile ? <strong className="bar-brand">管理员面板</strong> : <LibrarySearch key={location.pathname} mobile={false} />}
         </div>
         <div className="topbar-actions" data-liquid-ignore="">
-          <Button icon={<AppstoreOutlined />} onClick={backToGallery}>{mobile ? '图库' : '返回图库面板'}</Button>
+          {mobile && <LibrarySearch key={location.pathname} mobile />}
+          <QuickAccessButton />
           <Dropdown menu={{ items: [
-            { key: 'gallery', icon: <AppstoreOutlined />, label: '返回图库面板', onClick: backToGallery },
-            { type: 'divider' },
             { key: 'logout', icon: <LogoutOutlined />, label: '退出登录', danger: true,
               onClick: async () => { await logout(); message.success('已安全退出'); navigate('/login') } },
           ] }}>

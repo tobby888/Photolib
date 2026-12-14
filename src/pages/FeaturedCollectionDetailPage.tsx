@@ -1,3 +1,4 @@
+import { quickButton } from '../quickButton'
 import {
   App, Button, Card, Col, Descriptions, Empty, Form, Input, Modal, Row, Space,
   Tag, Typography,
@@ -251,7 +252,7 @@ export default function FeaturedCollectionDetailPage() {
 
         {current.assignedToMe && <Card title={`我的报送（${mine.length}/${current.entryLimit}）`}
           extra={current.submissionOpen && <Button type="primary" icon={<PlusOutlined />}
-            disabled={quota === 0} onClick={openPicker}>
+            disabled={quota === 0} {...quickButton(openPicker)}>
             {quota === 0 ? '已达上限' : '从图库选图'}
           </Button>}>
           {mine.length === 0

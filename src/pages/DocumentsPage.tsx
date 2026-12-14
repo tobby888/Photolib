@@ -1,3 +1,4 @@
+import { usePageCommand } from '../useDialogCommand'
 import { EditOutlined, FileTextOutlined, FolderOpenOutlined, ReadOutlined } from '@ant-design/icons'
 import { Button, Segmented, Space, Typography } from 'antd'
 import { lazy, Suspense, useState } from 'react'
@@ -27,6 +28,7 @@ export default function DocumentsPage({ section = 'docs' }: { section?: 'docs' |
   const { user } = useAuth()
   const canManage = hasAnyPermission(user, 'DOC_MANAGE', 'DOC_PUBLISH')
   const [editing, setEditing] = useState(false)
+  usePageCommand('editDocs', canManage && section !== 'files', () => setEditing(true))
   // 从编辑模式切回阅读时强制重拉：刚改过的正文、标题和发布状态都要立刻反映出来。
   const [readerToken, setReaderToken] = useState(0)
   const files = section === 'files'
@@ -42,13 +44,9 @@ export default function DocumentsPage({ section = 'docs' }: { section?: 'docs' |
         <Typography.Title level={4} style={{ margin: 0 }}>
           {editing && !files ? '编写文档' : '文档中心'}
         </Typography.Title>
-        <Typography.Text type="secondary">
-          {files
-            ? '可下载的资料与文件。每个文件由上传者指定谁能下载。'
-            : editing
-              ? '拖动条目整理目录；发布与读者范围是两个独立开关。'
-              : '使用说明、流程规范与常见问题。带锁的文档需要登录后查看，你已经登录。'}
-        </Typography.Text>
+        {editing && !files && <Typography.Text type="secondary">
+          拖动条目可排序。发布状态与可见范围分别设置。
+        </Typography.Text>}
       </div>
       <Space wrap>
         {!editing && <Segmented value={section}

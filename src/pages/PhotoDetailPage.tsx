@@ -1,3 +1,4 @@
+import { quickButton } from '../quickButton'
 import {
   Alert, App, Button, Card, Col, Descriptions, Image, Input, Modal, Row, Skeleton, Space, Tag, Typography,
 } from 'antd'
@@ -290,8 +291,7 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
   }
 
   return <>
-    <PageTitle eyebrow="PHOTO DETAIL" title={photo?.title || '图片详情'}
-      description={photo ? `图片 #${photo.id} · ${photo.photographerName}` : '正在读取图片信息…'}
+    <PageTitle title={photo?.title || '图片详情'}
       extra={<>
         {projectContext
           ? <Button icon={<ArrowLeftOutlined />} onClick={() => backToProject()}>返回选题</Button>
@@ -313,11 +313,11 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
         {photo && canAddToProject && <Button icon={<FolderAddOutlined />}
           disabled={photo.status !== 'AVAILABLE'}
           title={photo.status === 'AVAILABLE' ? undefined : '仅可用图片可以添加到项目'}
-          onClick={openProjectPicker}>添加到项目</Button>}
+          {...quickButton(openProjectPicker)}>添加到项目</Button>}
         {photo && canEditMetadata && <Button icon={<EditOutlined />}
           disabled={photo.status !== 'AVAILABLE' && photo.status !== 'ARCHIVED'}
           title={photo.status === 'AVAILABLE' || photo.status === 'ARCHIVED' ? undefined : '图片处理完成后才能修改信息'}
-          onClick={() => setEditingMetadata(true)}>编辑信息</Button>}
+          {...quickButton(() => setEditingMetadata(true))}>编辑信息</Button>}
         {photo && canDelete && <Button danger icon={<DeleteOutlined />} onClick={remove}>删除图片</Button>}
         {photo && canDownload && <Button type="primary" icon={<DownloadOutlined />}
           onClick={() => void download()}>下载原图</Button>}
@@ -328,7 +328,7 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
       emptyHint="它可能已经被删除，或者不在你有权查看的校区里。">
       {photo && <Row gutter={[24, 24]} className="photo-detail-layout">
         <Col xs={24} xl={16}>
-          <Space direction="vertical" size="large" style={{ width: '100%' }}>
+          <Space orientation="vertical" size="large" style={{ width: '100%' }}>
             <Card className="photo-detail-preview-card">
               <div className="photo-detail-image">
                 {(() => {
@@ -349,26 +349,27 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
               </div>
             </Card>
             {/* 动图不画直方图：首帧代表不了整段动画的曝光。 */}
-            {!photo.animated && <Card title="曝光直方图" extra={<Typography.Text type="secondary">浏览器本地生成</Typography.Text>}>
+            {!photo.animated && <Card title="曝光直方图">
               {localImage.status === 'ready'
                 ? <PhotoHistogram imageUrl={localImage.url} alt={photo.title || `图片 ${photo.id}`} />
                 : localImage.status === 'loading'
                   ? <Skeleton active paragraph={{ rows: 3 }} title={false} />
                   : localImage.status === 'error'
-                    ? <Alert type="info" showIcon message={`${localImage.message}，无法生成曝光直方图。`} />
-                    : <Alert type="info" showIcon message="预览图生成后即可分析曝光分布。" />}
+                    ? <Alert type="info" showIcon title={`${localImage.message}，无法生成曝光直方图。`} />
+                    : <Alert type="info" showIcon title="预览图生成后即可分析曝光分布。" />}
             </Card>}
           </Space>
         </Col>
         <Col xs={24} xl={8}>
           <Card className="photo-detail-info-card" title="图片信息">
-            <Typography.Paragraph className="photo-detail-description" type="secondary">
-              {photo.description || '暂无图片说明'}
-            </Typography.Paragraph>
+            {photo.description && <Typography.Paragraph className="photo-detail-description" type="secondary">
+              {photo.description}
+            </Typography.Paragraph>}
             {!!photo.tags?.length && <Space className="photo-detail-tags" size={[4, 6]} wrap>
               {photo.tags.map(tag => <Tag variant="filled" key={tag}>{tag}</Tag>)}
             </Space>}
             <Descriptions column={1} size="small" items={[
+              { key: 'id', label: '图片编号', children: '#' + photo.id },
               { key: 'status', label: '状态', children: <PhotoStatusTag photo={photo} /> },
               // 悬浮提示在手机上看不到，详情页把失败原因单独列一行。
               ...(photo.status === 'UPLOADING' && photo.failureReason
@@ -386,7 +387,7 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
               { key: 'taken', label: '拍摄时间', children: dayjs(photo.takenAt).format('YYYY-MM-DD HH:mm') },
               { key: 'size', label: '文件信息', children: `${photo.width || '-'} × ${photo.height || '-'} · ${formatBytes(photo.size)}`
                 + (photo.animated ? ' · 动图（原样保存，未压缩）' : '') },
-              { key: 'previewSize', label: '预览图体积', children: photo.thumbnailSize == null ? '-' : formatBytes(photo.thumbnailSize) },
+              ...(photo.thumbnailSize == null ? [] : [{ key: 'previewSize', label: '预览图体积', children: formatBytes(photo.thumbnailSize) }]),
               { key: 'file', label: '归档文件名', children: photo.storedFileName },
             ]} />
           </Card>
@@ -405,9 +406,9 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
       onCancel={() => { if (!projectSaving) closeProjectPicker() }}
       onOk={() => void addToProject()}
       okText="添加到所选项目" okButtonProps={{ disabled: !selectedProjectId }}
-      confirmLoading={projectSaving} maskClosable={!projectSaving} closable={!projectSaving}
+      confirmLoading={projectSaving} mask={{ closable: !projectSaving }} closable={!projectSaving}
       cancelButtonProps={{ disabled: projectSaving }} destroyOnHidden>
-      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+      <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
           添加后图片只会进入项目相册，不会自动标记为采纳。
         </Typography.Paragraph>

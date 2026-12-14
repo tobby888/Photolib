@@ -6,6 +6,8 @@ import { api, type LoginResult } from '../api'
 import { useAuth } from '../auth'
 import { useBranding } from '../branding'
 import { afterLoginRoute } from '../loginRedirect'
+import { useLoad } from '../hooks'
+import { DataState } from '../components'
 
 interface PasswordValues {
   initialPassword: string
@@ -14,6 +16,26 @@ interface PasswordValues {
 }
 
 export default function InitialPasswordPage() {
+  const { logout } = useAuth()
+  const navigate = useNavigate()
+  const { data: config, loading, error, reload } = useLoad(
+    () => api<{ enabled: boolean; publicUrl?: string }>({ url: '/auth/idp/config' }), null, [],
+  )
+  // 仅独立部署需要本地首次改密，配置未返回或失败时不能回退到本地表单。
+  if (config?.enabled === false) return <LocalInitialPassword />
+  return <main className="password-page">
+    <Card className="password-card">
+      <DataState loading={loading} error={error} onRetry={reload}>
+        <Typography.Title level={2}>请在统一认证中心修改密码</Typography.Title>
+        {config?.publicUrl && <Button type="primary" block href={`${config.publicUrl}/#settings`}
+          target="_blank" rel="noreferrer">前往个人安全</Button>}
+      </DataState>
+      <Button block type="text" onClick={async () => { await logout(); navigate('/login', { replace: true }) }}>返回登录</Button>
+    </Card>
+  </main>
+}
+
+function LocalInitialPassword() {
   const { updateSession, logout } = useAuth()
   const branding = useBranding()
   const { message } = App.useApp()

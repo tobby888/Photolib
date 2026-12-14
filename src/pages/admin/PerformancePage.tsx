@@ -1,3 +1,4 @@
+import { useRouteTab } from '../../useDialogCommand'
 import {
   Alert, App, Button, Card, Empty, Input, InputNumber, Progress, Segmented, Select, Space, Switch, Tabs,
   Tag, Tooltip, Typography,
@@ -527,7 +528,7 @@ function SnapshotTab() {
 }
 
 export default function PerformancePage() {
-  const [tab, setTab] = useState('live')
+  const [tab, setTab] = useRouteTab(['live', 'weekly', 'snapshot'])
   return <Tabs activeKey={tab} onChange={setTab} destroyOnHidden items={[
     { key: 'live', label: '实时调用', children: <LiveTab /> },
     { key: 'weekly', label: '一周分位数', children: <WeeklyTab /> },

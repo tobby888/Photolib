@@ -174,6 +174,7 @@ public class AuthController {
             @Valid @RequestBody InitialPasswordRequest request,
             HttpServletRequest servletRequest,
             HttpServletResponse response) {
+        idpAuth.ifAvailable(IdpAuthController::requireLocalAccountManagement);
         Long sessionId = servletRequest.getAttribute(AccessTokenFilter.SESSION_ID_ATTRIBUTE) instanceof Long id
                 ? id : null;
         AuthService.TokenPair pair = authService.changeInitialPassword(
@@ -188,6 +189,7 @@ public class AuthController {
             @AuthenticationPrincipal AuthenticatedUser user,
             @Valid @RequestBody PasswordRequest request,
             HttpServletResponse response) {
+        idpAuth.ifAvailable(IdpAuthController::requireLocalAccountManagement);
         authService.changePassword(user, request.oldPassword(), request.newPassword());
         clearRefreshCookie(response);
         return ApiResponse.ok();
