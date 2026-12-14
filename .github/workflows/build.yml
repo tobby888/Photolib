@@ -501,7 +501,7 @@ jobs:
           name: photolib-native-bundle
           path: dist-native
 
-      - name: 通过中转机部署 JAR 并推送原生归档
+      - name: 上传产物至 OSS 边缘端点并通知 Deplyt 部署
         shell: bash
         env:
           PHOTOLIB_DEPLOY_URL: ${{ vars.PHOTOLIB_DEPLOY_URL }}
@@ -522,41 +522,81 @@ jobs:
             exit 1
           fi
 
-          upload_artifact() {
+          deploy_artifact() {
             local file="$1"
             local format="$2"
-            local content_type="$3"
-            local activate="$4"
-            local digest response status
-            digest=$(sha256sum < "$file")
-            digest="${digest%% *}"
+            local activate="$3"
+            local name="${file##*/}"
+            local response upload_req deploy_req status object upload_url oss_content_type
             response=$(mktemp)
             trap 'rm -f "$response"' RETURN
 
-            # 中转机完成当前步骤（JAR 重启或原生包归档）后才返回 200，避免自动重试。
+            # 1. 向 Deplyt 申请 OSS 传输加速（边缘）端点的短期 PUT 预签名 URL。
+            upload_req=$(jq -nc \
+              --arg name "$name" \
+              --arg format "$format" \
+              --arg runId "$GITHUB_RUN_ID" \
+              '{name: $name, format: $format, runId: $runId}')
+            status=$(curl --silent --show-error --proto '=https' \
+              --connect-timeout 20 --max-time 60 \
+              --request POST \
+              --header @- \
+              --header 'Content-Type: application/json' \
+              --data "$upload_req" \
+              --output "$response" --write-out '%{http_code}' \
+              "${PHOTOLIB_DEPLOY_URL%/}/v1/deploy/photolib/upload-url" \
+              <<< "Authorization: Bearer $PHOTOLIB_DEPLOY_TOKEN")
+            if [[ "$status" != 200 ]]; then
+              cat "$response"
+              echo "::error::申请 $format OSS 边缘上传链接失败，HTTP $status（run ID $GITHUB_RUN_ID）"
+              exit 1
+            fi
+            object=$(jq -er '.object' "$response")
+            upload_url=$(jq -er '.uploadUrl' "$response")
+            oss_content_type=$(jq -er '.contentType' "$response")
+
+            # 2. 由 GitHub Actions 直接上传构建产物至 OSS 边缘加速端点（URL 经 stdin 传入避免泄露签名）。
+            status=$(printf 'url = "%s"\n' "$upload_url" | curl --silent --show-error --proto '=https' \
+              --connect-timeout 30 --max-time 1800 \
+              --retry 3 --retry-delay 5 --retry-all-errors \
+              --request PUT --upload-file "$file" \
+              --header "Content-Type: $oss_content_type" \
+              --config - \
+              --output "$response" --write-out '%{http_code}')
+            if [[ "$status" != 200 ]]; then
+              cat "$response"
+              echo "::error::上传 $format 制品至 OSS 边缘端点失败，HTTP $status（object $object）"
+              exit 1
+            fi
+
+            # 3. 通知 Deplyt 从 OSS 拉取产物、自动计算 SHA-256、校验归档并直接在本机执行部署。
+            # Deplyt 完成当前步骤（JAR 重启或原生包归档）后才返回 200，避免自动重试。
+            deploy_req=$(jq -nc \
+              --arg object "$object" \
+              --arg name "$name" \
+              --arg format "$format" \
+              --arg runId "$GITHUB_RUN_ID" \
+              --arg commit "$GITHUB_SHA" \
+              --argjson activate "$activate" \
+              '{object: $object, name: $name, format: $format, runId: $runId, commit: $commit, activate: $activate}')
             status=$(curl --silent --show-error --proto '=https' \
               --connect-timeout 20 --max-time 3600 \
-              --request POST --upload-file "$file" \
+              --request POST \
               --header @- \
-              --header "Content-Type: $content_type" \
-              --header 'Expect: 100-continue' \
-              --header "X-Artifact-Name: ${file##*/}" \
-              --header "X-Artifact-Format: $format" \
-              --header "X-Artifact-SHA256: $digest" \
-              --header "X-Deploy-Commit: $GITHUB_SHA" \
-              --header "X-Deploy-Run-ID: $GITHUB_RUN_ID" \
-              --header "X-Deploy-Activate: $activate" \
+              --header 'Content-Type: application/json' \
+              --data "$deploy_req" \
               --output "$response" --write-out '%{http_code}' \
               "${PHOTOLIB_DEPLOY_URL%/}/v1/deploy/photolib" \
               <<< "Authorization: Bearer $PHOTOLIB_DEPLOY_TOKEN")
             cat "$response"
+            echo
             if [[ "$status" != 200 ]]; then
-              echo "::error::推送 $format 制品失败，HTTP $status（run ID $GITHUB_RUN_ID）"
+              echo "::error::通知 Deplyt 处理 $format 制品失败，HTTP $status（run ID $GITHUB_RUN_ID）"
               exit 1
             fi
           }
 
-          # 第一步：先推送并激活 JAR 包上线。
-          upload_artifact "${jars[0]}" "jar" "application/java-archive" "true"
-          # 第二步：同步推送原生发布包到部署平台归档，供管理员按需切换。
-          upload_artifact "${natives[0]}" "native" "application/gzip" "false"
+          # 第一步：上传 JAR 至 OSS 边缘端点并通知 Deplyt 计算校验、归档并激活上线。
+          deploy_artifact "${jars[0]}" "jar" "true"
+          # 第二步：上传原生发布包至 OSS 边缘端点并通知 Deplyt 计算校验并归档，供管理员按需切换。
+          deploy_artifact "${natives[0]}" "native" "false"
