@@ -39,6 +39,16 @@ class MailTemplateController {
     private final WorklogMailTemplates templates;
     private final BrandSnapshotService brands;
     private final MailSender sender;
+    private final RemoteMailServiceClient remoteMail;
+
+    @GetMapping("/service-config")
+    ApiResponse<ServiceConfig> serviceConfig() {
+        if (remoteMail.enabled()) {
+            var st = remoteMail.status();
+            return ApiResponse.ok(new ServiceConfig(true, remoteMail.publicUrl(), st.configured(), st.fromAddress(), st.providerCount()));
+        }
+        return ApiResponse.ok(new ServiceConfig(false, null, sender.configured(), sender.fromAddress(), sender.configured() ? 1 : 0));
+    }
 
     @GetMapping("/layout")
     ApiResponse<View> layout() {
@@ -127,4 +137,6 @@ class MailTemplateController {
     record Preview(String subject, String html) {}
 
     record TestResponse(String email) {}
+
+    record ServiceConfig(boolean external, String consoleUrl, boolean configured, String fromAddress, int providerCount) {}
 }

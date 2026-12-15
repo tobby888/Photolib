@@ -248,6 +248,15 @@ photolib:
     site-base-url: ${SMTP_SITE_BASE_URL:${WECOM_SITE_BASE_URL:}}
     # 后台配置的发信邮箱密码（授权码）的 AES-GCM 加密密钥（Base64 编码，16/24/32 字节）；留空沿用 MFA_ENCRYPTION_KEY。
     encryption-key: ${SMTP_ENCRYPTION_KEY:${MFA_ENCRYPTION_KEY:}}
+  # 独立统一邮件服务（PhotolibMail）：配齐 base-url 与 token 后自动接管全部发信与邮件模板读取；
+  # 同机部署推荐 base-url 填内网地址 http://127.0.0.1:8092，public-url 填控制台 HTTPS 地址供管理后台跳转。
+  mail-service:
+    base-url: ${MAIL_SERVICE_URL:}
+    public-url: ${MAIL_SERVICE_PUBLIC_URL:}
+    token: ${MAIL_SERVICE_TOKEN:}
+    connect-timeout: ${MAIL_SERVICE_CONNECT_TIMEOUT:5s}
+    read-timeout: ${MAIL_SERVICE_READ_TIMEOUT:90s}
+    template-cache-ttl: ${MAIL_SERVICE_TEMPLATE_CACHE_TTL:30s}
   # V38 起通知外发改走企业微信；DirectMail 仅用于重试 V38 之前遗留的邮件投递记录。
   direct-mail:
     region-id: ${DIRECTMAIL_REGION_ID:cn-hangzhou}

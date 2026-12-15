@@ -39,14 +39,8 @@ public class WorklogMailTemplates {
         return view(kind);
     }
 
-    public Rendered render(Kind kind, Details details, BrandSnapshot brand, boolean preview,
-                           String subject, String html, String layout) {
-        if (subject == null || html == null) {
-            var template = store.current(kind.name(), kind.subject, kind.resource);
-            if (subject == null) subject = template.subject();
-            if (html == null) html = template.html();
-        }
-        Map<String, String> values = MailRendering.branding(brand, preview);
+    public Map<String, String> variablesMap(Kind kind, Details details) {
+        Map<String, String> values = new LinkedHashMap<>();
         values.put("recipientName", details.recipientName());
         values.put("projectTitle", fallback(details.projectTitle()));
         values.put("workDate", details.workDate().toString());
@@ -61,6 +55,18 @@ public class WorklogMailTemplates {
             values.put("reviewerName", fallback(details.reviewerName()));
         }
         values.put("siteUrl", smtp.siteUrl() == null ? "" : smtp.siteUrl());
+        return values;
+    }
+
+    public Rendered render(Kind kind, Details details, BrandSnapshot brand, boolean preview,
+                           String subject, String html, String layout) {
+        if (subject == null || html == null) {
+            var template = store.current(kind.name(), kind.subject, kind.resource);
+            if (subject == null) subject = template.subject();
+            if (html == null) html = template.html();
+        }
+        Map<String, String> values = MailRendering.branding(brand, preview);
+        values.putAll(variablesMap(kind, details));
         String fullHtml = MailLayoutService.wrap(layout == null ? layouts.current().html() : layout, html);
         String rendered = MailRendering.fill(fullHtml, values, true, HTML_VARIABLES);
         return new Rendered(MailRendering.subject(subject, values, HTML_VARIABLES), rendered, Jsoup.parse(rendered).wholeText().strip());

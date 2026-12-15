@@ -4,12 +4,15 @@ import cn.photolib.admin.BrandSnapshotService;
 import cn.photolib.mail.MailRendering;
 import cn.photolib.mail.MailSender;
 import cn.photolib.mail.OutgoingMail;
+import cn.photolib.mail.RemoteMailServiceClient;
 import cn.photolib.mail.WorklogMailTemplates;
 import cn.photolib.mail.WorklogMailTemplates.Details;
 import cn.photolib.mail.WorklogMailTemplates.Kind;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
 
@@ -25,14 +28,23 @@ class WorklogMailDelivery {
     private final MailSender sender;
     private final WorklogMailTemplates templates;
     private final Executor executor;
+    private final RemoteMailServiceClient remoteMail;
 
     WorklogMailDelivery(JdbcClient jdbc, BrandSnapshotService brands, MailSender sender, WorklogMailTemplates templates,
-                        @Qualifier("applicationTaskExecutor") Executor executor) {
+                        Executor executor) {
+        this(jdbc, brands, sender, templates, executor, null);
+    }
+
+    @Autowired
+    WorklogMailDelivery(JdbcClient jdbc, BrandSnapshotService brands, MailSender sender, WorklogMailTemplates templates,
+                        @Qualifier("applicationTaskExecutor") Executor executor,
+                        @Nullable RemoteMailServiceClient remoteMail) {
         this.jdbc = jdbc;
         this.brands = brands;
         this.sender = sender;
         this.templates = templates;
         this.executor = executor;
+        this.remoteMail = remoteMail;
     }
 
     @TransactionalEventListener
@@ -66,6 +78,13 @@ class WorklogMailDelivery {
             var brand = brands.current();
             var details = new Details(recipient.name(), project.get().value(), event.workDate(), event.shootingMinutes(),
                     event.retouchingMinutes(), event.reason(), event.submitIp(), event.userAgent(), event.reviewerName());
+            if (remoteMail != null && remoteMail.enabled()) {
+                var vars = templates.variablesMap(event.kind(), details);
+                String idemKey = "photolib-worklog-" + event.kind().name().toLowerCase() + "-" + event.worklogId();
+                remoteMail.sendTemplate(event.kind().name(), vars, recipient.email().strip(), recipient.name(),
+                        brand.title(), idemKey, true);
+                return;
+            }
             var rendered = templates.render(event.kind(), details, brand, false, null, null, null);
             sender.send(new OutgoingMail(recipient.email().strip(), recipient.name(), brand.title(), rendered.subject(),
                     rendered.html(), rendered.plainText(), MailRendering.images(brand)));

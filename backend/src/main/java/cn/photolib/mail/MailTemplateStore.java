@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
 
 import java.io.IOException;
@@ -26,19 +27,32 @@ public class MailTemplateStore {
     private final JdbcClient jdbc;
     private final Map<String, String> defaults = new ConcurrentHashMap<>();
     private final TransactionalCache<String, Optional<Template>> storedCache;
+    private final RemoteMailServiceClient remote;
 
     @Autowired
-    public MailTemplateStore(JdbcClient jdbc, AppCacheRegistry cacheRegistry) {
+    public MailTemplateStore(JdbcClient jdbc, AppCacheRegistry cacheRegistry,
+                             @Nullable RemoteMailServiceClient remote) {
         this.jdbc = jdbc;
         this.storedCache = cacheRegistry == null ? null
                 : cacheRegistry.create("mail-templates", 64, cacheRegistry.properties().mailTemplateTtl(), false);
+        this.remote = remote;
+    }
+
+    public MailTemplateStore(JdbcClient jdbc, AppCacheRegistry cacheRegistry) {
+        this(jdbc, cacheRegistry, null);
     }
 
     public MailTemplateStore(JdbcClient jdbc) {
-        this(jdbc, null);
+        this(jdbc, null, null);
     }
 
     public Template current(String code, String subject, String resource) {
+        if (remote != null && remote.enabled()) {
+            Optional<Template> fromRemote = remote.fetchTemplate(code);
+            if (fromRemote.isPresent()) {
+                return fromRemote.get();
+            }
+        }
         return stored(code).orElseGet(() -> new Template(subject, defaultHtml(resource), false, null, null, 0));
     }
 
