@@ -1,8 +1,10 @@
 package cn.photolib.mail;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.dao.DataAccessException;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -31,14 +33,25 @@ public class SmtpMailSender implements MailSender {
 
     private final SmtpProperties properties;
     private final SmtpAccountService accounts;
+    private final RemoteMailServiceClient remote;
 
     public SmtpMailSender(SmtpProperties properties, SmtpAccountService accounts) {
+        this(properties, accounts, null);
+    }
+
+    @Autowired
+    public SmtpMailSender(SmtpProperties properties, SmtpAccountService accounts,
+                          @Nullable RemoteMailServiceClient remote) {
         this.properties = properties;
         this.accounts = accounts;
+        this.remote = remote;
     }
 
     @Override
     public boolean configured() {
+        if (remote != null && remote.enabled()) {
+            return remote.status().configured();
+        }
         if (properties.configured()) return true;
         try {
             return accounts.enabledCount() > 0;
@@ -50,12 +63,19 @@ public class SmtpMailSender implements MailSender {
 
     @Override
     public String fromAddress() {
+        if (remote != null && remote.enabled()) {
+            return remote.status().fromAddress();
+        }
         List<SmtpServer> routes = routes();
         return routes.isEmpty() ? null : routes.getFirst().sender();
     }
 
     @Override
     public void send(OutgoingMail mail) {
+        if (remote != null && remote.enabled()) {
+            remote.send(mail);
+            return;
+        }
         List<SmtpServer> routes = routes();
         if (routes.isEmpty()) throw new MailDeliveryException(NOT_CONFIGURED);
         List<Failure> failures = new ArrayList<>();

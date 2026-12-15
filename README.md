@@ -412,7 +412,15 @@ curl "https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=<企业ID>&corpsecret=
 
 PDF 在浏览器里生成（按 A4 分页截图，正文里的链接保留为可点链接），服务器不需要安装中文字体；文字因此不能选中复制。
 
-只发站内信不需要下面的配置。要发邮件，在 `backend/.env` 中配置：
+只发站内信不需要下面的配置。推荐使用独立的统一邮件服务 [PhotolibMail](https://github.com/tobby888/PhotolibMail) 托管发信服务商与全生态邮件模板（在 `backend/.env` 中配置以下三项即可自动接管全部发信与模板读取，后台「邮件模板」页将自动切换为托管入口）：
+
+| 变量 | 说明 |
+|---|---|
+| `MAIL_SERVICE_URL` | PhotolibMail 内网基地址，同机部署推荐 `http://127.0.0.1:8092` |
+| `MAIL_SERVICE_PUBLIC_URL` | PhotolibMail 控制台对外 HTTPS 地址（如 `https://mail.example.com`），供后台跳转 |
+| `MAIL_SERVICE_TOKEN` | 在 PhotolibMail 控制台「接入应用」为 PhotoLib 签发的 API Token |
+
+若未启用 PhotolibMail，也可在 `backend/.env` 中直接配置本地 SMTP：
 
 | 变量 | 说明 |
 |---|---|
