@@ -103,12 +103,15 @@ class MissingObjectPhotoCleanupJobTests {
                 SELECT COUNT(*) FROM admin_alert
                 WHERE type='PHOTO_MISSING_OBJECT_CLEANED' AND resolved=0
                 """).query(Long.class).single()).isOne();
-        // Objects that only this record referenced are now orphans.
-        assertThat(storage.find(leftoverPreview)).isEmpty();
-        assertThat(storage.find(leftoverOriginal)).isEmpty();
+        // 软删除要真能撤销：预览和原图都得留着。原图还是重新生成成品图的唯一来源，
+        // 删掉它，改回 deleted=0 也只能恢复出一条什么都打不开的记录。
+        assertThat(storage.find(leftoverPreview)).isPresent();
+        assertThat(storage.find(leftoverOriginal)).isPresent();
         assertThat(storage.find(presentKey)).isPresent();
 
         storage.delete(presentKey);
+        storage.delete(leftoverPreview);
+        storage.delete(leftoverOriginal);
     }
 
     @Test
