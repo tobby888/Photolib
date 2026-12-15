@@ -32,6 +32,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -181,8 +183,8 @@ public class WorklogService {
         worklog.setStatus(WorklogStatus.SUBMITTED);
         mapper.insert(worklog);
         invalidateStatistics();
-        recordReview(worklog, WorklogStatus.SUBMITTED, null, command.responsibleUserId());
-        publishShareMail(worklog, Kind.WORKLOG_SUBMITTED, command.submitIp(), command.userAgent(), null);
+        long reviewLogId = recordReview(worklog, WorklogStatus.SUBMITTED, null, command.responsibleUserId());
+        publishShareMail(worklog, reviewLogId, Kind.WORKLOG_SUBMITTED, command.submitIp(), command.userAgent(), null);
         return worklog;
     }
 
@@ -410,8 +412,8 @@ public class WorklogService {
         worklog.setConfirmedAt(LocalDateTime.now());
         worklog.setVersion(version);
         updateChecked(worklog);
-        recordReview(worklog, WorklogStatus.CONFIRMED, null, confirmer.id());
-        publishShareMail(worklog, Kind.WORKLOG_APPROVED, null, null, confirmer.displayName());
+        long reviewLogId = recordReview(worklog, WorklogStatus.CONFIRMED, null, confirmer.id());
+        publishShareMail(worklog, reviewLogId, Kind.WORKLOG_APPROVED, null, null, confirmer.displayName());
         notifications.notifyUser(worklog.getUserId(), "WORKLOG_CONFIRMED",
                 "工时已确认", NotificationService.paragraphs(
                         "工时记录 #" + worklog.getId() + declaredBy(worklog) + " 已确认"));
@@ -555,9 +557,10 @@ public class WorklogService {
         invalidateStatistics();
         WorklogEntity saved = mapper.selectById(id);
         if (statusChanged && status != WorklogStatus.DRAFT) {
-            recordReview(saved, status, status == WorklogStatus.REJECTED ? rejectReason : null, admin.id());
+            long reviewLogId = recordReview(saved, status,
+                    status == WorklogStatus.REJECTED ? rejectReason : null, admin.id());
             if (status == WorklogStatus.CONFIRMED) {
-                publishShareMail(saved, Kind.WORKLOG_APPROVED, null, null, admin.displayName());
+                publishShareMail(saved, reviewLogId, Kind.WORKLOG_APPROVED, null, null, admin.displayName());
             }
         }
         if (!worklog.getUserId().equals(admin.id())) {
@@ -569,9 +572,15 @@ public class WorklogService {
         return new Correction(saved, changes);
     }
 
-    private void publishShareMail(WorklogEntity worklog, Kind kind, String submitIp, String userAgent, String reviewer) {
+    /**
+     * @param reviewLogId 这次提交 / 确认在 {@code worklog_review_log} 里的那一行。同一条工时可以被确认不止一次
+     *                    （退回后重交再确认、管理员更正时改回已确认），每一次都要发信；统一邮件服务按幂等键去重，
+     *                    所以键要落到「哪一次」上，而不是只落到「哪条工时」上。
+     */
+    private void publishShareMail(WorklogEntity worklog, long reviewLogId, Kind kind, String submitIp,
+                                  String userAgent, String reviewer) {
         if (worklog.getShareLinkId() == null) return;
-        events.publishEvent(new WorklogMailDelivery.Event(kind, worklog.getId(), worklog.getMemberName(),
+        events.publishEvent(new WorklogMailDelivery.Event(kind, worklog.getId(), reviewLogId, worklog.getMemberName(),
                 worklog.getWorkDate(), worklog.getShootingMinutes(), worklog.getRetouchingMinutes(),
                 worklog.getRemark(), submitIp, userAgent, reviewer));
     }
@@ -951,8 +960,9 @@ public class WorklogService {
      * {@code reject_reason} 清空；邮件清算单要列出每次申报的时间和每一次退回的原因，靠的是这张表。
      * 和状态更新在同一个事务里，状态改失败（乐观锁冲突）时这一行一起回滚。
      */
-    private void recordReview(WorklogEntity worklog, WorklogStatus action, String reason, Long actorId) {
+    private long recordReview(WorklogEntity worklog, WorklogStatus action, String reason, Long actorId) {
         boolean submitted = action == WorklogStatus.SUBMITTED;
+        KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbc.sql("""
                 INSERT INTO worklog_review_log(worklog_id, action, reason, actor_id,
                     shooting_minutes, retouching_minutes, backfilled, created_at)
@@ -965,6 +975,9 @@ public class WorklogService {
                 .param("shooting", submitted ? worklog.getShootingMinutes() : null)
                 .param("retouching", submitted ? worklog.getRetouchingMinutes() : null)
                 .param("createdAt", LocalDateTime.now())
-                .update();
+                .update(keyHolder, "id");
+        Number id = keyHolder.getKey();
+        if (id == null) throw new IllegalStateException("工时审核流水没有返回主键");
+        return id.longValue();
     }
 }

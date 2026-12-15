@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 import java.time.LocalDate;
+import java.util.Locale;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 
@@ -88,7 +89,7 @@ class WorklogMailDelivery {
                     return;
                 }
                 var vars = templates.variablesMap(event.kind(), details);
-                String idemKey = "photolib-worklog-" + event.kind().name().toLowerCase() + "-" + event.worklogId();
+                String idemKey = idempotencyKey(event);
                 remoteMail.sendTemplate(event.kind().name(), vars, recipient.email().strip(), recipient.name(),
                         brand.title(), idemKey, true);
                 return;
@@ -101,7 +102,16 @@ class WorklogMailDelivery {
         }
     }
 
-    record Event(Kind kind, Long worklogId, String memberName, LocalDate workDate, int shootingMinutes,
+    /**
+     * 统一邮件服务按这个键去重。键落到审核流水那一行上：同一条工时被再次确认（退回后重交、管理员更正改回已确认）
+     * 是新的一次，要再发；只有同一次事件重复投递才算重复。
+     */
+    static String idempotencyKey(Event event) {
+        return "photolib-worklog-" + event.kind().name().toLowerCase(Locale.ROOT) + "-" + event.worklogId()
+                + "-r" + event.reviewLogId();
+    }
+
+    record Event(Kind kind, Long worklogId, long reviewLogId, String memberName, LocalDate workDate, int shootingMinutes,
                  int retouchingMinutes, String reason, String submitIp, String userAgent, String reviewerName) {}
 
     private record Recipient(String name, String email) {}

@@ -40,7 +40,9 @@ import java.util.stream.Collectors;
  *   <li>Photos an active adoption points at are never deleted, only reported.</li>
  *   <li>Deletion is the same soft delete the manual gallery flow performs, so an
  *       operator can restore a record with {@code deleted=0}, and every removal
- *       leaves an audit row.</li>
+ *       leaves an audit row. The preview and the retained original are never
+ *       deleted here, otherwise a restored record would have nothing to show and
+ *       the finished image could no longer be regenerated.</li>
  *   <li>Every HEAD is billed and the application is redeployed often, so a photo
  *       whose object was confirmed <em>present</em> by the persisted OSS check
  *       cache ({@link OssObjectCheckStore}) within the admin-configured re-check
@@ -210,9 +212,13 @@ public class MissingObjectPhotoCleanupJob {
 
         int deleted = 0;
         for (PhotoRecord photo : deletable) {
+            // Only the row is soft deleted. The preview and the retained original
+            // stay in storage on purpose: the original is the one source the
+            // finished image can be regenerated from, and deleting either would
+            // turn "set deleted=0 to undo a false positive" into a record that
+            // opens nothing.
             if (softDelete(photo)) {
                 deleted++;
-                releaseLeftoverObjects(photo);
             } else {
                 log.warn("软删除缺失成品图的记录未命中（并发变化），保留现状：photoId={}", photo.id());
             }
@@ -354,26 +360,6 @@ public class MissingObjectPhotoCleanupJob {
     private String jsonEscape(String value) {
         if (value == null) return "";
         return value.replace("\\", "\\\\").replace("\"", "\\\"");
-    }
-
-    /**
-     * The finished object is already gone, so only the preview and the retained
-     * original can be left behind. Best effort: the record is already deleted and
-     * a failure here just leaves an orphan object.
-     */
-    private void releaseLeftoverObjects(PhotoRecord photo) {
-        deleteQuietly(photo.id(), "缩略图", photo.thumbnailObjectKey());
-        deleteQuietly(photo.id(), "原图", photo.originalObjectKey());
-    }
-
-    private void deleteQuietly(long photoId, String objectType, String objectKey) {
-        if (!StringUtils.hasText(objectKey)) return;
-        try {
-            storage.delete(objectKey);
-        } catch (RuntimeException exception) {
-            log.warn("数据库记录已软删除，但{}清理失败（photoId={}, objectKey={}），需要人工或清理任务重试",
-                    objectType, photoId, objectKey, exception);
-        }
     }
 
     private String examples(List<Long> photoIds) {
