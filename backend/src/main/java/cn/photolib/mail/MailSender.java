@@ -8,4 +8,11 @@ public interface MailSender {
     String fromAddress();
 
     void send(OutgoingMail mail);
+
+    /**
+     * 未配置或远程服务异常时返回面向管理员的明确原因；本地 SMTP 未配置时返回 {@code null} 以沿用默认文案。
+     */
+    default String unconfiguredReason() {
+        return null;
+    }
 }

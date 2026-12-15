@@ -71,6 +71,22 @@ public class SmtpMailSender implements MailSender {
     }
 
     @Override
+    public String unconfiguredReason() {
+        if (remote != null && remote.enabled()) {
+            RemoteMailServiceClient.RemoteStatus status = remote.status();
+            if (!status.connected()) {
+                return status.error() != null && !status.error().isBlank()
+                        ? status.error()
+                        : "无法连接 PhotolibMail 统一邮件服务，请检查 MAIL_SERVICE_URL 与 MAIL_SERVICE_TOKEN";
+            }
+            if (!status.configured()) {
+                return "PhotolibMail 统一邮件服务尚未配置发信服务商，请前往 PhotolibMail 控制台添加可用的 SMTP 服务商";
+            }
+        }
+        return null;
+    }
+
+    @Override
     public void send(OutgoingMail mail) {
         if (remote != null && remote.enabled()) {
             remote.send(mail);

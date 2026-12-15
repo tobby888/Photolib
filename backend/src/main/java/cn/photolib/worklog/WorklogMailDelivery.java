@@ -50,7 +50,9 @@ class WorklogMailDelivery {
     @TransactionalEventListener
     public void enqueue(Event event) {
         try {
-            if (sender.configured()) executor.execute(() -> deliver(event));
+            if ((remoteMail != null && remoteMail.enabled()) || sender.configured()) {
+                executor.execute(() -> deliver(event));
+            }
         } catch (RejectedExecutionException ex) {
             log.warn("工时邮件未入队：worklogId={}, kind={}", event.worklogId(), event.kind());
         }
@@ -79,6 +81,12 @@ class WorklogMailDelivery {
             var details = new Details(recipient.name(), project.get().value(), event.workDate(), event.shootingMinutes(),
                     event.retouchingMinutes(), event.reason(), event.submitIp(), event.userAgent(), event.reviewerName());
             if (remoteMail != null && remoteMail.enabled()) {
+                RemoteMailServiceClient.RemoteStatus st = remoteMail.status();
+                if (!st.connected() || !st.configured()) {
+                    log.warn("工时邮件跳过发送：worklogId={}, kind={}, reason={}", event.worklogId(), event.kind(),
+                            st.error() != null ? st.error() : "PhotolibMail 尚未配置发信服务商");
+                    return;
+                }
                 var vars = templates.variablesMap(event.kind(), details);
                 String idemKey = "photolib-worklog-" + event.kind().name().toLowerCase() + "-" + event.worklogId();
                 remoteMail.sendTemplate(event.kind().name(), vars, recipient.email().strip(), recipient.name(),
@@ -89,7 +97,7 @@ class WorklogMailDelivery {
             sender.send(new OutgoingMail(recipient.email().strip(), recipient.name(), brand.title(), rendered.subject(),
                     rendered.html(), rendered.plainText(), MailRendering.images(brand)));
         } catch (RuntimeException ex) {
-            log.warn("工时邮件发送失败：worklogId={}, kind={}, error={}", event.worklogId(), event.kind(), ex.getClass().getSimpleName());
+            log.warn("工时邮件发送失败：worklogId={}, kind={}, error={}", event.worklogId(), event.kind(), ex.getMessage());
         }
     }
 

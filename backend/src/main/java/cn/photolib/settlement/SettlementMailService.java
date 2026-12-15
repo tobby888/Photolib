@@ -113,7 +113,9 @@ public class SettlementMailService {
     public Status status() {
         Long active = jdbc.sql("SELECT id FROM settlement_mail_batch WHERE active_slot=:slot")
                 .param("slot", ACTIVE).query(Long.class).optional().orElse(null);
-        return new Status(mailSender.configured(), mailSender.fromAddress(), active, siteUrl() != null);
+        boolean configured = mailSender.configured();
+        return new Status(configured, mailSender.fromAddress(), active, siteUrl() != null,
+                configured ? null : mailSender.unconfiguredReason());
     }
 
     public List<Recipient> recipients(LocalDate from, LocalDate to, AuthenticatedUser principal) {
@@ -548,8 +550,11 @@ public class SettlementMailService {
 
     private void requireConfigured() {
         if (!mailSender.configured()) {
+            String reason = mailSender.unconfiguredReason();
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
-                    "邮件服务未配置：请在「系统管理 → 邮件模板 → 发信邮箱」添加可用的 SMTP 邮箱，"
+                    reason != null
+                            ? reason + "；现在可以只发站内信"
+                            : "邮件服务未配置：请在「系统管理 → 邮件模板 → 发信邮箱」添加可用的 SMTP 邮箱，"
                             + "或在服务器 .env 中填写 SMTP_HOST、SMTP_USERNAME 和 SMTP_PASSWORD；现在可以只发站内信");
         }
     }
@@ -570,7 +575,12 @@ public class SettlementMailService {
     private record BatchContext(BatchRow batch, String subject, String html, BrandSnapshot brand, String siteUrl) {}
 
     /** {@code activeBatchId}：正在发送的批次，没有时为 {@code null}。{@code configured}：能不能发邮件。 */
-    public record Status(boolean configured, String fromAddress, Long activeBatchId, boolean siteUrlConfigured) {}
+    public record Status(boolean configured, String fromAddress, Long activeBatchId, boolean siteUrlConfigured,
+                         String unconfiguredReason) {
+        public Status(boolean configured, String fromAddress, Long activeBatchId, boolean siteUrlConfigured) {
+            this(configured, fromAddress, activeBatchId, siteUrlConfigured, null);
+        }
+    }
 
     /** {@code deliveries} 只在查单个批次时有值。 */
     public record BatchView(long id, String status, LocalDate from, LocalDate to, String createdByName, int total,

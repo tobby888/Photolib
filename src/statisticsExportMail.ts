@@ -51,6 +51,7 @@ export interface ExportMailStatus {
   siteUrlConfigured: boolean
   downloadTtlMinutes: number
   cdnEnabled: boolean
+  unconfiguredReason?: string | null
 }
 
 export interface ExportMailSettings {

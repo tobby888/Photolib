@@ -17,17 +17,21 @@ const statisticsExport = 'STATISTICS_EXPORT'
 interface MailServiceConfig {
   external: boolean
   consoleUrl: string | null
+  connected?: boolean
   configured: boolean
   fromAddress: string | null
   providerCount: number
+  error?: string | null
 }
 
 const DEFAULT_CONFIG: MailServiceConfig = {
   external: false,
   consoleUrl: null,
+  connected: true,
   configured: false,
   fromAddress: null,
   providerCount: 0,
+  error: null,
 }
 
 export default function MailTemplatePage() {
@@ -42,13 +46,27 @@ export default function MailTemplatePage() {
   )
 
   if (serviceConfig.external) {
+    const connected = serviceConfig.connected !== false
+    const alertType = !connected ? 'error' : serviceConfig.configured ? 'info' : 'warning'
+    const alertTitle = !connected
+      ? 'PhotolibMail 统一邮件服务连接或鉴权失败'
+      : '发信服务商与邮件模板已托管至 PhotolibMail 统一邮件服务'
+    const alertDescription = !connected
+      ? (serviceConfig.error || '无法连接 PhotolibMail 或访问令牌无效，请核对 PhotoLib 服务器 .env 中的 MAIL_SERVICE_URL 与 MAIL_SERVICE_TOKEN。')
+      : '当前 PhotoLib 的全部外发邮件（工时通知、工作清算单、统计导出）与公共版式、业务邮件模板均已交由独立服务 PhotolibMail 统一管理；管理员与获授权部长也可以在 PhotolibMail 中直接发送自定义消息邮件。'
+    const statusTag = !connected
+      ? <Tag color="error">连接/鉴权失败</Tag>
+      : serviceConfig.configured
+        ? <Tag color="success">{`已配置 ${serviceConfig.providerCount} 个发信通道`}</Tag>
+        : <Tag color="warning">尚未配置发信服务商</Tag>
+
     return (
       <Space orientation="vertical" size={16} style={{ width: '100%' }}>
         <Alert
-          type={serviceConfig.configured ? 'info' : 'warning'}
+          type={alertType}
           showIcon
-          message="发信服务商与邮件模板已托管至 PhotolibMail 统一邮件服务"
-          description="当前 PhotoLib 的全部外发邮件（工时通知、工作清算单、统计导出）与公共版式、业务邮件模板均已交由独立服务 PhotolibMail 统一管理；管理员与获授权部长也可以在 PhotolibMail 中直接发送自定义消息邮件。"
+          message={alertTitle}
+          description={alertDescription}
         />
         <Card>
           <Space orientation="vertical" size={16} style={{ width: '100%' }}>
@@ -57,11 +75,14 @@ export default function MailTemplatePage() {
                 <Space>
                   <MailOutlined />
                   <Typography.Text strong>PhotolibMail 统一邮件服务</Typography.Text>
-                  <Tag color={serviceConfig.configured ? 'success' : 'warning'}>
-                    {serviceConfig.configured ? `已配置 ${serviceConfig.providerCount} 个发信通道` : '尚未配置发信服务商'}
-                  </Tag>
+                  {statusTag}
                 </Space>
               </Descriptions.Item>
+              {!connected && serviceConfig.error && (
+                <Descriptions.Item label="失败原因">
+                  <Typography.Text type="danger">{serviceConfig.error}</Typography.Text>
+                </Descriptions.Item>
+              )}
               <Descriptions.Item label="当前首选发件地址">
                 {serviceConfig.fromAddress ? <Typography.Text code>{serviceConfig.fromAddress}</Typography.Text> : '—'}
               </Descriptions.Item>

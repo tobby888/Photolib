@@ -86,7 +86,7 @@ function StatisticsExportMailContent({ initialRange }: { initialRange: [string, 
   const configured = status.data?.configured ?? false
   const recipientEmail = status.data?.recipientEmail ?? null
   const sendBlocked = !configured
-    ? '邮件服务未配置，请先由管理员在「系统管理 → 邮件模板 → 发信邮箱」配置 SMTP'
+    ? (status.data?.unconfiguredReason || '邮件服务未配置，请先由管理员在「系统管理 → 邮件模板 → 发信邮箱」配置 SMTP')
     : !recipientEmail
       ? '你的账号还没有填写邮箱，请先补全邮箱后再发送'
       : undefined
@@ -158,7 +158,7 @@ function StatisticsExportMailContent({ initialRange }: { initialRange: [string, 
   return <div className="settlement-mail">
     {status.data && !configured && <Alert type="warning" showIcon className="settlement-mail-alert"
       title="邮件服务还没有配置"
-      description="请管理员在「系统管理 → 邮件模板 → 发信邮箱」添加可用的 SMTP 邮箱，或在服务器 .env 中配置 SMTP 后再发送。现在可以先筛选成员并预览邮件效果。" />}
+      description={status.data.unconfiguredReason || '请管理员在「系统管理 → 邮件模板 → 发信邮箱」添加可用的 SMTP 邮箱，或在服务器 .env 中配置 SMTP 后再发送。现在可以先筛选成员并预览邮件效果。'} />}
     {status.data && configured && !recipientEmail && <Alert type="warning" showIcon className="settlement-mail-alert"
       title="你的账号没有填写邮箱"
       description="统计导出信息会通过邮件发送到当前登录账号的邮箱，请先在个人资料或联系管理员补全邮箱。" />}

@@ -64,9 +64,11 @@ public class StatisticsExportMailService {
     public Status status(AuthenticatedUser principal) {
         requireGlobal(principal);
         SettingView setting = settings.current();
-        return new Status(mailSender.configured(), mailSender.fromAddress(),
+        boolean configured = mailSender.configured();
+        return new Status(configured, mailSender.fromAddress(),
                 findOwnEmail(principal.id()), smtp.siteUrl() != null,
-                setting.downloadTtlMinutes(), setting.cdnEnabled());
+                setting.downloadTtlMinutes(), setting.cdnEnabled(),
+                configured ? null : mailSender.unconfiguredReason());
     }
 
     public CandidatePayload candidates(LocalDate from, LocalDate to, AuthenticatedUser principal) {
@@ -361,8 +363,11 @@ public class StatisticsExportMailService {
 
     private void requireConfigured() {
         if (!mailSender.configured()) {
+            String reason = mailSender.unconfiguredReason();
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
-                    "邮件服务未配置：请在「系统管理 → 邮件模板 → 发信邮箱」添加可用的 SMTP 邮箱，"
+                    reason != null
+                            ? reason
+                            : "邮件服务未配置：请在「系统管理 → 邮件模板 → 发信邮箱」添加可用的 SMTP 邮箱，"
                             + "或在服务器 .env 中填写 SMTP_HOST、SMTP_USERNAME 和 SMTP_PASSWORD");
         }
     }
@@ -382,7 +387,12 @@ public class StatisticsExportMailService {
                              String objectPrefix, LocalDateTime expiresAt) {}
 
     public record Status(boolean configured, String fromAddress, String recipientEmail, boolean siteUrlConfigured,
-                         int downloadTtlMinutes, boolean cdnEnabled) {}
+                         int downloadTtlMinutes, boolean cdnEnabled, String unconfiguredReason) {
+        public Status(boolean configured, String fromAddress, String recipientEmail, boolean siteUrlConfigured,
+                      int downloadTtlMinutes, boolean cdnEnabled) {
+            this(configured, fromAddress, recipientEmail, siteUrlConfigured, downloadTtlMinutes, cdnEnabled, null);
+        }
+    }
 
     public record RecordView(long id, String status, LocalDate from, LocalDate to, String createdByName,
                              String recipientEmail, int selectedCount, int withRecordsCount,
