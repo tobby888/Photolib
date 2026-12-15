@@ -173,7 +173,7 @@ function SettlementMailContent({ initialRange }: { initialRange: [string, string
   return <div className="settlement-mail">
     {status.data && !configured && <Alert type="info" showIcon className="settlement-mail-alert"
       title="邮件服务还没有配置，现在只能发站内信"
-      description="要同时发邮件，请管理员在「系统管理 → 邮件模板 → 发信邮箱」添加可用的 SMTP 邮箱，或在服务器 .env 中配置 SMTP。" />}
+      description={status.data.unconfiguredReason || '要同时发邮件，请管理员在「系统管理 → 邮件模板 → 发信邮箱」添加可用的 SMTP 邮箱，或在服务器 .env 中配置 SMTP。'} />}
     {status.data && configured && <Typography.Text type="secondary" className="settlement-mail-from">
       发信邮箱：{status.data.fromAddress}
     </Typography.Text>}
@@ -274,7 +274,7 @@ function SettlementMailContent({ initialRange }: { initialRange: [string, string
             <Typography.Text type="secondary">发送方式</Typography.Text>
             <Checkbox checked={channels.inbox} onChange={event => setChosenChannels({ ...channels, inbox: event.target.checked })}>
               站内信</Checkbox>
-            <Tooltip title={configured ? undefined : '邮件服务未配置'}>
+            <Tooltip title={configured ? undefined : (status.data?.unconfiguredReason || '邮件服务未配置')}>
               <Checkbox checked={channels.email} disabled={!configured}
                 onChange={event => setChosenChannels({ ...channels, email: event.target.checked })}>邮件</Checkbox>
             </Tooltip>

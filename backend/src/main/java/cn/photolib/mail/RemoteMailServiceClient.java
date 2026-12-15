@@ -77,36 +77,60 @@ public class RemoteMailServiceClient {
     }
 
     public RemoteStatus status() {
-        if (!enabled()) return new RemoteStatus(false, null, 0);
+        if (!enabled()) return new RemoteStatus(false, false, null, 0, "未配置 PhotolibMail 服务地址或访问令牌");
         CachedStatus cached = cachedStatus;
         Instant now = Instant.now();
         if (cached != null && now.isBefore(cached.expiresAt())) {
             return cached.status();
         }
+        return fetchStatus(now);
+    }
+
+    /** 绕过短缓存实时探测 PhotolibMail 连接、鉴权与发信服务商状态（用于管理页查看与手动刷新）。 */
+    public RemoteStatus refreshStatus() {
+        cachedStatus = null;
+        if (!enabled()) return new RemoteStatus(false, false, null, 0, "未配置 PhotolibMail 服务地址或访问令牌");
+        return fetchStatus(Instant.now());
+    }
+
+    private RemoteStatus fetchStatus(Instant now) {
+        String baseUrl = properties.normalizedBaseUrl();
         try {
             HttpRequest req = authorizedRequest("/api/v1/send/status")
                     .GET()
                     .timeout(properties.connectTimeout())
                     .build();
             HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (res.statusCode() == 200) {
-                JsonNode root = objectMapper.readTree(res.body());
-                if ("OK".equals(root.path("code").asText())) {
+            int code = res.statusCode();
+            if (code == 200) {
+                JsonNode root = parseQuietly(res.body());
+                if (root != null && root.isObject() && "OK".equals(root.path("code").asText())) {
                     JsonNode data = root.path("data");
                     boolean configured = data.path("configured").asBoolean(false);
                     String from = textOrNull(data.path("fromAddress"));
                     int count = data.path("providerCount").asInt(0);
-                    RemoteStatus latest = new RemoteStatus(configured, from, count);
+                    RemoteStatus latest = new RemoteStatus(true, configured, from, count, null);
                     cachedStatus = new CachedStatus(latest, now.plusSeconds(STATUS_CACHE_SECONDS));
                     return latest;
                 }
+                String err = "PhotolibMail 状态接口返回非预期内容（请检查 MAIL_SERVICE_URL 是否指向服务根地址而非前端路由）";
+                log.warn(err);
+                cachedStatus = null;
+                return new RemoteStatus(false, false, null, 0, err);
             }
-            log.warn("查询 PhotolibMail 发信状态返回异常：HTTP {}", res.statusCode());
+            String err = describeHttpFailure(code, res);
+            log.warn("查询 PhotolibMail 发信状态异常：{}", err);
+            cachedStatus = null;
+            return new RemoteStatus(false, false, null, 0, err);
         } catch (Exception ex) {
             if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
-            log.warn("查询 PhotolibMail 发信状态失败：{}", ex.getMessage());
+            String detail = ex.getMessage();
+            if (detail == null || detail.isBlank()) detail = ex.getClass().getSimpleName();
+            String err = "无法连接 PhotolibMail（" + baseUrl + "）：" + detail;
+            log.warn("查询 PhotolibMail 发信状态失败：{}", err);
+            cachedStatus = null;
+            return new RemoteStatus(false, false, null, 0, err);
         }
-        return cached != null ? cached.status() : new RemoteStatus(false, null, 0);
     }
 
     public void send(OutgoingMail mail) {
@@ -163,13 +187,22 @@ public class RemoteMailServiceClient {
                     .build();
             HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (res.statusCode() == 200) {
-                JsonNode root = objectMapper.readTree(res.body());
-                if ("OK".equals(root.path("code").asText())) {
+                JsonNode root = parseQuietly(res.body());
+                if (root != null && root.isObject() && "OK".equals(root.path("code").asText())) {
                     JsonNode data = root.path("data");
                     String subject = data.path("subject").asText("");
                     String html = data.path("html").asText("");
                     boolean customized = data.path("customized").asBoolean(false);
                     int version = data.path("version").asInt(0);
+                    if (!"SHARED_LAYOUT".equals(remoteCode)) {
+                        String layoutHtml = data.path("layoutHtml").asText("");
+                        if (!layoutHtml.isBlank()) {
+                            int layoutVer = data.path("layoutVersion").asInt(0);
+                            templateCache.put("SHARED_LAYOUT", new CachedTemplate(
+                                    new MailTemplateStore.Template("", layoutHtml, layoutVer > 0, null, "PhotolibMail", layoutVer),
+                                    now.plus(properties.templateCacheTtl())));
+                        }
+                    }
                     if (!html.isBlank()) {
                         MailTemplateStore.Template tpl = new MailTemplateStore.Template(
                                 subject, html, customized, null, "PhotolibMail", version);
@@ -204,29 +237,53 @@ public class RemoteMailServiceClient {
                     .build();
             HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             JsonNode root = parseQuietly(res.body());
-            if (res.statusCode() >= 200 && res.statusCode() < 300 && (root == null || "OK".equals(root.path("code").asText("OK")))) {
-                return;
+            if (res.statusCode() >= 200 && res.statusCode() < 300) {
+                if (root != null && root.isObject() && "OK".equals(root.path("code").asText())) {
+                    return;
+                }
+                throw new MailDeliveryException("PhotolibMail 发信接口返回非预期内容（请检查 MAIL_SERVICE_URL 是否指向服务根地址）", null, true);
             }
-            String errMsg = root != null ? textOrNull(root.path("message")) : null;
-            if (errMsg == null || errMsg.isBlank()) {
-                errMsg = "PhotolibMail 邮件发送失败（HTTP " + res.statusCode() + "）";
-            }
-            boolean fallbackAllowed = res.statusCode() >= 500 || res.statusCode() == 409;
+            String errMsg = describeHttpFailure(res.statusCode(), res, root);
+            boolean fallbackAllowed = res.statusCode() >= 500 || res.statusCode() == 409 || (res.statusCode() >= 300 && res.statusCode() < 400);
             throw new MailDeliveryException(errMsg, null, fallbackAllowed);
         } catch (MailDeliveryException ex) {
             throw ex;
+        } catch (IllegalArgumentException ex) {
+            throw new MailDeliveryException("PhotolibMail 地址或请求配置无效：" + ex.getMessage(), ex, true);
         } catch (IOException ex) {
-            throw new MailDeliveryException("无法连接 PhotolibMail 邮件服务：" + ex.getMessage(), ex, true);
+            String detail = ex.getMessage() == null || ex.getMessage().isBlank() ? ex.getClass().getSimpleName() : ex.getMessage();
+            throw new MailDeliveryException("无法连接 PhotolibMail 邮件服务：" + detail, ex, true);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new MailDeliveryException("调用 PhotolibMail 邮件服务被中断", ex, true);
         }
     }
 
+    private String describeHttpFailure(int code, HttpResponse<String> res) {
+        return describeHttpFailure(code, res, parseQuietly(res.body()));
+    }
+
+    private String describeHttpFailure(int code, HttpResponse<String> res, JsonNode root) {
+        String msg = root != null ? textOrNull(root.path("message")) : null;
+        if (code >= 300 && code < 400) {
+            String loc = res.headers().firstValue("Location").orElse(null);
+            return "PhotolibMail 地址返回重定向（HTTP " + code + "），请将 MAIL_SERVICE_URL 直接设为最终地址"
+                    + (loc != null && !loc.isBlank() ? "：" + loc : "");
+        }
+        if (code == 401 || code == 403) {
+            return "PhotolibMail 鉴权失败（HTTP " + code + "）："
+                    + (msg != null ? msg : "请检查 MAIL_SERVICE_TOKEN 是否有效或是否已在 PhotolibMail 控制台启用");
+        }
+        if (msg != null && !msg.isBlank()) {
+            return msg;
+        }
+        return "PhotolibMail 邮件服务返回异常（HTTP " + code + "）";
+    }
+
     private HttpRequest.Builder authorizedRequest(String path) {
         return HttpRequest.newBuilder()
                 .uri(URI.create(properties.normalizedBaseUrl() + path))
-                .header("Authorization", "Bearer " + properties.token().trim());
+                .header("Authorization", "Bearer " + properties.normalizedToken());
     }
 
     private JsonNode parseQuietly(String body) {
@@ -244,7 +301,11 @@ public class RemoteMailServiceClient {
         return text == null || text.isBlank() ? null : text;
     }
 
-    public record RemoteStatus(boolean configured, String fromAddress, int providerCount) {}
+    public record RemoteStatus(boolean connected, boolean configured, String fromAddress, int providerCount, String error) {
+        public RemoteStatus(boolean configured, String fromAddress, int providerCount) {
+            this(true, configured, fromAddress, providerCount, null);
+        }
+    }
 
     private record CachedStatus(RemoteStatus status, Instant expiresAt) {}
 

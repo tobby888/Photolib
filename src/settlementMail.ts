@@ -47,6 +47,7 @@ export interface SettlementStatus {
   fromAddress?: string | null
   activeBatchId?: number | null
   siteUrlConfigured: boolean
+  unconfiguredReason?: string | null
 }
 
 export type SettlementBatchStatus = 'RUNNING' | 'COMPLETED'

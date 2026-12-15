@@ -44,10 +44,12 @@ class MailTemplateController {
     @GetMapping("/service-config")
     ApiResponse<ServiceConfig> serviceConfig() {
         if (remoteMail.enabled()) {
-            var st = remoteMail.status();
-            return ApiResponse.ok(new ServiceConfig(true, remoteMail.publicUrl(), st.configured(), st.fromAddress(), st.providerCount()));
+            var st = remoteMail.refreshStatus();
+            return ApiResponse.ok(new ServiceConfig(true, remoteMail.publicUrl(), st.connected(),
+                    st.configured(), st.fromAddress(), st.providerCount(), st.error()));
         }
-        return ApiResponse.ok(new ServiceConfig(false, null, sender.configured(), sender.fromAddress(), sender.configured() ? 1 : 0));
+        return ApiResponse.ok(new ServiceConfig(false, null, true,
+                sender.configured(), sender.fromAddress(), sender.configured() ? 1 : 0, null));
     }
 
     @GetMapping("/layout")
@@ -103,8 +105,9 @@ class MailTemplateController {
     ApiResponse<TestResponse> sendTest(@PathVariable Kind kind, @Valid @RequestBody PreviewRequest request,
                                        @AuthenticationPrincipal AuthenticatedUser principal) {
         if (!sender.configured()) {
+            String reason = sender.unconfiguredReason();
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
-                    "邮件服务未配置：请先在「发信邮箱」中添加可用的 SMTP 邮箱");
+                    reason != null ? reason : "邮件服务未配置：请先在「发信邮箱」中添加可用的 SMTP 邮箱");
         }
         String email = jdbc.sql("SELECT email FROM app_user WHERE id=:id AND deleted=0 AND email IS NOT NULL")
                 .param("id", principal.id()).query(String.class).optional().orElse("").strip();
@@ -138,5 +141,6 @@ class MailTemplateController {
 
     record TestResponse(String email) {}
 
-    record ServiceConfig(boolean external, String consoleUrl, boolean configured, String fromAddress, int providerCount) {}
+    record ServiceConfig(boolean external, String consoleUrl, boolean connected, boolean configured,
+                         String fromAddress, int providerCount, String error) {}
 }
