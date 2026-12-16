@@ -125,7 +125,72 @@ public class ProjectService {
                 .orderByDesc("created_at");
         Page<ProjectEntity> result = mapper.selectPage(Page.of(page, pageSize), query);
         markPinned(result.getRecords(), user);
+        fillSummaries(result.getRecords(), user);
         return PageResponse.from(result);
+    }
+
+    /**
+     * 给列表卡片填需求数 / 图片数 / 采用数。口径与 {@link #projectSummary} / {@link #scopedSummary}
+     * 完全一致，这样卡片上的数字和点进详情看到的一样；一页只发三条分组查询，不按选题逐个查。
+     */
+    private void fillSummaries(List<ProjectEntity> projects, AuthenticatedUser user) {
+        if (projects.isEmpty()) return;
+        List<Long> ids = projects.stream().map(ProjectEntity::getId).toList();
+        boolean scoped = user.isCampusScoped();
+        Map<Long, Long> requests = countByProject(scoped ? """
+                SELECT r.project_id, COUNT(*) FROM photo_request r
+                WHERE r.project_id IN (:ids) AND r.deleted=0
+                  AND r.campus_id IN (:campusIds)
+                  AND EXISTS (SELECT 1 FROM request_participant rp
+                              WHERE rp.request_id=r.id AND rp.user_id=:userId)
+                GROUP BY r.project_id
+                """ : """
+                SELECT project_id, COUNT(*) FROM photo_request
+                WHERE project_id IN (:ids) AND deleted=0
+                GROUP BY project_id
+                """, ids, user, scoped);
+        Map<Long, Long> photos = countByProject(scoped ? """
+                SELECT pp.project_id, COUNT(*) FROM photo p JOIN photo_project pp ON pp.photo_id=p.id
+                WHERE pp.project_id IN (:ids) AND p.deleted=0 AND p.uploaded_by=:userId
+                  AND p.campus_id IN (:campusIds)
+                  AND NOT (p.status='UPLOADING' AND p.failure_reason IS NOT NULL)
+                GROUP BY pp.project_id
+                """ : """
+                SELECT pp.project_id, COUNT(*) FROM photo p JOIN photo_project pp ON pp.photo_id=p.id
+                WHERE pp.project_id IN (:ids) AND p.deleted=0
+                  AND NOT (p.status='UPLOADING' AND p.failure_reason IS NOT NULL)
+                GROUP BY pp.project_id
+                """, ids, user, scoped);
+        Map<Long, Long> adoptions = countByProject(scoped ? """
+                SELECT a.project_id, COUNT(*) FROM adoption a
+                WHERE a.project_id IN (:ids) AND a.deleted=0
+                  AND EXISTS (SELECT 1 FROM photo p
+                              WHERE p.id=a.photo_id AND p.deleted=0
+                                AND p.uploaded_by=:userId
+                                AND p.campus_id IN (:campusIds))
+                GROUP BY a.project_id
+                """ : """
+                SELECT project_id, COUNT(*) FROM adoption
+                WHERE project_id IN (:ids) AND deleted=0
+                GROUP BY project_id
+                """, ids, user, scoped);
+        projects.forEach(project -> {
+            project.setRequestCount(requests.getOrDefault(project.getId(), 0L));
+            project.setPhotoCount(photos.getOrDefault(project.getId(), 0L));
+            project.setAdoptionCount(adoptions.getOrDefault(project.getId(), 0L));
+        });
+    }
+
+    private Map<Long, Long> countByProject(String sql, List<Long> ids, AuthenticatedUser user, boolean scoped) {
+        var spec = jdbc.sql(sql).param("ids", ids);
+        if (scoped) {
+            spec = spec.param("userId", user.id()).param("campusIds", user.scopedCampusIds());
+        }
+        Map<Long, Long> counts = new java.util.HashMap<>();
+        spec.query((rs, rowNum) -> Map.entry(rs.getLong(1), rs.getLong(2)))
+                .list()
+                .forEach(entry -> counts.put(entry.getKey(), entry.getValue()));
+        return counts;
     }
 
     // ---------------------------------------------------------------------
