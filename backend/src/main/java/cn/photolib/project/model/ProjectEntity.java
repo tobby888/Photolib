@@ -31,6 +31,15 @@ public class ProjectEntity extends BaseEntity {
     /** 当前账号有没有置顶这个选题；只有列表接口会填，置顶存在 {@code project_pin}（V65）。 */
     @TableField(exist = false)
     private Boolean pinned;
+    /** 列表卡片上的需求数；只有列表接口会填，口径与选题详情一致（校区账号只数自己那一片）。 */
+    @TableField(exist = false)
+    private Long requestCount;
+    /** 列表卡片上的图片数；只有列表接口会填，不算处理失败的上传。 */
+    @TableField(exist = false)
+    private Long photoCount;
+    /** 列表卡片上的采用数；只有列表接口会填。 */
+    @TableField(exist = false)
+    private Long adoptionCount;
 
     /** 选题预设标签。为空表示不限制上传者使用的标签。 */
     @JsonProperty("tags")

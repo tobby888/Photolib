@@ -278,6 +278,54 @@ class ProjectServiceTests {
     }
 
     @Test
+    void list_shouldFillCardCountsMatchingDetail() {
+        var project = projectService.create("卡片统计项目", "描述", ProjectStatus.ACTIVE, adminUser);
+        var empty = projectService.create("空项目", "描述", ProjectStatus.ACTIVE, adminUser);
+        jdbc.sql("""
+                INSERT INTO photo
+                    (id, project_id, title, photographer_student_id, photographer_name,
+                     uploaded_by, campus_id, taken_at, size, content_type, object_key, sha256, status)
+                VALUES
+                    (2011, :pid, '照片1', '20230001', '张三', 100, null,
+                     NOW(), 1000, 'image/jpeg', 'photos/2026/l1.jpg', :s1, 'AVAILABLE'),
+                    (2012, :pid, '照片2', '20230002', '李四', 102, 901,
+                     NOW(), 1000, 'image/jpeg', 'photos/2026/l2.jpg', :s2, 'AVAILABLE')
+                """)
+                .param("pid", project.getId())
+                .param("s1", "d".repeat(64))
+                .param("s2", "e".repeat(64))
+                .update();
+        jdbc.sql("INSERT INTO photo_project (photo_id, project_id) VALUES (2011, :pid), (2012, :pid)")
+                .param("pid", project.getId()).update();
+        jdbc.sql("""
+                INSERT INTO photo_request
+                    (id, project_id, title, campus_id, required_count, deadline, status, created_by)
+                VALUES (2110, :pid, '需求1', 901, 1, DATEADD('DAY', 1, CURRENT_TIMESTAMP), 'ACCEPTED', 100),
+                       (2111, :pid, '需求2', 901, 1, DATEADD('DAY', 1, CURRENT_TIMESTAMP), 'PUBLISHED', 100)
+                """).param("pid", project.getId()).update();
+        jdbc.sql("""
+                INSERT INTO request_participant (request_id, user_id, accepted_at)
+                VALUES (2110, 102, NOW())
+                """).update();
+
+        var adminCards = projectService.list(1, 50, null, null, adminUser).items();
+        var adminCard = adminCards.stream().filter(p -> p.getId().equals(project.getId())).findFirst().orElseThrow();
+        var adminDetail = projectService.getDetail(project.getId(), adminUser);
+        assertThat(adminCard.getPhotoCount()).isEqualTo(2L).isEqualTo(adminDetail.photoCount());
+        assertThat(adminCard.getRequestCount()).isEqualTo(2L).isEqualTo(adminDetail.requestCount());
+        var emptyCard = adminCards.stream().filter(p -> p.getId().equals(empty.getId())).findFirst().orElseThrow();
+        assertThat(emptyCard.getPhotoCount()).isZero();
+        assertThat(emptyCard.getRequestCount()).isZero();
+
+        // 校区负责人只数自己参与的需求和自己上传的图片，和详情口径一致
+        var managerCard = projectService.list(1, 50, null, null, managerUser).items().stream()
+                .filter(p -> p.getId().equals(project.getId())).findFirst().orElseThrow();
+        var managerDetail = projectService.getDetail(project.getId(), managerUser);
+        assertThat(managerCard.getPhotoCount()).isEqualTo(1L).isEqualTo(managerDetail.photoCount());
+        assertThat(managerCard.getRequestCount()).isEqualTo(1L).isEqualTo(managerDetail.requestCount());
+    }
+
+    @Test
     void addPhotos_shouldAddToAlbumWithoutCreatingAdoption() {
         var project = projectService.create("图库项目", "描述", ProjectStatus.ACTIVE, adminUser);
         jdbc.sql("""
