@@ -15,13 +15,14 @@ public interface PhotoMapper extends BaseMapper<PhotoEntity> {
     @Select("SELECT technical_json FROM photo WHERE id=#{id} AND deleted=0 AND object_key=#{key}")
     String technicalJson(@Param("id") long id, @Param("key") String key);
 
-    // 只填充同一成品的空缓存，不影响业务版本号，也不会覆盖裁切后的新数据。
+    // 只更新同一成品刚读到的缓存，不影响业务版本号，也不会覆盖裁切或并发升级后的新数据。
     @Update("""
             UPDATE photo SET technical_json=#{json}, updated_at=updated_at
             WHERE id=#{id} AND object_key=#{key} AND deleted=0 AND status IN ('AVAILABLE','ARCHIVED')
-              AND technical_json IS NULL
+              AND ((technical_json IS NULL AND #{previous} IS NULL) OR technical_json=#{previous})
             """)
-    int cacheTechnicalJson(@Param("id") long id, @Param("key") String key, @Param("json") String json);
+    int cacheTechnicalJson(@Param("id") long id, @Param("key") String key,
+                           @Param("previous") String previous, @Param("json") String json);
 
     @Update("""
             UPDATE photo

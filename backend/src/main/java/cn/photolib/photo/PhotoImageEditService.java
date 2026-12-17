@@ -22,6 +22,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -112,6 +114,9 @@ public class PhotoImageEditService {
         }
         if (command.sha256() == null || !SHA256.matcher(command.sha256()).matches()) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "编辑结果的校验值无效");
+        }
+        if (command.transform() != null && !command.transform().valid()) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "裁切范围或旋转角度无效");
         }
         String extension = extensionOf(command.contentType());
         if (!command.sourceObjectKey().endsWith("." + extension)) {
@@ -216,9 +221,13 @@ public class PhotoImageEditService {
             String oldOriginalKey = photo.getOriginalObjectKey();
             String newPreviewKey = previewKey;
             Long newPreviewSize = previewSize;
-            // 保留最初拍摄时的数据，位深和透明度则以当前成品为准。
+            // 老客户端没提供几何信息时仍允许保存，不能把原位置直接套在新构图上。
+            var before = photos.technicalInfoOf(photo, false);
+            var transform = command.transform();
+            List<FocusArea> areas = transform == null || before.focusAreas() == null
+                    ? List.of() : transform.apply(before.focusAreas(), photo, result);
             String technicalJson = PhotoMetadataReader.readPath(result.path(), result.contentType())
-                    .withCapture(photos.technicalInfoOf(photo, false).capture()).toJson();
+                    .withCamera(before.capture(), areas).toJson();
             Integer updated = transactions.execute(status -> {
                 if (!previewProfiles.lockAndValidateForCommit(permit)) return 0;
                 return photoMapper.replaceFinishedImageWithProfileGuard(
@@ -321,6 +330,33 @@ public class PhotoImageEditService {
                              String contentType, java.time.Instant expiresAt) {
     }
 
-    public record ApplyEdit(String sourceObjectKey, String contentType, long size, String sha256) {
+    public record ApplyEdit(String sourceObjectKey, String contentType, long size, String sha256,
+                            EditTransform transform) {
+        public ApplyEdit(String sourceObjectKey, String contentType, long size, String sha256) {
+            this(sourceObjectKey, contentType, size, sha256, null);
+        }
+    }
+
+    /** 编辑器旋转后的归一化裁切框。只接受相对变换，客户端不回传相机坐标。 */
+    public record EditTransform(int rotation, double x, double y, double width, double height) {
+        boolean valid() {
+            return rotation >= 0 && rotation < 360 && rotation % 90 == 0
+                    && x >= 0 && y >= 0 && width > 0 && height > 0
+                    && x + width <= 1.0000001 && y + height <= 1.0000001;
+        }
+
+        List<FocusArea> apply(List<FocusArea> areas, PhotoEntity photo, ImageCompressor.FileResult result) {
+            if (areas.isEmpty() || photo.getWidth() == null || photo.getHeight() == null) return List.of();
+            boolean swap = rotation == 90 || rotation == 270;
+            int w = swap ? photo.getHeight() : photo.getWidth();
+            int h = swap ? photo.getWidth() : photo.getHeight();
+            // canvas 尺寸取整，后端可能等比缩小。画幅对不上时不保留误导性的坐标。
+            long outW = Math.max(1, Math.round(w * width)), outH = Math.max(1, Math.round(h * height));
+            if (w <= 0 || h <= 0 || Math.abs(outW * result.height() - outH * result.width()) > outW + outH) {
+                return List.of();
+            }
+            return areas.stream().map(area -> area.cropped(rotation, x, y, (double) outW / w, (double) outH / h))
+                    .filter(Objects::nonNull).toList();
+        }
     }
 }

@@ -17,6 +17,7 @@ import { hasPermission, isAdministrator } from '../permissions'
 import PhotoMetadataModal from '../PhotoMetadataModal'
 import PhotoAnalysis from '../photoAnalysis/PhotoAnalysis'
 import TechnicalPanel from '../photoAnalysis/TechnicalPanel'
+import { useTechnicalInfo } from '../photoAnalysis/usePhotoAnalysis'
 import { AnimatedPhotoStage } from '../AnimatedPhoto'
 import { useLocalImageUrl } from '../useLocalImageUrl'
 import { refreshPhotoPreviewUrl } from '../previewRefresh'
@@ -89,6 +90,7 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
   )
   useRefreshOnResume(refresh)
   const photo = loadedPhoto && String(loadedPhoto.id) === photoId ? loadedPhoto : null
+  const technical = useTechnicalInfo(photo)
   // 预览图取不回来多半只是签名过期，先重取一次地址（详见 src/previewRetry.ts）。
   // 大图和直方图共用这一份结果，所以重试一次两处一起恢复。
   const localImage = useLocalImageUrl(
@@ -331,7 +333,8 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
       {photo && <Row gutter={[24, 24]} className="photo-detail-layout">
         <Col span={24}>
           {!photo.animated && localImage.status === 'ready'
-            ? <PhotoAnalysis key={localImage.url} url={localImage.url} photo={photo} canDownload={canDownload} />
+            ? <PhotoAnalysis key={localImage.url} url={localImage.url} photo={photo} canDownload={canDownload}
+                technical={technical} />
             : <Card className="photo-detail-preview-card">
               <div className="photo-detail-image">
                 {(() => {
@@ -355,7 +358,7 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
             </Card>}
         </Col>
         <Col xs={24} lg={14}>
-          <TechnicalPanel key={photo.id} photo={photo}
+          <TechnicalPanel key={photo.id} photo={photo} technical={technical}
             previewType={localImage.status === 'ready' ? localImage.contentType : undefined} />
         </Col>
         <Col xs={24} lg={10}>

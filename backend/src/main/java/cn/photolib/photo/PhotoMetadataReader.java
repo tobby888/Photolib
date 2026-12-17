@@ -37,7 +37,7 @@ final class PhotoMetadataReader {
         PhotoTechnicalInfo original = readPath(source, result.contentType());
         // 未超过目标体积的文件逐字节复制，只有实际重编码后才需要再读一次成品文件头。
         if (sourceSize == result.size()) return original;
-        return readPath(result.path(), result.contentType()).withCapture(original.capture());
+        return readPath(result.path(), result.contentType()).withCamera(original.capture(), original.focusAreas());
     }
 
     static PhotoTechnicalInfo readPath(Path file, String contentType) {
@@ -67,7 +67,7 @@ final class PhotoMetadataReader {
 
     private static PhotoTechnicalInfo gif(AnimatedImages.Info info) {
         return new PhotoTechnicalInfo(null, info.paletteBits() > 0 ? info.paletteBits() : null, true,
-                info.transparent(), null, info.frames(), info.animated() ? (double) info.durationMs() : null);
+                info.transparent(), null, info.frames(), info.animated() ? (double) info.durationMs() : null, List.of());
     }
 
     private static PhotoTechnicalInfo jpeg(InputStream input)
@@ -82,7 +82,8 @@ final class PhotoMetadataReader {
         if (icc != null && profile == null) profile = "已嵌入 ICC";
         return new PhotoTechnicalInfo(capture(metadata, profile, null),
                 jpeg == null ? null : jpeg.getInteger(JpegDirectory.TAG_DATA_PRECISION),
-                false, false, profile, null, null);
+                false, false, profile, null, null, jpeg == null ? List.of() : CameraFocusReader.read(metadata,
+                jpeg.getInteger(JpegDirectory.TAG_IMAGE_WIDTH), jpeg.getInteger(JpegDirectory.TAG_IMAGE_HEIGHT)));
     }
 
     // PNG 的压缩文本、ICC 数据可能极大，只取 iCCP 的名称，不展开压缩负载。
@@ -90,7 +91,7 @@ final class PhotoMetadataReader {
     private static PhotoTechnicalInfo png(DataInputStream input) throws IOException {
         if (input.readLong() != 0x89504e470d0a1a0aL) return PhotoTechnicalInfo.UNKNOWN;
         Metadata metadata = new Metadata();
-        Integer depth = null, frames = null;
+        Integer depth = null, frames = null, width = null, height = null;
         boolean indexed = false, alpha = false;
         String icc = null, space = null;
         int delays = 0;
@@ -108,7 +109,8 @@ final class PhotoMetadataReader {
             }
             int used = 0;
             if (name.equals("IHDR") && length == 13) {
-                input.skipNBytes(8);
+                width = input.readInt();
+                height = input.readInt();
                 depth = input.readUnsignedByte();
                 int colorType = input.readUnsignedByte();
                 indexed = colorType == 3;
@@ -143,7 +145,8 @@ final class PhotoMetadataReader {
             input.skipNBytes(length - used + 4);
         }
         return new PhotoTechnicalInfo(capture(metadata, icc, space), depth, indexed, alpha, icc, frames,
-                frames != null && delays == frames ? total : null);
+                frames != null && delays == frames ? total : null,
+                frames == null ? CameraFocusReader.read(metadata, width, height) : List.of());
     }
 
     private static PhotoTechnicalInfo.Capture capture(Metadata metadata, String icc, String space) {

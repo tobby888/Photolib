@@ -12,6 +12,7 @@
 .pa-visual { display: flex; flex-direction: column; min-width: 0; }
 .pa-stage {
   --pa-height: min(70vh, 780px);
+  scroll-margin-top: 86px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -79,6 +80,58 @@
   line-height: 1.6;
 }
 .pa-false-key span { width: 35px; text-align: center; border-top: 7px solid; min-width: 0; }
+.pa-focus-boxes { overflow: hidden; }
+.pa-zoom {
+  position: relative;
+  flex: none;
+  line-height: 0;
+  transition: transform .3s ease-out;
+}
+.pa-zoom img.ant-image-preview-img { display: block; max-width: 100vw; max-height: 70vh; }
+.pa-focus-boxes > span {
+  position: absolute;
+  box-sizing: border-box;
+  transform: translate(-50%, -50%);
+  min-width: 10px;
+  min-height: 10px;
+  border: 2px solid #46ff9f;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px #07151eb3, 0 0 0 1px #07151eb3;
+}
+.pa-camera-point::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  transform: translate(-50%, -50%);
+  background: #46ff9f;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #07151eb3;
+}
+.pa-camera-point:not([data-kind="IN_FOCUS"])::before {
+  background: transparent;
+  border: 1px solid #46ff9f;
+  width: 6px;
+  height: 6px;
+}
+.pa-focus-boxes > .pa-estimate { border: 2px dashed #ffda48; }
+.pa-heat-key {
+  position: absolute;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: white;
+  background: #0b141ee6;
+  border-radius: 7px;
+  pointer-events: none;
+}
+.pa-heat-key i, .pa-key-heat { background: linear-gradient(90deg, #1654fa, #16dcb7, #ffdc32, #ff4132); }
+.pa-heat-key i { width: 116px; height: 6px; border-radius: 4px; }
 .pa-sampling { display: grid; gap: 11px; padding: 16px 20px; margin: auto 0; }
 .pa-palette, .pa-color-value, .pa-panel header, .pa-panel footer, .pa-caption, .pa-labels, .pa-scale, .pa-range {
   display: flex;
@@ -157,6 +210,14 @@
   color: var(--v2-accent);
   font-weight: 600;
 }
+.pa-focus-tools { display: grid; gap: 9px; }
+.pa-focus-tools .pa-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.pa-focus-tools .pa-tools button { display: flex; align-items: center; justify-content: center; gap: 7px; }
+.pa-key { display: inline-block; width: 15px; height: 12px; border-radius: 2px; box-sizing: border-box; }
+.pa-key-camera, .pa-key-compare { border: 2px solid #19996a; }
+.pa-key-estimate { border: 2px dashed #c69215; }
+.pa-key-compare { outline: 1px dashed #c69215; outline-offset: 2px; }
+.pa-key-heat { height: 8px; }
 .pa-tools button:not(.ant-btn), .pa-clips button:not(.ant-btn) { padding: 8px 6px; }
 .pa-tools button:not(.ant-btn):hover, .pa-clips button:not(.ant-btn):hover { box-shadow: inset 0 0 0 1px var(--v2-border-strong); }
 .pa-clips button:not(.ant-btn) { display: flex; align-items: center; justify-content: space-around; gap: 4px; font-size: 12px; }
@@ -205,6 +266,10 @@
 @container (max-width: 790px) {
   .pa-layout { grid-template-columns: minmax(0, 1fr); }
   .pa-stage { --pa-height: 55vh; min-height: 150px; }
+  /* 竖屏下让照片与对焦开关相邻，避免看图时还要在取色板和统计值之间来回滚动。 */
+  .pa-quality .pa-visual { display: contents; }
+  .pa-quality .pa-stage { --pa-height: clamp(165px, 100svh - 355px, 55vh); }
+  .pa-quality .pa-sampling { order: 1; border-top: 1px solid var(--v2-border); }
   .pa-panel { border-left: none; border-top: 1px solid var(--v2-border); }
   .pa-panel, .pa-sampling { padding: 15px; }
   .pa-palette, .pa-color-value { gap: 8px; }

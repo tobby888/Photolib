@@ -1,19 +1,21 @@
 import type Vips from 'wasm-vips'
-import { vipsDetails } from './vips.ts'
-import { analyze, details, type WorkRequest, type WorkResult, type VipsOutput } from './analysis.ts'
-import { measureBitmap, type Sample } from './measure.ts'
+import { vipsDetails, vipsEdges } from './vips.ts'
+import { analyze, details, type WorkRequest, type WorkResult } from './analysis.ts'
+import { measureBitmap } from './measure.ts'
 
 function post(result: WorkResult) {
   self.postMessage(result)
 }
 
-async function withVips(loader: string, sample: Sample, tones: Uint8Array): Promise<VipsOutput | undefined> {
+async function loadVips(loader: string) {
   if (!self.crossOriginIsolated || typeof SharedArrayBuffer === 'undefined') return
   // 已经由浏览器完成了解码、EXIF 方向处理和 sRGB 转换。只加载核心，不重复下载预览，
   // 也不在小图上初始化 AVIF / JXL / SVG 编解码器。
   const module: { default: typeof Vips } = await import(/* @vite-ignore */ loader)
   const vips = await module.default({ dynamicLibraries: [] })
-  return vipsDetails(vips, sample, tones)
+  vips.Cache.max(0)
+  vips.concurrency(1)
+  return vips
 }
 
 self.onmessage = async (event: MessageEvent<WorkRequest>) => {
@@ -26,13 +28,15 @@ self.onmessage = async (event: MessageEvent<WorkRequest>) => {
       }
       case 'details': {
         const { sample, tones, loader } = request
-        const output = await withVips(loader, sample, tones).catch(() => undefined)
-        post({ type: 'details', result: details(sample, tones, output) })
+        const output = await loadVips(loader).then(vips => vips && vipsDetails(vips, sample, tones)).catch(() => undefined)
+        post({ type: 'details', result: details(sample, tones, output, request.noise) })
         break
       }
       case 'measure':
         try {
-          post({ type: 'measure', result: measureBitmap(request.bitmap) })
+          const vips = await loadVips(request.loader).catch(() => undefined)
+          const result = measureBitmap(request.bitmap, vips && ((sample, tones) => vipsEdges(vips, sample, tones)))
+          post({ type: 'measure', result })
         } finally {
           request.bitmap.close()
         }

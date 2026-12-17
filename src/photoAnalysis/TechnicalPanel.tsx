@@ -1,29 +1,28 @@
 import { Alert, Button, Card, Skeleton } from 'antd'
 import { CameraOutlined, FileImageOutlined } from '@ant-design/icons'
-import { api } from '../api'
-import { useLoad } from '../hooks'
 import { formatBytes } from '../components'
-import type { Photo, PhotoTechnicalInfo } from '../types'
-import { cameraName, captureRows, dimensions, fileFormat, shotSettings } from './technical'
+import type { Photo } from '../types'
+import type { TechnicalState } from './usePhotoAnalysis'
+import { cameraName, captureRows, dimensions, fileFormat, focusSummary, shotSettings } from './technical'
 
 function Rows({ items }: { items: ReadonlyArray<readonly [string, string | null | undefined]> }) {
   return <dl className="pa-rows">{items.map(([name, value]) => value ?
     <div key={name}><dt>{name}</dt><dd>{value}</dd></div> : null)}</dl>
 }
 
-export default function TechnicalPanel({ photo, previewType }: { photo: Photo; previewType?: string }) {
+export default function TechnicalPanel({ photo, previewType, technical }: {
+  photo: Photo; previewType?: string; technical: TechnicalState
+}) {
   const available = photo.status === 'AVAILABLE' || photo.status === 'ARCHIVED'
-  const { data, loading, error, reload } = useLoad(
-    () => available ? api<PhotoTechnicalInfo>({ url: '/photos/' + photo.id + '/technical-info' }) : Promise.resolve(null),
-    null as PhotoTechnicalInfo | null, [photo.id, available, photo.version],
-  )
+  const { data, loading, error, reload } = technical
   const { width, height } = photo
   const size = width && height ? dimensions(width, height) : undefined
   const capture = data?.capture
   const camera = cameraName(capture?.make, capture?.model)
   const lens = cameraName(capture?.lensMake, capture?.lens)
   const settings = capture ? shotSettings(capture) : []
-  const rows = capture ? captureRows(capture) : []
+  const rows: (readonly [string, string | null | undefined])[] = capture ? [...captureRows(capture)] : []
+  if (data?.focusAreas?.length) rows.push(['相机对焦', focusSummary(data.focusAreas)])
   const duration = data?.durationMs
   const frames = data?.frames
   const hasCapture = !!(camera || lens || settings.length || rows.some(([, v]) => v))

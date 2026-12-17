@@ -26,6 +26,7 @@ import cn.photolib.notification.wecom.WeComMessageType;
 import cn.photolib.openupload.OpenProjectUploadController;
 import cn.photolib.openupload.OpenProjectUploadService;
 import cn.photolib.performance.PerformanceConfig;
+import cn.photolib.photo.FocusArea;
 import cn.photolib.photo.ImageCompressor;
 import cn.photolib.photo.OriginalCleanupJob;
 import cn.photolib.photo.PhotoProcessingWorkspace;
@@ -108,6 +109,9 @@ class NativeRuntimeHintsTests {
         assertThat(RuntimeHintsPredicates.resource().forResource("static/index.html")).accepts(hints);
         assertThat(RuntimeHintsPredicates.resource().forResource("static/assets/vips-0123456789abcdef/vips.wasm")).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(PhotoTechnicalInfo.Capture.class)).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection().onType(FocusArea.class)).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection().onType(com.drew.metadata.exif.makernotes.SonyType1MakernoteDirectory.class)
+                .withMemberCategory(MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS)).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(com.drew.metadata.exif.ExifSubIFDDirectory.class)
                 .withMemberCategory(MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS)).accepts(hints);
         assertThat(RuntimeHintsPredicates.resource().forResource("db/migration/V1__initial_schema.sql")).accepts(hints);

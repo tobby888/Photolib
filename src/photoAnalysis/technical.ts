@@ -1,4 +1,12 @@
-import type { PhotoTechnicalInfo } from '../types.ts'
+import type { CameraFocusArea, PhotoTechnicalInfo } from '../types.ts'
+
+export function focusSummary(areas: CameraFocusArea[]) {
+  const labels = { IN_FOCUS: '合焦', SELECTED: '仅选中', POSITION: '位置记录' }
+  return (Object.keys(labels) as CameraFocusArea['kind'][]).flatMap(kind => {
+    const n = areas.filter(area => area.kind === kind).length
+    return n ? [labels[kind] + ' ' + n + ' 处'] : []
+  }).join(' · ')
+}
 
 type Capture = NonNullable<PhotoTechnicalInfo['capture']>
 export function cameraName(make?: string | null, model?: string | null) {

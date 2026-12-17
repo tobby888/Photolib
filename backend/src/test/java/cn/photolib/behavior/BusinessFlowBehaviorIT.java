@@ -158,7 +158,8 @@ class BusinessFlowBehaviorIT {
     @Test
     @Order(3)
     void uploadedPhotosAreValidatedAndProcessedByTheNativeImageLibrary() {
-        byte[] jpeg = ExifFixture.withExif(SampleImages.jpeg(IMAGE_WIDTH, IMAGE_HEIGHT, 42));
+        byte[] jpeg = ExifFixture.withFocus(SampleImages.jpeg(IMAGE_WIDTH, IMAGE_HEIGHT, 42),
+                IMAGE_WIDTH, IMAGE_HEIGHT, 1);
         jpegSha256 = SampleImages.sha256(jpeg);
         jpegPhotoId = uploadAndProcess("活动全景.jpg", "image/jpeg", jpeg, "IT活动全景", List.of("IT", "活动"));
         pngPhotoId = uploadAndProcess("活动海报.png", "image/png", SampleImages.png(800, 600, 7), "IT活动海报", List.of("IT"));
@@ -172,6 +173,9 @@ class BusinessFlowBehaviorIT {
         assertThat(info.path("bitDepth").asInt()).isEqualTo(8);
         assertThat(info.path("capture").path("model").asString()).isEqualTo("Camera");
         assertThat(info.path("capture").path("iso").asInt()).isEqualTo(640);
+        assertThat(info.path("focusAreas").size()).isEqualTo(1);
+        assertThat(info.path("focusAreas").get(0).path("x").asDouble()).isEqualTo(.25);
+        assertThat(info.path("focusAreas").get(0).path("kind").asString()).isEqualTo("POSITION");
         assertThat(info.toString()).doesNotContain("Private");
         assertThat(api.get("/photos/" + pngPhotoId + "/technical-info", campusToken)
                 .path("hasAlpha").asBoolean()).isTrue();

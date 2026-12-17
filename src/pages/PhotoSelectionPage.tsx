@@ -16,7 +16,7 @@ import { useLoad, useRefreshOnResume } from '../hooks'
 import { PreviewPhotoImg } from '../PreviewPhoto'
 import { DEPRECATED_TAG, DEPRECATED_TAG_LABEL, isDeprecated } from '../photoTags'
 import { uploadToObjectStorage } from '../storageUpload'
-import { sha256Hex } from '../photoEdit'
+import { sha256Hex, type EditState } from '../photoEdit'
 import { useSelectionFocus } from '../selectionFocus'
 
 const PhotoCropEditor = lazy(() => import('../PhotoCropEditor'))
@@ -320,7 +320,7 @@ export default function PhotoSelectionPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [active, closeFocus, editing, focusOpen, presetTags, step, toggleTag, visible.length])
 
-  const saveEdit = async (blob: Blob) => {
+  const saveEdit = async (blob: Blob, edits: EditState) => {
     if (!active) return
     setSavingEdit(true)
     try {
@@ -341,6 +341,7 @@ export default function PhotoSelectionPage() {
           contentType,
           size: file.size,
           sha256: await sha256Hex(file),
+          transform: { rotation: edits.rotation, ...edits.crop },
         },
       })
       // 成品图换了对象 key，旧的那条签名地址已经指向被删掉的对象，必须换一条新的。
@@ -593,7 +594,7 @@ export default function PhotoSelectionPage() {
               fallback={<div className="empty-state">正在打开编辑器…</div>}>
               <PhotoCropEditor imageUrl={active.imageUrl} contentType={active.contentType}
                 refresh={() => refreshImageUrl(active.id as string)} saving={savingEdit}
-                onCancel={() => setEditing(false)} onSave={blob => void saveEdit(blob)} />
+                onCancel={() => setEditing(false)} onSave={saveEdit} />
             </Suspense>}
             {active && !editing && <div className="selection-stage-image">
               {focusOpen

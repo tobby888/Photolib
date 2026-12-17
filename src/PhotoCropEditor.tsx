@@ -23,7 +23,7 @@ interface PhotoCropEditorProps {
   contentType: string
   saving: boolean
   onCancel: () => void
-  onSave: (blob: Blob) => void
+  onSave: (blob: Blob, edits: EditState) => void
 }
 
 /**
@@ -232,7 +232,7 @@ export default function PhotoCropEditor({
     const source = sourceRef.current
     if (!source) return
     try {
-      onSave(await renderEdited(source, edits, contentType))
+      onSave(await renderEdited(source, edits, contentType), edits)
     } catch (reason) {
       message.error((reason as Error).message)
     }
