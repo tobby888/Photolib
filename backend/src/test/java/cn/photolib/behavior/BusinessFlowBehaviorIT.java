@@ -1,5 +1,6 @@
 package cn.photolib.behavior;
 
+import cn.photolib.photo.ExifFixture;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
@@ -157,7 +158,7 @@ class BusinessFlowBehaviorIT {
     @Test
     @Order(3)
     void uploadedPhotosAreValidatedAndProcessedByTheNativeImageLibrary() {
-        byte[] jpeg = SampleImages.jpeg(IMAGE_WIDTH, IMAGE_HEIGHT, 42);
+        byte[] jpeg = ExifFixture.withExif(SampleImages.jpeg(IMAGE_WIDTH, IMAGE_HEIGHT, 42));
         jpegSha256 = SampleImages.sha256(jpeg);
         jpegPhotoId = uploadAndProcess("活动全景.jpg", "image/jpeg", jpeg, "IT活动全景", List.of("IT", "活动"));
         pngPhotoId = uploadAndProcess("活动海报.png", "image/png", SampleImages.png(800, 600, 7), "IT活动海报", List.of("IT"));
@@ -166,6 +167,16 @@ class BusinessFlowBehaviorIT {
         assertThat(photo.path("width").asInt()).as("尺寸由原生图片库读取").isEqualTo(IMAGE_WIDTH);
         assertThat(photo.path("height").asInt()).isEqualTo(IMAGE_HEIGHT);
         assertThat(photo.path("title").asString()).isEqualTo("IT活动全景");
+        String infoPath = "/photos/" + jpegPhotoId + "/technical-info";
+        JsonNode info = api.get(infoPath, campusToken);
+        assertThat(info.path("bitDepth").asInt()).isEqualTo(8);
+        assertThat(info.path("capture").path("model").asString()).isEqualTo("Camera");
+        assertThat(info.path("capture").path("iso").asInt()).isEqualTo(640);
+        assertThat(info.toString()).doesNotContain("Private");
+        assertThat(api.get("/photos/" + pngPhotoId + "/technical-info", campusToken)
+                .path("hasAlpha").asBoolean()).isTrue();
+        assertThat(api.status("GET", infoPath, campusBToken, null)).isEqualTo(403);
+        assertThat(api.status("GET", infoPath, null, null)).isEqualTo(401);
 
         String thumbnailUrl = photo.path("thumbnailUrl").asString();
         assertThat(thumbnailUrl).as("预览图地址").isNotBlank();

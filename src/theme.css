@@ -989,7 +989,6 @@ body {
 .ant-upload-wrapper .ant-upload-drag { border-color: var(--v2-border-strong); background: var(--v2-subtle-2); }
 .ant-upload-wrapper .ant-upload-drag:hover { border-color: var(--v2-accent-border); background: var(--v2-accent-soft); box-shadow: none; }
 
-.histogram-summary > div { border-color: var(--v2-border); background: var(--v2-subtle-2); }
 
 /* ============================================================================
    管理员数据面板

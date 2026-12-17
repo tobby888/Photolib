@@ -3,7 +3,8 @@ import test from 'node:test'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { MIN_PRECOMPRESS_BYTES, precompress, shouldPrecompress } from '../build/precompress.ts'
 
-test('only text assets under assets/ above the size floor are precompressed', () => {
+test('text assets and wasm under assets/ above the size floor are precompressed', () => {
+  assert.equal(shouldPrecompress('assets/vips-123/vips.wasm', 5_000), true)
   assert.equal(shouldPrecompress('assets/index-AbC123.js', 50_000), true)
   assert.equal(shouldPrecompress('assets/index-AbC123.css', 50_000), true)
   assert.equal(shouldPrecompress('assets/logo-AbC123.svg', 5_000), true)

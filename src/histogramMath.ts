@@ -9,6 +9,10 @@ export interface ExposureHistogramData {
   highlightPercent: number
 }
 
+export function brightness(red: number, green: number, blue: number) {
+  return Math.round(.2126 * red + .7152 * green + .0722 * blue)
+}
+
 export function calculateExposureHistogram(pixels: Uint8ClampedArray): ExposureHistogramData {
   const red = Array<number>(256).fill(0)
   const green = Array<number>(256).fill(0)
@@ -25,7 +29,7 @@ export function calculateExposureHistogram(pixels: Uint8ClampedArray): ExposureH
     const redValue = pixels[index]
     const greenValue = pixels[index + 1]
     const blueValue = pixels[index + 2]
-    const luminanceValue = Math.round(0.2126 * redValue + 0.7152 * greenValue + 0.0722 * blueValue)
+    const luminanceValue = brightness(redValue, greenValue, blueValue)
 
     red[redValue] += 1
     green[greenValue] += 1

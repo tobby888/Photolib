@@ -39,8 +39,9 @@ public final class AnimatedImages {
      * @param frames 数到的帧数（APNG 取 {@code acTL} 里声明的帧数）
      * @param width  GIF 的逻辑画布宽度；PNG 为 0，尺寸照旧由原生层读
      */
-    public record Info(boolean gif, boolean animated, int frames, int width, int height) {
-        static final Info STILL = new Info(false, false, 1, 0, 0);
+    public record Info(boolean gif, boolean animated, int frames, int width, int height,
+                       int paletteBits, boolean transparent, long durationMs) {
+        static final Info STILL = new Info(false, false, 1, 0, 0, 0, false, 0);
 
         /** 成品图要不要原样保存。 */
         public boolean keepAsIs() {
@@ -61,6 +62,12 @@ public final class AnimatedImages {
      */
     static Info inspectGif(Path source) throws IOException {
         try (InputStream input = new BufferedInputStream(Files.newInputStream(source), 64 * 1024)) {
+            return inspectGif(input);
+        }
+    }
+
+    static Info inspectGif(InputStream input) throws IOException {
+        try {
             byte[] header = input.readNBytes(6);
             String signature = new String(header, StandardCharsets.US_ASCII);
             if (!signature.equals("GIF87a") && !signature.equals("GIF89a")) {
@@ -74,13 +81,26 @@ public final class AnimatedImages {
             if ((packed & 0x80) != 0) skip(input, 3L * (1 << ((packed & 0x07) + 1)));
 
             int frames = 0;
+            int paletteBits = (packed & 0x80) != 0 ? (packed & 7) + 1 : 0;
+            int delay = 100;
+            long duration = 0;
+            boolean transparent = false;
             try {
                 while (true) {
                     int block = input.read();
                     if (block < 0 || block == 0x3B) break;
                     if (block == 0x21) {
-                        readU8(input);
-                        skipSubBlocks(input);
+                        int label = readU8(input);
+                        if (label == 0xf9) {
+                            int size = readU8(input);
+                            if (size == 4) {
+                                transparent |= (readU8(input) & 1) != 0;
+                                int ms = readU16le(input) * 10;
+                                delay = ms <= 10 ? 100 : ms; // 同前端 frameDelayMs
+                                skip(input, 1);
+                            } else skip(input, size);
+                            if (size != 0) skipSubBlocks(input);
+                        } else skipSubBlocks(input);
                     } else if (block == 0x2C) {
                         skip(input, 4);
                         int frameWidth = readU16le(input);
@@ -88,11 +108,14 @@ public final class AnimatedImages {
                         int framePacked = readU8(input);
                         requireSafeGifSize(frameWidth, frameHeight);
                         if ((framePacked & 0x80) != 0) {
+                            paletteBits = Math.max(paletteBits, (framePacked & 7) + 1);
                             skip(input, 3L * (1 << ((framePacked & 0x07) + 1)));
                         }
                         readU8(input);
                         skipSubBlocks(input);
                         frames++;
+                        duration += delay;
+                        delay = 100;
                     } else {
                         break;
                     }
@@ -101,7 +124,7 @@ public final class AnimatedImages {
                 // 截断的尾巴：已经数到的帧照样算。
             }
             if (frames == 0) throw new IOException("GIF 里没有图像帧");
-            return new Info(true, frames > 1, frames, width, height);
+            return new Info(true, frames > 1, frames, width, height, paletteBits, transparent, duration);
         } catch (EOFException truncated) {
             throw new IOException("GIF 文件不完整", truncated);
         }
@@ -126,7 +149,7 @@ public final class AnimatedImages {
                     long frames = readU32be(input);
                     boolean animated = frames > 1;
                     int count = (int) Math.min(frames, Integer.MAX_VALUE);
-                    return new Info(false, animated, Math.max(count, 1), 0, 0);
+                    return new Info(false, animated, Math.max(count, 1), 0, 0, 0, false, 0);
                 }
                 if (type.equals("IDAT") || type.equals("IEND")) return Info.STILL;
                 skip(input, length + 4);

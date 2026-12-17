@@ -6,6 +6,7 @@ import react from '@vitejs/plugin-react'
 import { iconBarrelExports, parseBarrelExports, rewriteBarrelImports, type BarrelExports } from './build/barrelImports'
 import { createManualChunks } from './build/chunkStrategy'
 import { precompressAssets } from './build/precompress'
+import { vipsAssets } from './build/vipsAssets'
 
 /**
  * Rewrites `antd` / `@ant-design/icons` barrel imports to deep imports at build time. Importing the
@@ -41,7 +42,8 @@ function deepBarrelImports(): Plugin {
 const manualChunks = createManualChunks()
 
 export default defineConfig({
-  plugins: [react(), deepBarrelImports(), precompressAssets()],
+  plugins: [react(), deepBarrelImports(), vipsAssets(), precompressAssets()],
+  worker: { format: 'es' },
   build: {
     rollupOptions: {
       output: { manualChunks },

@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import tools.jackson.databind.JsonNode;
 
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -52,6 +53,8 @@ class PlatformBehaviorIT {
         Api.Response index = api.fetch("/");
         assertThat(index.status()).isEqualTo(200);
         assertThat(index.header("Content-Type")).startsWith("text/html");
+        assertThat(index.header("Cross-Origin-Opener-Policy")).isEqualTo("same-origin");
+        assertThat(index.header("Cross-Origin-Embedder-Policy")).isEqualTo("credentialless");
         assertThat(index.text()).contains("<div id=\"root\"");
 
         Matcher script = SCRIPT_ASSET.matcher(index.text());
@@ -61,7 +64,28 @@ class PlatformBehaviorIT {
         assertThat(asset.header("Content-Type")).contains("javascript");
         assertThat(asset.body().length).isGreaterThan(1000);
 
+        // 顺着实际产物里的懒加载路径找 Worker 和 libvips，不能依赖构建目录或外部 CDN。
+        String detail = api.fetch("/assets/" + match(asset.text(), "PhotoDetailPage-[\\w-]+\\.js")).text();
+        Api.Response worker = api.fetch(match(detail, "/assets/analysis\\.worker-[\\w-]+\\.js"));
+        assertThat(worker.status()).isEqualTo(200);
+        assertThat(worker.header("Cross-Origin-Embedder-Policy")).isEqualTo("credentialless");
+        String dir = match(detail, "/assets/vips-[0-9a-f]{16}/");
+        Api.Response loader = api.fetch(dir + "vips-es6.js");
+        assertThat(loader.header("Content-Type")).contains("javascript");
+        assertThat(loader.header("Cross-Origin-Embedder-Policy")).isEqualTo("credentialless");
+        for (String file : List.of("vips.wasm", "vips-heif.wasm", "vips-jxl.wasm", "vips-resvg.wasm")) {
+            Api.Response wasm = api.fetch(dir + file);
+            assertThat(wasm.status()).as(file).isEqualTo(200);
+            assertThat(wasm.header("Content-Type")).startsWith("application/wasm");
+            assertThat(wasm.body()).startsWith(0, 0x61, 0x73, 0x6d);
+        }
         assertThat(api.fetch("/assets/definitely-missing-0000.js").status()).isEqualTo(404);
+    }
+
+    private static String match(String source, String pattern) {
+        Matcher matcher = Pattern.compile(pattern).matcher(source);
+        assertThat(matcher.find()).as("找不到打包资源 %s", pattern).isTrue();
+        return matcher.group();
     }
 
     @Test

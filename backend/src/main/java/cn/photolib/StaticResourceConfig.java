@@ -2,6 +2,7 @@ package cn.photolib;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
+import jakarta.servlet.http.HttpServletResponse;
 import org.jspecify.annotations.Nullable;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.Resource;
@@ -9,6 +10,8 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.util.DigestUtils;
 import org.springframework.util.StringUtils;
+import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import org.springframework.web.servlet.resource.EncodedResourceResolver;
@@ -53,6 +56,21 @@ public class StaticResourceConfig implements WebMvcConfigurer {
 
     static final CacheControl HASHED_ASSETS = CacheControl.maxAge(Duration.ofDays(365)).cachePublic().immutable();
     static final CacheControl ENTRY_DOCUMENT = CacheControl.noCache();
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        // wasm-vips 的线程要求文档和各级 Worker 都处于跨源隔离环境。
+        // credentialless 保留 OSS/CDN 使用签名 URL 的跨域 no-cors 图片，不能换为 require-corp。
+        // 不支持该策略的浏览器走同一套基于像素的 JS 分析。
+        registry.addInterceptor(new HandlerInterceptor() {
+            @Override
+            public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+                response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+                response.setHeader("Cross-Origin-Embedder-Policy", "credentialless");
+                return true;
+            }
+        }).addPathPatterns("/", "/index.html", "/assets/**");
+    }
 
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {

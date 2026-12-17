@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PreviewUrlRefresher } from './previewImage'
+import { boundedImageBlob } from './photoAnalysis/imageBlob.ts'
 
 interface SharedImageResource {
   controller: AbortController
   promise: Promise<string>
   objectUrl?: string
+  contentType?: string
   references: number
   releaseTimer?: ReturnType<typeof setTimeout>
 }
@@ -12,8 +14,8 @@ interface SharedImageResource {
 export type LocalImageState =
   | { status: 'idle' }
   | { status: 'loading' }
-  | { status: 'ready'; url: string }
-  | { status: 'error'; message: string }
+  | { status: 'ready'; url: string; contentType?: string }
+  | { status: 'error'; message: string; retry: () => void }
 
 const resources = new Map<string, SharedImageResource>()
 
@@ -34,24 +36,47 @@ function createResource(remoteUrl: string): SharedImageResource {
   //
   // The cost is one extra download per photo detail view (a preview is ~20 KB,
   // up to imageTargetBytes for photos falling back to the finished image).
+  const timeout = setTimeout(() => controller.abort(new Error('预览图下载超时')), 45_000)
   const promise = fetch(remoteUrl, { signal: controller.signal, mode: 'cors', cache: 'reload' })
     .then(response => {
       if (!response.ok) {
-        console.error('[preview] 预览图请求失败', { url: remoteUrl, status: response.status })
         throw new Error('预览图没能加载出来')
       }
-      return response.blob()
+      return boundedImageBlob(response)
     })
-    .then(blob => {
-      if (!blob.type.startsWith('image/')) {
-        console.error('[preview] 预览图响应不是图片', { url: remoteUrl, type: blob.type })
-        throw new Error('预览图文件好像损坏了')
-      }
+    .then(async blob => {
       const objectUrl = URL.createObjectURL(blob)
+      try {
+        if (typeof Image !== 'undefined') {
+          const image = new Image()
+          image.src = objectUrl
+          const stopDecode = () => image.removeAttribute('src')
+          controller.signal.addEventListener('abort', stopDecode, { once: true })
+          try {
+            controller.signal.throwIfAborted()
+            await image.decode()
+          } finally {
+            controller.signal.removeEventListener('abort', stopDecode)
+          }
+        }
+      } catch {
+        URL.revokeObjectURL(objectUrl)
+        throw new Error('浏览器无法解码这张图片')
+      }
       const current = resources.get(remoteUrl)
-      if (current?.promise === promise) current.objectUrl = objectUrl
+      if (current?.promise !== promise) {
+        URL.revokeObjectURL(objectUrl)
+        throw new DOMException('已离开页面', 'AbortError')
+      }
+      current.objectUrl = objectUrl
+      current.contentType = blob.type
       return objectUrl
     })
+    .catch(reason => {
+      if (resources.get(remoteUrl)?.promise === promise) resources.delete(remoteUrl)
+      if (controller.signal.aborted) throw controller.signal.reason
+      throw reason
+    }).finally(() => clearTimeout(timeout))
 
   return { controller, promise, references: 0 }
 }
@@ -71,6 +96,7 @@ export function acquireLocalImage(remoteUrl: string) {
 
   return {
     promise: resource.promise,
+    get contentType() { return resource.contentType },
     release() {
       if (released) return
       released = true
@@ -96,7 +122,8 @@ export function acquireLocalImage(remoteUrl: string) {
  *   和那边一样只重试一次。
  */
 export function useLocalImageUrl(remoteUrl?: string, refresh?: PreviewUrlRefresher): LocalImageState {
-  const [state, setState] = useState<LocalImageState>({ status: 'idle' })
+  const [state, setState] = useState<LocalImageState & { source?: string }>({ status: 'idle' })
+  const [attempt, setAttempt] = useState(0)
   // 用 ref 拿 refresh：调用方通常是内联箭头函数，放进依赖里会让整个 effect 每次
   // 渲染都重来一遍，等于把刚下好的 Blob 扔掉重下。
   const refreshRef = useRef(refresh)
@@ -111,18 +138,19 @@ export function useLocalImageUrl(remoteUrl?: string, refresh?: PreviewUrlRefresh
     let active = true
     let url = remoteUrl
     let resource = acquireLocalImage(url)
-    setState({ status: 'loading' })
+    setState({ status: 'loading', source: remoteUrl })
+    const retry = () => setAttempt(n => n + 1)
 
     const consume = (retried: boolean) => {
       const attemptedUrl = url
       const attempted = resource
       void attempted.promise.then(value => {
-        if (active) setState({ status: 'ready', url: value })
+        if (active) setState({ status: 'ready', source: remoteUrl, url: value, contentType: attempted.contentType })
       }).catch(async reason => {
         if (!active || (reason as Error).name === 'AbortError') return
         const message = (reason as Error).message || '预览图没能加载出来'
         if (retried || !refreshRef.current) {
-          setState({ status: 'error', message })
+          setState({ status: 'error', source: remoteUrl, message, retry })
           return
         }
 
@@ -136,7 +164,7 @@ export function useLocalImageUrl(remoteUrl?: string, refresh?: PreviewUrlRefresh
         // 地址没变说明这次失败与签名过期无关（同一个签名窗口内后端对同一张图签出
         // 的地址是逐字节相同的），再取一次也是同样的结果。
         if (!fresh || fresh === attemptedUrl) {
-          setState({ status: 'error', message })
+          setState({ status: 'error', source: remoteUrl, message, retry })
           return
         }
         attempted.release()
@@ -151,7 +179,9 @@ export function useLocalImageUrl(remoteUrl?: string, refresh?: PreviewUrlRefresh
       active = false
       resource.release()
     }
-  }, [remoteUrl])
+  }, [remoteUrl, attempt])
 
+  // 切图后、新 effect 开始前，不能把上一张的 Blob 交给新照片的取色或裁切工具。
+  if (remoteUrl !== state.source) return { status: remoteUrl ? 'loading' : 'idle' }
   return state
 }

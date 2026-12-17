@@ -1,10 +1,12 @@
 package cn.photolib;
 
+import cn.photolib.photo.PhotoTechnicalInfo;
 import com.aliyuncs.AcsError;
 import com.aliyuncs.dm.model.v20151123.SingleSendMailResponse;
 import com.aliyuncs.http.clients.ApacheHttpClient;
 import com.aliyuncs.http.clients.CompatibleUrlConnClient;
 import org.openxmlformats.schemas.drawingml.x2006.picture.CTPicture;
+import org.springframework.aot.hint.BindingReflectionHintsRegistrar;
 import org.springframework.aot.hint.MemberCategory;
 import org.springframework.aot.hint.RuntimeHints;
 import org.springframework.aot.hint.RuntimeHintsRegistrar;
@@ -47,6 +49,10 @@ final class PhotoLibRuntimeHints implements RuntimeHintsRegistrar {
         registerFlywayHints(hints);
         registerCaffeineHints(hints, classLoader);
         registerJsonArrayTypes(hints, classLoader);
+        new BindingReflectionHintsRegistrar().registerReflectionHints(hints.reflection(), PhotoTechnicalInfo.class);
+        // metadata-extractor 通过 DirectoryTiffHandler.pushDirectory 反射构造各厂商的 EXIF 目录。
+        registerClassPattern(hints, new PathMatchingResourcePatternResolver(classLoader),
+                "classpath*:com/drew/metadata/exif/**/*Directory.class", MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
     }
 
     /**
@@ -79,15 +85,16 @@ final class PhotoLibRuntimeHints implements RuntimeHintsRegistrar {
     private static void registerClassPattern(RuntimeHints hints, PathMatchingResourcePatternResolver resolver,
                                              String pattern, MemberCategory... categories) {
         try {
+            String packagePrefix = pattern.substring("classpath*:".length(), pattern.indexOf("/**") + 1);
             for (Resource resource : resolver.getResources(pattern)) {
                 String url = resource.getURL().toString();
-                int marker = url.lastIndexOf("org/openxmlformats/schemas/");
+                int marker = url.lastIndexOf(packagePrefix);
                 if (marker < 0 || !url.endsWith(".class")) continue;
                 String className = url.substring(marker, url.length() - ".class".length()).replace('/', '.');
                 hints.reflection().registerType(TypeReference.of(className), categories);
             }
         } catch (IOException ex) {
-            throw new UncheckedIOException("扫描 Apache POI OOXML Schema 类失败: " + pattern, ex);
+            throw new UncheckedIOException("扫描反射注册类失败: " + pattern, ex);
         }
     }
 

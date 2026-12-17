@@ -42,6 +42,8 @@ class PhotoImageEditTests {
     @Autowired
     private PhotoImageEditService edits;
     @Autowired
+    private PhotoService photos;
+    @Autowired
     private ObjectStorageService storage;
     @Autowired
     private JdbcClient jdbc;
@@ -110,7 +112,33 @@ class PhotoImageEditTests {
     }
 
     @Test
+    void readsLegacyParametersOnceWithoutChangingThePhotoVersion() {
+        assertThat(column("technical_json")).isNull();
+        var info = photos.technicalInfo(PHOTO_ID, admin);
+        assertThat(info.bitDepth()).isEqualTo(8);
+        assertThat(info.hasAlpha()).isFalse();
+        assertThat(PhotoTechnicalInfo.fromJson(column("technical_json"))).isEqualTo(info);
+        storage.delete(ORIGINAL_PHOTO_KEY);
+        assertThat(photos.technicalInfo(PHOTO_ID, admin)).isEqualTo(info);
+        assertThat(currentVersion()).isEqualTo(1);
+    }
+
+    @Test
+    void fillsMissingCameraSettingsFromTheRetainedUpload() throws Exception {
+        put(ORIGINAL_UPLOAD_KEY, ExifFixture.withExif(jpeg(8, 8)));
+        var info = photos.technicalInfo(PHOTO_ID, admin);
+        assertThat(info.capture().model()).isEqualTo("Camera");
+        assertThat(info.bitDepth()).isEqualTo(8);
+        storage.delete(ORIGINAL_UPLOAD_KEY);
+        assertThat(photos.technicalInfo(PHOTO_ID, admin)).isEqualTo(info);
+        assertThat(currentVersion()).isEqualTo(1);
+    }
+
+    @Test
     void replacesEveryDerivedFieldAndDropsTheSupersededObjects() {
+        jdbc.sql("UPDATE photo SET technical_json=:json WHERE id=:id")
+                .param("json", "{\"capture\":{\"model\":\"Test Camera\"},\"bitDepth\":12}")
+                .param("id", PHOTO_ID).update();
         var view = edits.apply(PHOTO_ID, new PhotoImageEditService.ApplyEdit(
                 editSourceKey, "image/jpeg", editedBytes.length, editedSha), admin);
 
@@ -119,6 +147,9 @@ class PhotoImageEditTests {
         assertThat(view.width()).isEqualTo(600);
         assertThat(view.height()).isEqualTo(800);
         assertThat(view.version()).isEqualTo(2);
+        var info = photos.technicalInfo(PHOTO_ID, admin);
+        assertThat(info.capture().model()).isEqualTo("Test Camera");
+        assertThat(info.bitDepth()).isEqualTo(8);
         // 标签、标题这些与画面无关的东西不受影响。
         assertThat(view.tags()).containsExactly("合影");
         assertThat(view.title()).isEqualTo("待编辑");
@@ -201,6 +232,9 @@ class PhotoImageEditTests {
     @Test
     void refusesToEditAPhotoThatIsNotAvailable() {
         jdbc.sql("UPDATE photo SET status='PROCESSING' WHERE id=:id").param("id", PHOTO_ID).update();
+        assertThatThrownBy(() -> photos.technicalInfo(PHOTO_ID, admin))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("处理完成");
         assertThatThrownBy(() -> edits.ticket(PHOTO_ID, "image/jpeg", editedBytes.length, admin))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("只有可用状态");
@@ -208,6 +242,7 @@ class PhotoImageEditTests {
 
     /** 失败之后照片必须和编辑前逐列相同，桶里的三个旧对象也都还在。 */
     private void assertUnchanged() {
+        assertThat(column("technical_json")).isNull();
         assertThat(currentObjectKey()).isEqualTo(ORIGINAL_PHOTO_KEY);
         assertThat(currentPreviewKey()).isEqualTo(ORIGINAL_PREVIEW_KEY);
         assertThat(currentOriginalKey()).isEqualTo(ORIGINAL_UPLOAD_KEY);

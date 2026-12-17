@@ -202,7 +202,8 @@ public class PhotoProcessingService {
             String storedFileName = fileName(uploader.getDisplayName(),
                     photo.getPhotographerName(), photo.getTakenAt(), extension);
             completeProcessing(photo, result, thumbnail, thumbnailKey, storedFileName,
-                    originalDeleteAfter, previewPermit);
+                    originalDeleteAfter, previewPermit,
+                    PhotoMetadataReader.uploaded(source, sourceSize, result, animation));
             if (pending != null) pending.publish(
                     new OssThumbnailJobs.Source(photo.getObjectKey(), result.contentType(), result.size()));
         } catch (Exception ex) {
@@ -262,7 +263,7 @@ public class PhotoProcessingService {
                             String thumbnailKey,
                             String storedFileName,
                             LocalDateTime originalDeleteAfter,
-                            PreviewProfilePolicy.CommitPermit permit) {
+                            PreviewProfilePolicy.CommitPermit permit, PhotoTechnicalInfo info) {
         PreviewProfile target = permit.profile();
         // A null pair means preview encoding failed for this source. The photo
         // still publishes; the gallery renders the finished object instead.
@@ -271,7 +272,7 @@ public class PhotoProcessingService {
         Integer updated = transactions.execute(status -> {
             if (!previewProfiles.lockAndValidateForCommit(permit)) return 0;
             return photoMapper.completeProcessingWithProfileGuard(
-                    photo.getId(), photo.getVersion(), storedFileName,
+                    photo.getId(), photo.getVersion(), storedFileName, info.toJson(),
                     result.size(), result.width(), result.height(),
                     Boolean.TRUE.equals(photo.getAnimated()),
                     previewKey, previewSize, originalDeleteAfter,

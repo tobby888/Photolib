@@ -293,6 +293,37 @@ export interface BatchPublishResult {
   message?: string | null
 }
 
+/** 照片技术参数只在详情页读取，拍摄参数与用户填写的摄影者、时间相互独立。 */
+export interface PhotoTechnicalInfo {
+  capture?: {
+    make?: string | null
+    model?: string | null
+    lensMake?: string | null
+    lens?: string | null
+    aperture?: number | null
+    exposureSeconds?: number | null
+    iso?: number | null
+    focalLength?: number | null
+    equivalent35mm?: number | null
+    exposureBias?: number | null
+    exposureProgram?: number | null
+    exposureMode?: number | null
+    metering?: number | null
+    whiteBalance?: number | null
+    flash?: number | null
+    dateTimeOriginal?: string | null
+    software?: string | null
+    colorSpace?: string | null
+    iccProfile?: string | null
+  } | null
+  bitDepth?: number | null
+  indexed: boolean
+  hasAlpha?: boolean | null
+  iccProfile?: string | null
+  frames?: number | null
+  durationMs?: number | null
+}
+
 export interface Photo extends BaseEntity {
   requestId?: EntityId
   projectId?: EntityId

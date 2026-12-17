@@ -29,6 +29,7 @@ import cn.photolib.performance.PerformanceConfig;
 import cn.photolib.photo.ImageCompressor;
 import cn.photolib.photo.OriginalCleanupJob;
 import cn.photolib.photo.PhotoProcessingWorkspace;
+import cn.photolib.photo.PhotoTechnicalInfo;
 import cn.photolib.photo.batch.BatchUploadController;
 import cn.photolib.photo.mapper.PhotoMapper;
 import cn.photolib.statistics.ExpiredExportCleanupJob;
@@ -105,6 +106,10 @@ class NativeRuntimeHintsTests {
         RuntimeHints hints = collectHints(PhotoLibApplication.class);
 
         assertThat(RuntimeHintsPredicates.resource().forResource("static/index.html")).accepts(hints);
+        assertThat(RuntimeHintsPredicates.resource().forResource("static/assets/vips-0123456789abcdef/vips.wasm")).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection().onType(PhotoTechnicalInfo.Capture.class)).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection().onType(com.drew.metadata.exif.ExifSubIFDDirectory.class)
+                .withMemberCategory(MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS)).accepts(hints);
         assertThat(RuntimeHintsPredicates.resource().forResource("db/migration/V1__initial_schema.sql")).accepts(hints);
         assertThat(RuntimeHintsPredicates.resource().forResource("db/migration/V88__performance_indexes.sql")).accepts(hints);
         assertThat(RuntimeHintsPredicates.resource().forResource("mail/settlement-default.html")).accepts(hints);

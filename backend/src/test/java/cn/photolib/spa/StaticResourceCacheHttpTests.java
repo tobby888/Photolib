@@ -40,6 +40,16 @@ class StaticResourceCacheHttpTests {
     }
 
     @Test
+    void documentAndWorkerSupportWasmThreadsWithoutRequiringCorpOnSignedImages() throws Exception {
+        for (String path : java.util.List.of("/index.html", ASSET)) {
+            mvc.perform(get(path))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string("Cross-Origin-Opener-Policy", "same-origin"))
+                    .andExpect(header().string("Cross-Origin-Embedder-Policy", "credentialless"));
+        }
+    }
+
+    @Test
     void hashedAssetsAreCachedForeverAndServedPrecompressed() throws Exception {
         // Chrome 的原样请求头：br 排在 gzip 后面，照样要给 br。
         MvcResult brotli = mvc.perform(get(ASSET).header(HttpHeaders.ACCEPT_ENCODING, "gzip, deflate, br, zstd"))

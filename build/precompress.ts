@@ -13,8 +13,8 @@ import { brotliCompress, constants, gzip } from 'node:zlib'
  * plain `http://host:8080/` access too.
  */
 
-/** Only text formats shrink; images and fonts in `assets/` are already compressed. */
-const COMPRESSIBLE = /\.(?:js|mjs|css|html|svg|json|txt|map)$/i
+/** Images and fonts are already compressed, WebAssembly binaries are not. */
+const COMPRESSIBLE = /\.(?:js|mjs|css|html|svg|json|txt|map|wasm)$/i
 
 /** Below this the encoding overhead and the extra lookup outweigh the saved bytes. */
 export const MIN_PRECOMPRESS_BYTES = 1024
@@ -35,12 +35,12 @@ const gzipAsync = promisify(gzip)
  * Maximum levels on purpose: this runs once per build and every visitor pays for the bytes. A variant
  * that is not smaller than the original is dropped, so the server falls back to the plain file.
  */
-export async function precompress(content: Uint8Array): Promise<Precompressed> {
+export async function precompress(content: Uint8Array, binary = false): Promise<Precompressed> {
   const [br, gz] = await Promise.all([
     brotli(content, {
       params: {
-        [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
-        [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY,
+        [constants.BROTLI_PARAM_MODE]: binary ? constants.BROTLI_MODE_GENERIC : constants.BROTLI_MODE_TEXT,
+        [constants.BROTLI_PARAM_QUALITY]: binary ? 9 : constants.BROTLI_MAX_QUALITY,
         [constants.BROTLI_PARAM_SIZE_HINT]: content.byteLength,
       },
     }),
@@ -73,7 +73,7 @@ export function precompressAssets(): PrecompressPlugin {
         const path = join(outDir, fileName)
         const content = await readFile(path)
         if (!shouldPrecompress(fileName, content.byteLength)) return
-        const { br, gz } = await precompress(content)
+        const { br, gz } = await precompress(content, fileName.endsWith('.wasm'))
         await Promise.all([
           br && writeFile(`${path}.br`, br),
           gz && writeFile(`${path}.gz`, gz),
