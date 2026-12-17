@@ -509,10 +509,51 @@ public class PhotoService {
     }
 
     public PhotoView get(Long id, AuthenticatedUser user) {
+        return toView(readable(id, user), user);
+    }
+
+    private PhotoEntity readable(Long id, AuthenticatedUser user) {
         PhotoEntity photo = require(id);
         requireVisible(photo, user);
         requireViewPermission(photo, user);
-        return toView(photo, user);
+        return photo;
+    }
+
+    public PhotoTechnicalInfo technicalInfo(Long id, AuthenticatedUser user) {
+        PhotoEntity photo = readable(id, user);
+        if ((photo.getStatus() != PhotoStatus.AVAILABLE && photo.getStatus() != PhotoStatus.ARCHIVED)
+                || !StringUtils.hasText(photo.getObjectKey())) {
+            throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "图片处理完成后可查看拍摄参数");
+        }
+        return technicalInfoOf(photo, true);
+    }
+
+    /** 存量文件按需补录。仅从存储读结构，绝不向调用者签发原图地址。 */
+    PhotoTechnicalInfo technicalInfoOf(PhotoEntity photo, boolean cache) {
+        String key = photo.getObjectKey();
+        PhotoTechnicalInfo stored = PhotoTechnicalInfo.fromJson(mapper.technicalJson(photo.getId(), key));
+        if (stored != null) return stored;
+        PhotoTechnicalInfo info;
+        try (var stream = storage.open(key)) {
+            info = PhotoMetadataReader.read(stream, photo.getContentType());
+        } catch (Exception e) {
+            log.warn("暂时无法读取成品参数：photoId={}, error={}", photo.getId(), e.getClass().getSimpleName());
+            if (!cache) return PhotoTechnicalInfo.UNKNOWN;
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "暂时无法读取文件信息，请稍后重试");
+        }
+        // 旧成品有时仅保留 ICC。拍摄参数优先从仍在保留期内的上传文件补齐。
+        if (!info.hasCameraSettings() && !Boolean.TRUE.equals(photo.getAnimated())
+                && !AnimatedImages.GIF.equals(photo.getContentType())
+                && StringUtils.hasText(photo.getOriginalObjectKey()) && !key.equals(photo.getOriginalObjectKey())) {
+            try (var original = storage.open(photo.getOriginalObjectKey())) {
+                info = info.withCapture(PhotoMetadataReader.read(original, photo.getContentType()).capture());
+            } catch (Exception ignored) {
+                // 保留期结束或存储暂时不可用时，仍提供成品属性。允许下次重试补齐。
+                return info;
+            }
+        }
+        if (cache) mapper.cacheTechnicalJson(photo.getId(), key, info.toJson());
+        return info;
     }
 
     @Transactional

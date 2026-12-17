@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { defineConfig, type Connect } from 'vite'
 import react from '@vitejs/plugin-react'
+import { vipsAssets } from '../build/vipsAssets'
 import { zipSync } from 'fflate'
 import type { Adoption, AdoptionPhotographer, Photo, Project } from '../src/types'
 import { planPhotoRemoval } from '../src/projectPhotoRemoval'
@@ -292,6 +293,16 @@ const mockApi: Connect.NextHandleFunction = async (req, res) => {
       }))
     }
     const photo = photos.find(item => item.id === id)
+    if (photo && action === 'technical-info' && get) return send({
+      // 仅演示照片带模拟参数，上传的本地文件留空。
+      capture: samples.has(photo.id) ? {
+        make: 'SONY', model: 'ILCE-7M4', lens: 'FE 70–200mm F2.8 GM OSS II', aperture: 2.8,
+        exposureSeconds: 1 / 1250, iso: 800, focalLength: 135, equivalent35mm: 135, exposureBias: -1 / 3,
+        exposureProgram: 1, whiteBalance: 0, metering: 5, flash: 16, colorSpace: 'sRGB',
+        dateTimeOriginal: photo.takenAt, software: '本地示例',
+      } : null,
+      indexed: false, bitDepth: samples.has(photo.id) ? 8 : null, hasAlpha: samples.has(photo.id) ? false : null,
+    })
     if (photo && action === 'favorite') {
       photo.favorited = method === 'PUT'
       return send(null)
@@ -342,7 +353,7 @@ const mockApi: Connect.NextHandleFunction = async (req, res) => {
 export default defineConfig({
   server: { host: '127.0.0.1', port: 5178, strictPort: true },
   define: { 'import.meta.env.VITE_API_BASE_URL': JSON.stringify('/api/v1') },
-  plugins: [react(), {
+  plugins: [react(), vipsAssets(), {
     name: 'photolib-local-review',
     apply: 'serve',
     transformIndexHtml() {

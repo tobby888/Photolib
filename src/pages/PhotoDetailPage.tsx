@@ -10,12 +10,13 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { api, emptyPage, qs } from '../api'
-import { DataState, formatBytes, PageTitle, PhotoStatusTag } from '../components'
+import { DataState, PageTitle, PhotoStatusTag } from '../components'
 import { useAuth } from '../auth'
 import { useLoad, useRefreshOnResume } from '../hooks'
 import { hasPermission, isAdministrator } from '../permissions'
 import PhotoMetadataModal from '../PhotoMetadataModal'
-import PhotoHistogram from '../PhotoHistogram'
+import PhotoAnalysis from '../photoAnalysis/PhotoAnalysis'
+import TechnicalPanel from '../photoAnalysis/TechnicalPanel'
 import { AnimatedPhotoStage } from '../AnimatedPhoto'
 import { useLocalImageUrl } from '../useLocalImageUrl'
 import { refreshPhotoPreviewUrl } from '../previewRefresh'
@@ -79,7 +80,7 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
   const [projectSaving, setProjectSaving] = useState(false)
   const [selectedProjectId, setSelectedProjectId] = useState<EntityId | null>(null)
   const [projectFilters, setProjectFilters] = useState({ page: 1, keyword: '' })
-  const { data: photo, setData: setPhoto, loading, error, reload, refresh } = useLoad(
+  const { data: loadedPhoto, setData: setPhoto, loading, error, reload, refresh } = useLoad(
     () => photoId
       ? api<Photo>({ url: `/photos/${photoId}` })
       : Promise.reject(new Error('图片 ID 无效')),
@@ -87,6 +88,7 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
     [photoId],
   )
   useRefreshOnResume(refresh)
+  const photo = loadedPhoto && String(loadedPhoto.id) === photoId ? loadedPhoto : null
   // 预览图取不回来多半只是签名过期，先重取一次地址（详见 src/previewRetry.ts）。
   // 大图和直方图共用这一份结果，所以重试一次两处一起恢复。
   const localImage = useLocalImageUrl(
@@ -327,40 +329,36 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
       emptyText="找不到这张图片"
       emptyHint="它可能已经被删除，或者不在你有权查看的校区里。">
       {photo && <Row gutter={[24, 24]} className="photo-detail-layout">
-        <Col xs={24} xl={16}>
-          <Space orientation="vertical" size="large" style={{ width: '100%' }}>
-            <Card className="photo-detail-preview-card">
+        <Col span={24}>
+          {!photo.animated && localImage.status === 'ready'
+            ? <PhotoAnalysis key={localImage.url} url={localImage.url} photo={photo} canDownload={canDownload} />
+            : <Card className="photo-detail-preview-card">
               <div className="photo-detail-image">
                 {(() => {
-                  const staticPreview = localImage.status === 'ready'
+                  const poster = localImage.status === 'ready'
                     ? <Image src={localImage.url} alt={photo.title || `图片 ${photo.id}`} />
                     : localImage.status === 'loading'
                       ? <Skeleton.Image active />
                       : <PhotoPlaceholder seed={photo.id}
-                        note={localImage.status === 'error' ? localImage.message : undefined}>
+                        note={photo.animated && localImage.status === 'error' ? localImage.message : undefined}>
                         <span>{photo.title?.slice(0, 1) || '图'}</span>
                       </PhotoPlaceholder>
-                  // 动图：进来就循环播放，暂停回到首帧；静态首帧预览在加载期间和失败时顶上。
                   return photo.animated && photo.animationUrl
-                    ? <AnimatedPhotoStage key={photo.id} src={photo.animationUrl} poster={staticPreview}
+                    ? <AnimatedPhotoStage key={photo.id} src={photo.animationUrl} poster={poster}
                       alt={photo.title || `图片 ${photo.id}`} />
-                    : staticPreview
+                    : poster
                 })()}
               </div>
-            </Card>
-            {/* 动图不画直方图：首帧代表不了整段动画的曝光。 */}
-            {!photo.animated && <Card title="曝光直方图">
-              {localImage.status === 'ready'
-                ? <PhotoHistogram imageUrl={localImage.url} alt={photo.title || `图片 ${photo.id}`} />
-                : localImage.status === 'loading'
-                  ? <Skeleton active paragraph={{ rows: 3 }} title={false} />
-                  : localImage.status === 'error'
-                    ? <Alert type="info" showIcon title={`${localImage.message}，无法生成曝光直方图。`} />
-                    : <Alert type="info" showIcon title="预览图生成后即可分析曝光分布。" />}
+              {localImage.status === 'error' && !photo.animated &&
+                <Alert type="info" title={localImage.message}
+                  action={<Button size="small" onClick={localImage.retry}>重新加载图片</Button>} />}
             </Card>}
-          </Space>
         </Col>
-        <Col xs={24} xl={8}>
+        <Col xs={24} lg={14}>
+          <TechnicalPanel key={photo.id} photo={photo}
+            previewType={localImage.status === 'ready' ? localImage.contentType : undefined} />
+        </Col>
+        <Col xs={24} lg={10}>
           <Card className="photo-detail-info-card" title="图片信息">
             {photo.description && <Typography.Paragraph className="photo-detail-description" type="secondary">
               {photo.description}
@@ -383,12 +381,8 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
                   ? <Space size={4} wrap>{photo.relatedProjectIds.map(projectId =>
                       <Tag key={projectId} color="blue">项目 #{projectId}</Tag>)}</Space>
                   : '无关联项目' },
-              { key: 'photographer', label: '拍摄者', children: `${photo.photographerName} · ${photo.photographerStudentId}` },
+              { key: 'photographer', label: '拍摄者', children: [photo.photographerName, photo.photographerStudentId].filter(Boolean).join(' · ') },
               { key: 'taken', label: '拍摄时间', children: dayjs(photo.takenAt).format('YYYY-MM-DD HH:mm') },
-              { key: 'size', label: '文件信息', children: `${photo.width || '-'} × ${photo.height || '-'} · ${formatBytes(photo.size)}`
-                + (photo.animated ? ' · 动图（原样保存，未压缩）' : '') },
-              ...(photo.thumbnailSize == null ? [] : [{ key: 'previewSize', label: '预览图体积', children: formatBytes(photo.thumbnailSize) }]),
-              { key: 'file', label: '归档文件名', children: photo.storedFileName },
             ]} />
           </Card>
         </Col>

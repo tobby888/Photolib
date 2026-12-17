@@ -1060,6 +1060,7 @@ DRAFT/PUBLISHED/ACCEPTED/SUBMITTED -> CANCELLED
 | --- | --- | --- | --- |
 | `GET /photos` | A/M/C | 分页和筛选 | `PageData<PhotoView>` |
 | `GET /photos/{id}` | A/M/C | — | `PhotoView` |
+| `GET /photos/{id}/technical-info` | 与图片详情相同 | — | `PhotoTechnicalInfo` |
 | `PUT /photos/{id}` | 上传人或 A/M | `MetadataRequest` | `PhotoView` |
 | `PATCH /photos/{id}/campus` | A | `{ campusId, version }` | `PhotoView` |
 | `PUT /photos/{id}/admin-metadata` | A | `AdminMetadataRequest` | `PhotoView` |
@@ -1188,6 +1189,22 @@ POST /photos/batch-metadata
 ```
 
 只有 `AVAILABLE` 或 `ARCHIVED` 可下载。该接口没有请求体，旧客户端不要再发送 `purpose`。
+
+#### 拍摄参数与文件属性
+
+`GET /photos/{id}/technical-info` 复用图片详情的校区、图库可见性和需求参与人校验。仅 `AVAILABLE` 和 `ARCHIVED` 可读取，未处理完成返回 409。该接口不签发下载地址。缺失的字段可能为 `null`，前端只展示有值的项目。
+
+| 字段 | 含义 |
+| --- | --- |
+| `capture.make`、`model`、`lensMake`、`lens` | 相机、镜头的厂商及型号 |
+| `capture.aperture`、`exposureSeconds`、`iso`、`exposureBias` | 光圈值、曝光秒数、感光度、曝光补偿 EV |
+| `capture.focalLength`、`equivalent35mm` | 实际焦距、35 mm 等效焦距，单位 mm |
+| `capture.exposureProgram`、`exposureMode`、`metering`、`whiteBalance`、`flash` | EXIF 枚举值，闪光灯为 EXIF 位标志 |
+| `capture.dateTimeOriginal`、`software`、`colorSpace`、`iccProfile` | 文件内原始时间文本、软件、色彩空间与原始 ICC 描述。原始时间不覆盖业务字段 `takenAt` |
+| `bitDepth`、`indexed`、`hasAlpha`、`iccProfile` | 成品通道位深（索引色为索引位数）、是否索引色、透明通道或透明色声明、ICC 描述 |
+| `frames`、`durationMs` | 总帧数、播放一轮的毫秒数。按播放器规则，帧延时不超过 10 ms 时按 100 ms 计 |
+
+V89 新增 `photo.technical_json`。新上传在图片处理完成时写入，裁切后保留拍摄参数并更新成品属性。旧图首次访问时读取成品，必要时从尚未清理的上传文件补齐拍摄参数。补录按成品对象键校验，不改变业务版本。该字段和接口不包含完整 EXIF、GPS、作者、设备序列号或存储对象键。曝光、主色、示波器及质量指标均在客户端计算，不写入数据库。
 
 ### 9.2 单张上传完整流程
 

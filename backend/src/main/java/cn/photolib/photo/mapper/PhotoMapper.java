@@ -11,6 +11,18 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 public interface PhotoMapper extends BaseMapper<PhotoEntity> {
+    // 该列不映射到 PhotoEntity，图库列表不会为每一行读取 JSON。
+    @Select("SELECT technical_json FROM photo WHERE id=#{id} AND deleted=0 AND object_key=#{key}")
+    String technicalJson(@Param("id") long id, @Param("key") String key);
+
+    // 只填充同一成品的空缓存，不影响业务版本号，也不会覆盖裁切后的新数据。
+    @Update("""
+            UPDATE photo SET technical_json=#{json}, updated_at=updated_at
+            WHERE id=#{id} AND object_key=#{key} AND deleted=0 AND status IN ('AVAILABLE','ARCHIVED')
+              AND technical_json IS NULL
+            """)
+    int cacheTechnicalJson(@Param("id") long id, @Param("key") String key, @Param("json") String json);
+
     @Update("""
             UPDATE photo
             SET thumbnail_object_key=#{previewKey}, thumbnail_size=#{size},
@@ -35,7 +47,7 @@ public interface PhotoMapper extends BaseMapper<PhotoEntity> {
      */
     @Update("""
             UPDATE photo
-            SET stored_file_name=#{storedFileName}, size=#{size}, width=#{width},
+            SET stored_file_name=#{storedFileName}, size=#{size}, width=#{width}, technical_json=#{technicalJson},
                 height=#{height}, animated=#{animated}, thumbnail_object_key=#{thumbnailObjectKey,jdbcType=VARCHAR},
                 thumbnail_size=#{thumbnailSize,jdbcType=BIGINT}, original_delete_after=#{originalDeleteAfter},
                 status='AVAILABLE', failure_reason=NULL,
@@ -72,6 +84,7 @@ public interface PhotoMapper extends BaseMapper<PhotoEntity> {
             @Param("id") Long id,
             @Param("version") Integer version,
             @Param("storedFileName") String storedFileName,
+            @Param("technicalJson") String technicalJson,
             @Param("size") long size,
             @Param("width") int width,
             @Param("height") int height,
@@ -102,7 +115,7 @@ public interface PhotoMapper extends BaseMapper<PhotoEntity> {
     @Update("""
             UPDATE photo
             SET object_key=#{objectKey}, original_object_key=#{originalObjectKey},
-                content_type=#{contentType}, sha256=#{sha256},
+                content_type=#{contentType}, sha256=#{sha256}, technical_json=#{technicalJson},
                 size=#{size}, width=#{width}, height=#{height},
                 thumbnail_object_key=#{thumbnailObjectKey,jdbcType=VARCHAR},
                 thumbnail_size=#{thumbnailSize,jdbcType=BIGINT},
@@ -143,6 +156,7 @@ public interface PhotoMapper extends BaseMapper<PhotoEntity> {
             @Param("originalObjectKey") String originalObjectKey,
             @Param("contentType") String contentType,
             @Param("sha256") String sha256,
+            @Param("technicalJson") String technicalJson,
             @Param("size") long size,
             @Param("width") int width,
             @Param("height") int height,

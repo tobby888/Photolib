@@ -41,7 +41,7 @@ test('动图不能裁切，也不画直方图', async () => {
   // 两个「裁切 / 旋转」入口都要挡住动图，编辑器本身也不能为动图打开。
   assert.equal(selection.match(/disabled=\{!editable \|\| !active\.imageUrl \|\| !!active\.animated\}/g)?.length, 2)
   assert.match(selection, /editing && active\.imageUrl && !active\.animated && <Suspense/)
-  assert.match(detail, /\{!photo\.animated && <Card title="曝光直方图"/)
+  assert.match(detail, /\{!photo\.animated && localImage\.status === 'ready'\s*\? <PhotoAnalysis/)
   assert.match(detail, /<AnimatedPhotoStage/)
 })
 

@@ -51,7 +51,7 @@ class PhotoProcessingProfileGuardTests {
 
             assertThatThrownBy(() -> processing.completeProcessing(
                     photo, processed, thumbnail, "thumbnails/93912.jpg",
-                    "stored.jpg", LocalDateTime.now().plusDays(30), permit))
+                    "stored.jpg", LocalDateTime.now().plusDays(30), permit, PhotoTechnicalInfo.UNKNOWN))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("profile")
                     .hasMessageContaining("重新上传");
@@ -107,7 +107,7 @@ class PhotoProcessingProfileGuardTests {
                     new ImageCompressor.FileResult(
                             Path.of("thumbnail.jpg"), 100L, 480, 320, "image/jpeg"),
                     "thumbnails/93912.jpg", "stored.jpg",
-                    LocalDateTime.now().plusDays(30), permit);
+                    LocalDateTime.now().plusDays(30), permit, PhotoTechnicalInfo.UNKNOWN);
 
             var published = jdbc.sql("""
                     SELECT status, thumbnail_object_key, version
@@ -140,7 +140,7 @@ class PhotoProcessingProfileGuardTests {
                     new ImageCompressor.FileResult(
                             Path.of("processed.jpg"), 500L, 1200, 800, "image/jpeg"),
                     null, null, "stored.jpg",
-                    LocalDateTime.now().plusDays(30), permit);
+                    LocalDateTime.now().plusDays(30), permit, PhotoTechnicalInfo.UNKNOWN);
 
             var published = jdbc.sql("""
                     SELECT status, failure_reason, thumbnail_object_key, thumbnail_size, version

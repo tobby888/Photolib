@@ -701,6 +701,9 @@ class PhotoServiceTests {
         assertThatThrownBy(() -> photoService.get(1000L, managerUser))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("无权查看");
+        assertThatThrownBy(() -> photoService.technicalInfo(1000L, managerUser))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("无权查看");
     }
 
     @Test

@@ -2416,52 +2416,6 @@ body {
 .photo-detail-description { margin-bottom: 14px !important; white-space: pre-wrap; }
 .photo-detail-tags { margin-bottom: 20px; }
 
-.exposure-histogram svg {
-  display: block;
-  width: 100%;
-  height: clamp(180px, 24vw, 300px);
-  overflow: visible;
-  border: 1px solid var(--porcelain-rule, #d9e5ee);
-  border-radius: 10px;
-  background: linear-gradient(180deg, #17212b, #0b1118);
-}
-.histogram-grid line { stroke: rgba(255, 255, 255, .12); stroke-width: .6; }
-.histogram-luminance { fill: rgba(232, 239, 244, .2); stroke: rgba(236, 242, 246, .7); stroke-width: .7; }
-.histogram-red,
-.histogram-green,
-.histogram-blue { fill: none; stroke-width: 1.05; vector-effect: non-scaling-stroke; }
-.histogram-red { stroke: #ff667d; }
-.histogram-green { stroke: #58d99a; }
-.histogram-blue { stroke: #58a8ff; }
-.histogram-axis {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 7px;
-  color: var(--porcelain-muted, #66717c);
-  font-size: 12px;
-}
-.histogram-legend { margin-top: 14px; }
-.histogram-legend span { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
-.histogram-key { width: 18px; height: 3px; border-radius: 99px; background: #9ca9b3; }
-.histogram-key.luminance { background: #aeb9c1; }
-.histogram-key.red { background: #e94d68; }
-.histogram-key.green { background: #34a873; }
-.histogram-key.blue { background: #398ee8; }
-.histogram-summary {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 18px;
-}
-.histogram-summary > div {
-  padding: 12px 14px;
-  border: 1px solid var(--porcelain-rule, #d9e5ee);
-  border-radius: 10px;
-  background: var(--sky-mist, #f4f8fb);
-}
-.histogram-summary span,
-.histogram-summary strong { display: block; }
-.histogram-summary strong { margin-top: 3px; font-size: 16px; }
 
 @media (max-width: 767px) {
   .photo-detail-image,
@@ -2469,7 +2423,6 @@ body {
   .photo-detail-image .ant-image-img,
   .photo-detail-image img,
   .photo-detail-image canvas { max-height: 62vh; }
-  .histogram-summary { grid-template-columns: 1fr; }
 }
 
 /* 文档中心 ---------------------------------------------------------------- */

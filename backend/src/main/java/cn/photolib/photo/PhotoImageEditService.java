@@ -216,11 +216,14 @@ public class PhotoImageEditService {
             String oldOriginalKey = photo.getOriginalObjectKey();
             String newPreviewKey = previewKey;
             Long newPreviewSize = previewSize;
+            // 保留最初拍摄时的数据，位深和透明度则以当前成品为准。
+            String technicalJson = PhotoMetadataReader.readPath(result.path(), result.contentType())
+                    .withCapture(photos.technicalInfoOf(photo, false).capture()).toJson();
             Integer updated = transactions.execute(status -> {
                 if (!previewProfiles.lockAndValidateForCommit(permit)) return 0;
                 return photoMapper.replaceFinishedImageWithProfileGuard(
                         photo.getId(), photo.getVersion(), finishedKey, command.sourceObjectKey(),
-                        command.contentType(), sha256, result.size(), result.width(), result.height(),
+                        command.contentType(), sha256, technicalJson, result.size(), result.width(), result.height(),
                         newPreviewKey, newPreviewSize,
                         LocalDateTime.now().plus(properties.originalRetention()),
                         permit.profile().compressionRatio(), permit.profile().generatorFingerprint(),

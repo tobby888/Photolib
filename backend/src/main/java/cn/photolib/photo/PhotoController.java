@@ -95,6 +95,13 @@ public class PhotoController {
         return ApiResponse.ok(service.get(id, user));
     }
 
+    @GetMapping("/{id}/technical-info")
+    @PreAuthorize("hasAnyAuthority('PHOTO_VIEW','PROJECT_VIEW','PROJECT_VIEW_ALL','REQUEST_VIEW','REQUEST_PHOTO_MANAGE')")
+    ApiResponse<PhotoTechnicalInfo> technicalInfo(@PathVariable Long id,
+                                                   @AuthenticationPrincipal AuthenticatedUser user) {
+        return ApiResponse.ok(service.technicalInfo(id, user));
+    }
+
     @AuditAction("收藏图片")
     @PutMapping("/{id}/favorite")
     @PreAuthorize("hasAuthority('PHOTO_VIEW')")

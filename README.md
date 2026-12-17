@@ -21,6 +21,7 @@
 
 - **选题与需求**：创建选题项目，按一个或多个校区发布图片需求，支持同一需求由多人接受和交付。
 - **图片工作流**：支持单图、批量文件和 ZIP 上传，提供 EXIF 拍摄时间读取、单图 SHA-256 重复校验、检索、归档和限时下载。
+- **图片详情**支持曝光分析、色彩分析、专业示波器、拍摄参数、质量参考和文件信息。可在画面上取色、检查接近黑白端点的区域、调节斑马纹和对焦峰值阈值。
 - **项目相册与采纳**：一张图片可归属多个项目相册；相册归属与采纳标记相互独立。
 - **通讯录与工时**：拍摄者和工时成员来自校区通讯录，历史记录保留姓名与学号快照；部长或管理员可确认、退回工时。
 - **统计与导出**：按成员统计图片采纳与已确认工时，通过异步任务生成 XLSX 或图片 ZIP。
@@ -152,7 +153,15 @@ Linux 使用 `./mvnw clean package`。Maven 会自动安装隔离的 Node.js/npm
 backend/target/photolib-backend-0.1.0-SNAPSHOT.jar
 ```
 
-该 JAR 已包含后端、前端和两套原生图片组件。部署服务器不需要 Node.js、Maven、Zig 或单独的前端服务，但除 Java 21 外，Linux 仍须提供上文列出的 glibc、`libstdc++` 与 `libgcc_s` 运行库。
+该 JAR 已包含后端、React 前端、分析 Worker、wasm-vips 加载器和全部 4 个 WASM 模块，以及两套服务端原生图片组件。在配置好数据库、存储和应用环境变量后，运行 `java -jar photolib-backend-0.1.0-SNAPSHOT.jar` 即可同时提供网页和 API。部署服务器不需要 Node.js、Maven、Zig、WASM CDN 或独立的前端服务。除 Java 21 外，Linux 仍须提供上文列出的 glibc、`libstdc++` 与 `libgcc_s` 运行库。
+
+### 图片详情的分析与部署验证
+
+- 进入静态图片详情页时，预览、主色和图表共享同一份图片。浏览器将其解码为 sRGB，以最长边 960 像素为上限采样，不放大小图，跳过完全透明的像素。曝光支持线性和对数坐标、RGB 叠加和分通道显示。示波器提供亮度波形、RGB Parade 和矢量图。
+- 查看 Lab 或质量页时，Worker 才加载核心 `vips.wasm` 做 Lab 转换和 Sobel 边缘检测。HEIF、JXL 和 resvg 模块一同打包，分析已解码的预览时无需请求它们。加载器、模块、许可证和版本信息放在同一个按内容哈希命名的 `/assets/vips-…/` 目录里。
+- 有下载权限时可以点击「成品复核」，沿用成品下载授权和审计，在本地分块重新统计曝光和质量数值。支持最多 4800 万像素、最长边 16384 像素的静态成品。主色、取色、示波器和叠加标记仍取自预览。清晰度和噪声为参考值，适合比较分辨率和内容相近的照片。
+- 上传时保存可展示的拍摄参数和成品信息。旧图在首次访问时按需读取，已删除的原图、上传前已转码或已清除的 EXIF 可能无法恢复。GIF 和 APNG 动图显示帧数、单轮时长和平均帧率，保留播放控制，不用首帧代表整段动图的曝光。
+- 验证单 JAR 部署时，在 HTTPS 或 localhost 下打开图片详情，选择「色彩 → Lab」。支持跨源隔离的浏览器应显示 `libvips · WASM`，网络面板中 `vips.wasm` 来自当前站点且类型为 `application/wasm`。浏览器缺少共享内存、普通 HTTP 或模块加载失败时，会自动使用 JavaScript 计算。
 
 ### GitHub Actions 自动打包
 
@@ -247,6 +256,7 @@ curl --fail http://127.0.0.1:8080/api/v1/actuator/health
 
 - `/assets/*`：文件名带内容哈希，返回 `Cache-Control: public, max-age=31536000, immutable`；构建时已生成 `.br` / `.gz`，按浏览器的 `Accept-Encoding` 直接返回（带 `Content-Encoding` 和 `Vary: Accept-Encoding`）。代理上的 gzip 不会对已压缩的响应重复压缩。
 - `index.html`（以及 forward 到它的各条前端路由）：`Cache-Control: no-cache` + 按内容计算的 `ETag`，每次打开都回源确认，内容没变只回 304。发版后浏览器因此总能拿到引用新文件名的入口。
+- 入口文档和 `/assets/**` 会返回 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: credentialless`。反向代理需保留这两个头和 WASM 的 MIME 类型。`credentialless` 兼容图库的跨域签名图片。读取像素的详情页和成品复核仍需 OSS/CDN 允许站点来源的 GET CORS。
 
 ## 生产环境配置
 
