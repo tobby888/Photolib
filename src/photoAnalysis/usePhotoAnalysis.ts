@@ -1,9 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
-import type { Photo } from '../types'
+import { useLoad } from '../hooks'
+import type { Photo, PhotoTechnicalInfo } from '../types'
 import { analyze, details, type Analysis, type Details, type WorkRequest, type WorkResult } from './analysis'
-import { sampleSize, type Measurement, type Sample } from './measure'
+import { sampleSize, type FinishedMeasurement, type Sample } from './measure'
 import { boundedImageBlob } from './imageBlob'
+
+// 技术参数面板和相机对焦框共用一次请求。切图或编辑后，旧结果即使仍在 state 里也不复用。
+export function useTechnicalInfo(photo: Photo | null) {
+  const id = photo && (photo.status === 'AVAILABLE' || photo.status === 'ARCHIVED') ? photo.id : null
+  const key = id == null ? '' : id + '/' + photo?.version
+  const { data, loading, error, reload } = useLoad(async () => key ? {
+    key, info: await api<PhotoTechnicalInfo>({ url: '/photos/' + id + '/technical-info' }),
+  } : null, null, [key])
+  return { data: data?.key === key ? data.info : null, loading, error, reload }
+}
+
+export type TechnicalState = ReturnType<typeof useTechnicalInfo>
 
 // 一次任务拥有整个 Worker（包括 Emscripten pthread 池）。切图、超时或任务完成
 // 都销毁 Worker，避免大图、WASM 线性内存和辅助线程滞留在标签页中。
@@ -85,12 +98,12 @@ export function usePhotoAnalysis(url: string, advanced: boolean) {
   useEffect(() => {
     if (!advanced || !ready || extra) return
     const controller = new AbortController()
-    const { sample, analysis: { brightness: tones } } = ready
-    void run({ type: 'details', loader: __PHOTO_VIPS_URL__, sample, tones }, controller.signal, 15_000)
+    const { sample, analysis: { brightness: tones, noise } } = ready
+    void run({ type: 'details', loader: __PHOTO_VIPS_URL__, sample, tones, noise }, controller.signal, 15_000)
       .then(data => {
         if (data.type === 'details' && !controller.signal.aborted) setExtra(data.result)
       }).catch(() => {
-        if (!controller.signal.aborted) setExtra(details(sample, tones))
+        if (!controller.signal.aborted) setExtra(details(sample, tones, undefined, noise))
       })
     return () => controller.abort()
   }, [advanced, ready, extra])
@@ -98,12 +111,16 @@ export function usePhotoAnalysis(url: string, advanced: boolean) {
 }
 
 export function useFinishedMeasurement(photo: Photo, previewUrl: string) {
-  const [result, setResult] = useState<Measurement>()
+  const [result, setResult] = useState<FinishedMeasurement & { url: string }>()
   const [selected, setSelected] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const current = useRef<AbortController | null>(null)
-  useEffect(() => () => current.current?.abort(), [])
+  const objectUrl = useRef<string | null>(null)
+  useEffect(() => () => {
+    current.current?.abort()
+    if (objectUrl.current) URL.revokeObjectURL(objectUrl.current)
+  }, [])
   async function measure() {
     if (result) { setSelected(value => !value); return }
     if (current.current) return
@@ -134,8 +151,13 @@ export function useFinishedMeasurement(photo: Photo, previewUrl: string) {
         if (!(width === bitmap.width && height === bitmap.height || width === bitmap.height && height === bitmap.width)) {
           throw new Error('成品尺寸已变化，请刷新后重试')
         }
-        const data = await run({ type: 'measure', bitmap }, signal, 45_000)
-        if (data.type === 'measure' && !signal.aborted) { setResult(data.result); setSelected(true) }
+        const data = await run({ type: 'measure', loader: __PHOTO_VIPS_URL__, bitmap }, signal, 45_000)
+        if (data.type === 'measure' && !signal.aborted) {
+          // 允许放大复核已授权的成品。仅保留压缩文件，不保留 ImageBitmap 或全图像素。
+          objectUrl.current = URL.createObjectURL(blob)
+          setResult({ ...data.result, url: objectUrl.current })
+          setSelected(true)
+        }
       } finally {
         bitmap.close()
       }

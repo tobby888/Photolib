@@ -65,6 +65,22 @@ class PhotoMetadataReaderTests {
     }
 
     @Test
+    void keepsCameraCoordinatesInStaticPngButNotForAnimations() throws Exception {
+        var bytes = png(8, 2, 1200, 800);
+        chunk(bytes, "eXIf", ExifFixture.tiff(1200, 800, 2));
+        var still = new ByteArrayOutputStream();
+        bytes.writeTo(still);
+        chunk(still, "IDAT", new byte[0]);
+        assertThat(readPng(still).focusAreas()).containsExactly(
+                new FocusArea(FocusArea.Kind.POSITION, .75, .5, .1, .1));
+
+        chunk(bytes, "acTL", ByteBuffer.allocate(8).putInt(2).array());
+        chunk(bytes, "IDAT", new byte[]{42});
+        chunk(bytes, "IEND", new byte[0]);
+        assertThat(readPng(bytes).focusAreas()).isEmpty();
+    }
+
+    @Test
     void sumsApngFrameDelaysWithTheSameLowerBoundAsThePlayer() throws Exception {
         var bytes = png(16, 6);
         chunk(bytes, "acTL", ByteBuffer.allocate(8).putInt(2).array());
@@ -102,9 +118,13 @@ class PhotoMetadataReaderTests {
     }
 
     private static ByteArrayOutputStream png(int depth, int type) throws IOException {
+        return png(depth, type, 1, 1);
+    }
+
+    private static ByteArrayOutputStream png(int depth, int type, int width, int height) throws IOException {
         var bytes = new ByteArrayOutputStream();
         new DataOutputStream(bytes).writeLong(0x89504e470d0a1a0aL);
-        chunk(bytes, "IHDR", ByteBuffer.allocate(13).putInt(1).putInt(1).put((byte) depth).put((byte) type).array());
+        chunk(bytes, "IHDR", ByteBuffer.allocate(13).putInt(width).putInt(height).put((byte) depth).put((byte) type).array());
         return bytes;
     }
 

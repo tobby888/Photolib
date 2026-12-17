@@ -531,8 +531,26 @@ public class PhotoService {
     /** 存量文件按需补录。仅从存储读结构，绝不向调用者签发原图地址。 */
     PhotoTechnicalInfo technicalInfoOf(PhotoEntity photo, boolean cache) {
         String key = photo.getObjectKey();
-        PhotoTechnicalInfo stored = PhotoTechnicalInfo.fromJson(mapper.technicalJson(photo.getId(), key));
-        if (stored != null) return stored;
+        String previous = mapper.technicalJson(photo.getId(), key);
+        PhotoTechnicalInfo stored = PhotoTechnicalInfo.fromJson(previous);
+        if (stored != null && stored.focusAreas() != null) return stored;
+        boolean still = !Boolean.TRUE.equals(photo.getAnimated()) && !AnimatedImages.GIF.equals(photo.getContentType());
+        String originalKey = photo.getOriginalObjectKey();
+        boolean retained = still && StringUtils.hasText(originalKey) && !key.equals(originalKey);
+        if (stored != null) {
+            // 升级已有的旧缓存时只补焦点，不能用成品的残缺 EXIF 覆盖最初的拍摄参数。
+            List<FocusArea> areas = List.of();
+            if (still) {
+                try (var source = storage.open(retained ? originalKey : key)) {
+                    areas = PhotoMetadataReader.read(source, photo.getContentType()).focusAreas();
+                } catch (Exception unavailable) {
+                    return stored; // 依然可以查看原有参数，下一次打开时重试
+                }
+            }
+            var upgraded = stored.withCamera(stored.capture(), areas);
+            if (cache) mapper.cacheTechnicalJson(photo.getId(), key, previous, upgraded.toJson());
+            return upgraded;
+        }
         PhotoTechnicalInfo info;
         try (var stream = storage.open(key)) {
             info = PhotoMetadataReader.read(stream, photo.getContentType());
@@ -542,17 +560,17 @@ public class PhotoService {
             throw new BusinessException(ErrorCode.INTERNAL_ERROR, "暂时无法读取文件信息，请稍后重试");
         }
         // 旧成品有时仅保留 ICC。拍摄参数优先从仍在保留期内的上传文件补齐。
-        if (!info.hasCameraSettings() && !Boolean.TRUE.equals(photo.getAnimated())
-                && !AnimatedImages.GIF.equals(photo.getContentType())
-                && StringUtils.hasText(photo.getOriginalObjectKey()) && !key.equals(photo.getOriginalObjectKey())) {
-            try (var original = storage.open(photo.getOriginalObjectKey())) {
-                info = info.withCapture(PhotoMetadataReader.read(original, photo.getContentType()).capture());
+        if (retained && (!info.hasCameraSettings() || info.focusAreas().isEmpty())) {
+            try (var original = storage.open(originalKey)) {
+                var uploaded = PhotoMetadataReader.read(original, photo.getContentType());
+                info = info.withCamera(info.hasCameraSettings() ? info.capture() : uploaded.capture(),
+                        uploaded.focusAreas().isEmpty() ? info.focusAreas() : uploaded.focusAreas());
             } catch (Exception ignored) {
                 // 保留期结束或存储暂时不可用时，仍提供成品属性。允许下次重试补齐。
                 return info;
             }
         }
-        if (cache) mapper.cacheTechnicalJson(photo.getId(), key, info.toJson());
+        if (cache) mapper.cacheTechnicalJson(photo.getId(), key, previous, info.toJson());
         return info;
     }
 

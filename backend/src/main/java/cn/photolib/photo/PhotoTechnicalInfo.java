@@ -3,14 +3,18 @@ package cn.photolib.photo;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.util.List;
+
 /**
  * 拍摄信息来自上传文件，随裁切保留。其余字段描述当前成品，替换成品时重新提取。
  * 不存原始 EXIF、位置、作者或序列号，也不把对象 key 暴露给客户端。
  */
 public record PhotoTechnicalInfo(Capture capture, Integer bitDepth, boolean indexed,
-                                 Boolean hasAlpha, String iccProfile, Integer frames, Double durationMs) {
+                                 Boolean hasAlpha, String iccProfile, Integer frames, Double durationMs,
+                                 List<FocusArea> focusAreas) {
     private static final ObjectMapper JSON = new ObjectMapper();
-    static final PhotoTechnicalInfo UNKNOWN = new PhotoTechnicalInfo(null, null, false, null, null, null, null);
+    // 老缓存缺少 focusAreas，反序列化成 null；新记录即使没有可用的对焦坐标也写入空列表。
+    static final PhotoTechnicalInfo UNKNOWN = new PhotoTechnicalInfo(null, null, false, null, null, null, null, List.of());
 
     public record Capture(String make, String model, String lensMake, String lens,
                           Double aperture, Double exposureSeconds, Integer iso,
@@ -19,9 +23,9 @@ public record PhotoTechnicalInfo(Capture capture, Integer bitDepth, boolean inde
                           Integer whiteBalance, Integer flash, String dateTimeOriginal,
                           String software, String colorSpace, String iccProfile) {}
 
-    PhotoTechnicalInfo withCapture(Capture original) {
-        if (original == null) return this;
-        return new PhotoTechnicalInfo(original, bitDepth, indexed, hasAlpha, iccProfile, frames, durationMs);
+    PhotoTechnicalInfo withCamera(Capture original, List<FocusArea> areas) {
+        return new PhotoTechnicalInfo(original != null ? original : capture, bitDepth, indexed, hasAlpha,
+                iccProfile, frames, durationMs, areas);
     }
 
     boolean hasCameraSettings() {

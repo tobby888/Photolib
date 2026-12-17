@@ -419,7 +419,7 @@ type BatchItemStatus = 'UPLOADING' | 'WAITING_METADATA' | 'PROCESSING' | 'SUCCEE
 | `GET /projects/{id}/selection/photos/{photoId}/image-url` | 选片人 | — | `{ downloadUrl, expiresAt, fileName }` |
 | `POST /projects/{id}/selection/tags` | 选片人 | `{ photoIds, addTags?, removeTags? }` | `TaggedPhoto[]` |
 | `POST /projects/{id}/selection/photos/{photoId}/edit-tickets` | 选片人 | `{ contentType, size }` | `EditTicket` |
-| `POST /projects/{id}/selection/photos/{photoId}/apply-edit` | 选片人 | `{ sourceObjectKey, contentType, size, sha256 }` | `PhotoView` |
+| `POST /projects/{id}/selection/photos/{photoId}/apply-edit` | 选片人 | `{ sourceObjectKey, contentType, size, sha256, transform? }` | `PhotoView` |
 | `GET /projects/{id}/selection/cleanup` | 选题负责人 | 筛选参数（见下） | `{ ready, deletableCount, adoptedSkippedCount, samples, planToken }` |
 | `POST /projects/{id}/selection/cleanup` | 选题负责人 | `{ tags?, takenFrom?, takenTo?, photographers?, adoption?, planToken? }`（可省略请求体） | `{ deletedCount, skippedAdoptedCount }` |
 
@@ -430,6 +430,7 @@ type BatchItemStatus = 'UPLOADING' | 'WAITING_METADATA' | 'PROCESSING' | 'SUCCEE
 - 标签规则与 §预设标签一致，另加一条：保留标签 `deprecated` 永远可加，且永远不会出现在选题预设里。
 - `apply-edit` 会**就地替换成品图**：新的 `objectKey`（全新 UUID）、新的 `sha256`/`size`/`width`/`height`，
   重新生成预览，并删掉被替换掉的旧对象。任何一步失败，图片记录保持原样。
+- 可选的 `transform` 形如 `{ "rotation": 90, "x": 0.1, "y": 0, "width": 0.8, "height": 1 }`。先相对当前显示方向顺时针旋转 0、90、180 或 270 度，再按旋转后的画幅比例指定裁切框左上角及宽高。裁切框必须位于画幅内且宽高为正。服务端将保留的相机对焦点映射到新画面，丢弃中心已被裁掉的点。未传变换或结果比例与变换不符时清空位置，保留其它拍摄参数。
 - 清理按筛选条件删除图片，条件与选题详情页那一排筛选一致：`tags` 同时包含（多值写成
   `tags=a&tags=b`，「不可用」是 `deprecated`）、`takenFrom`/`takenTo`（`YYYY-MM-DD`，两端都含整天）、
   `photographers` 任意其一、`adoption`（`ADOPTED`/`NOT_ADOPTED`，指在本选题里是否被采用）。
@@ -1201,10 +1202,13 @@ POST /photos/batch-metadata
 | `capture.focalLength`、`equivalent35mm` | 实际焦距、35 mm 等效焦距，单位 mm |
 | `capture.exposureProgram`、`exposureMode`、`metering`、`whiteBalance`、`flash` | EXIF 枚举值，闪光灯为 EXIF 位标志 |
 | `capture.dateTimeOriginal`、`software`、`colorSpace`、`iccProfile` | 文件内原始时间文本、软件、色彩空间与原始 ICC 描述。原始时间不覆盖业务字段 `takenAt` |
+| `focusAreas[]` | 相机记录的区域，每项为 `{ kind, x, y, width, height }`。以已按 EXIF 旋正并完成站内编辑的画面左上角为原点，向右、向下为正，中心 `x/y` 和框宽高均为 0～1 的画幅比例。只有坐标时宽高均为 0。无有效记录时返回空数组，旧缓存未补齐时可能为 `null`。 |
 | `bitDepth`、`indexed`、`hasAlpha`、`iccProfile` | 成品通道位深（索引色为索引位数）、是否索引色、透明通道或透明色声明、ICC 描述 |
 | `frames`、`durationMs` | 总帧数、播放一轮的毫秒数。按播放器规则，帧延时不超过 10 ms 时按 100 ms 计 |
 
-V89 新增 `photo.technical_json`。新上传在图片处理完成时写入，裁切后保留拍摄参数并更新成品属性。旧图首次访问时读取成品，必要时从尚未清理的上传文件补齐拍摄参数。补录按成品对象键校验，不改变业务版本。该字段和接口不包含完整 EXIF、GPS、作者、设备序列号或存储对象键。曝光、主色、示波器及质量指标均在客户端计算，不写入数据库。
+`kind` 区分机身确认合焦的 `IN_FOCUS`、仅选中的 `SELECTED`、仅记录位置的 `POSITION`。后两类均没有合焦确认。相机是否记录这些字段取决于型号、拍摄模式和导出方式。
+
+V89 新增 `photo.technical_json`。新上传在图片处理完成时写入，裁切后保留拍摄参数并更新成品属性。旧图首次访问时读取成品，必要时从尚未清理的上传文件补齐拍摄参数。旧缓存按需补读对焦信息，写回时校验成品对象键和原缓存，不改变业务版本。该字段和接口不包含完整 EXIF、GPS、作者、设备序列号或存储对象键。清晰度热力图、推测合焦区域和其它画面分析均在客户端计算，不写入数据库。
 
 ### 9.2 单张上传完整流程
 

@@ -1,15 +1,15 @@
 import { colorStats, lab } from './colors.ts'
-import { createMeasurement, luma, type Measurement, type Sample } from './measure.ts'
+import { createFocusGrid } from './focus.ts'
+import { createMeasurement, type FinishedMeasurement, type Sample } from './measure.ts'
 
 export const PLANE_SIZE = 225
 export const SCOPE_WIDTH = 384
 
 export function analyze(sample: Sample) {
   const measure = createMeasurement()
-  measure.add(sample)
+  const brightness = measure.add(sample)
   const basic = measure.finish()
   const { pixels, width } = sample
-  const brightness = luma(pixels)
   const scopes = Array.from({ length: 4 }, () => new Uint32Array(SCOPE_WIDTH * 256))
   const vector = new ColorPlane()
   for (let i = 0; i < brightness.length; i++) {
@@ -57,35 +57,23 @@ export interface VipsOutput {
   edges: Uint8Array
 }
 
-export function details(sample: Sample, brightness: Uint8Array, native?: VipsOutput) {
-  const { width: w, pixels } = sample
+export function details(sample: Sample, brightness: Uint8Array, native?: VipsOutput, noise: number | null = null) {
+  const { pixels } = sample
   const plane = new ColorPlane()
-  const edges = native?.edges ?? new Uint8Array(brightness.length)
-  const y = brightness
+  const grid = createFocusGrid(sample.width, sample.height)
+  const edges = grid.add(sample, brightness, 0, native?.edges)
   let sumL = 0, sumA = 0, sumB = 0, count = 0
   for (let i = 0; i < brightness.length; i++) {
     const j = i * 4
-    if (!pixels[j + 3]) { edges[i] = 0; continue }
+    if (!pixels[j + 3]) continue
     const r = pixels[j], g = pixels[j + 1], b = pixels[j + 2]
     const values = native?.labValues
     const [l, a, blueYellow] = values ? [values[3 * i], values[3 * i + 1], values[3 * i + 2]] : lab(r, g, b)
     plane.add(a, blueYellow, r, g, b)
     sumL += l; sumA += a; sumB += blueYellow; count++
-    // 排除透明边界，避免 PNG 的轮廓被当成对焦峰。
-    if (i < w || i >= y.length - w || i % w === 0 || i % w === w - 1
-      || !pixels[j - 4 + 3] || !pixels[j + 4 + 3] || !pixels[j - 4 * w + 3] || !pixels[j + 4 * w + 3]
-      || !pixels[j - 4 * w - 1] || !pixels[j - 4 * w + 7] || !pixels[j + 4 * w - 1] || !pixels[j + 4 * w + 7]) {
-      edges[i] = 0
-      continue
-    }
-    if (!native) {
-      const gx = y[i - w + 1] + 2 * y[i + 1] + y[i + w + 1] - y[i - w - 1] - 2 * y[i - 1] - y[i + w - 1]
-      const gy = y[i + w - 1] + 2 * y[i + w] + y[i + w + 1] - y[i - w - 1] - 2 * y[i - w] - y[i - w + 1]
-      edges[i] = Math.min(255, Math.abs(gx) + Math.abs(gy))
-    }
   }
   return {
-    edges, plane: plane.raster(), labMean: [sumL / count, sumA / count, sumB / count],
+    edges, focus: grid.finish(noise), plane: plane.raster(), labMean: [sumL / count, sumA / count, sumB / count],
     engine: native ? 'libvips · WASM' : 'JavaScript',
   }
 }
@@ -93,11 +81,11 @@ export function details(sample: Sample, brightness: Uint8Array, native?: VipsOut
 export type Details = ReturnType<typeof details>
 export type WorkRequest =
   | { type: 'sample'; sample: Sample }
-  | { type: 'details'; loader: string; sample: Sample; tones: Uint8Array }
-  | { type: 'measure'; bitmap: ImageBitmap }
+  | { type: 'details'; loader: string; sample: Sample; tones: Uint8Array; noise: number | null }
+  | { type: 'measure'; loader: string; bitmap: ImageBitmap }
 
 export type WorkResult =
   | { type: 'sample'; analysis: Analysis }
   | { type: 'details'; result: Details }
-  | { type: 'measure'; result: Measurement }
+  | { type: 'measure'; result: FinishedMeasurement }
   | { type: 'error'; task: WorkRequest['type']; message: string }

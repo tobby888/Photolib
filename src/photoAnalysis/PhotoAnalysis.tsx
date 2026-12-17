@@ -1,14 +1,16 @@
 import { Alert, Button, Segmented, Skeleton, Tooltip } from 'antd'
-import { BarChartOutlined, CheckOutlined, InfoCircleOutlined } from '@ant-design/icons'
+import { BarChartOutlined, InfoCircleOutlined } from '@ant-design/icons'
 import { useState } from 'react'
 import type { Photo } from '../types'
 import type { Analysis, Details } from './analysis'
+import type { FocusMap } from './focus'
+import FocusPanel from './FocusPanel'
 import type { Measurement } from './measure'
-import { type Overlay, toggleClip } from './overlays'
+import { type Overlay, overlayAvailable, toggleClip } from './overlays'
 import { channels, views, type View } from './paint'
 import PreviewPane from './PreviewPane'
 import Scope, { percent } from './Scope'
-import { useFinishedMeasurement, usePhotoAnalysis } from './usePhotoAnalysis'
+import { useFinishedMeasurement, usePhotoAnalysis, type TechnicalState } from './usePhotoAnalysis'
 import './analysis.css'
 
 const tabs = {
@@ -89,10 +91,13 @@ function Slider({ tools }: { tools: DisplayTools }) {
   </label>
 }
 
-function Quality({ data, tools, more }: { data: Measurement; tools: DisplayTools; more?: Details }) {
+function Quality({ data, tools, more, map, technical }: {
+  data: Measurement; tools: DisplayTools; more?: Details; map?: FocusMap; technical: TechnicalState
+}) {
   const { overlay, update } = tools
   const buttons = [['edge', '边缘分布'], ['focus', '对焦峰值'], ['contrast', '明暗细节']] as const
   return <>
+    <FocusPanel mode={overlay} change={update} map={map} technical={technical} />
     <Stats items={[
       ['清晰度参考', data.sharpness?.toFixed(1) ?? '—', '亮度拉普拉斯方差，纹理和锐化都会提高数值'],
       ['噪声估计', data.noise?.toFixed(2) ?? '—', '平坦区域高频噪声标准差，样本不足时不显示'],
@@ -111,21 +116,24 @@ function Quality({ data, tools, more }: { data: Measurement; tools: DisplayTools
       : overlay === 'focus' ? '红色标记超过阈值的强边缘，可辅助检查对焦位置。'
         : overlay === 'edge' ? '越亮的区域边缘越明显。背景虚化会减少边缘。'
           : '选择一种辅助模式，在照片上检查纹理、对焦和明暗细节。'}</p>
-    <p className="pa-note">清晰度受分辨率、纹理和锐化影响。噪声取自平坦区域，样本不足时显示「—」。建议在相同尺寸、相近场景下比较。</p>
+    <p className="pa-note">推测结果受纹理、锐化和分辨率影响，请放大检查细节。置信度仅表示局部清晰度的突出程度。</p>
   </>
 }
 
-export default function PhotoAnalysis({ photo, url, canDownload }: { photo: Photo; url: string; canDownload: boolean }) {
+export default function PhotoAnalysis({ photo, url, canDownload, technical }: {
+  photo: Photo; url: string; canDownload: boolean; technical: TechnicalState
+}) {
   const [tab, setTab] = useState<Tab>('exposure')
   const [view, setView] = useState<View>('luminance')
   const [tool, setTool] = useState<Overlay | 'picker'>('none')
-  const overlay = tool === 'picker' ? 'none' : tool
   const [threshold, setThreshold] = useState(240)
   const [advanced, setAdvanced] = useState(false)
   const { ready, extra, error, retry } = usePhotoAnalysis(url, advanced)
   const full = useFinishedMeasurement(photo, url)
   const base = ready?.analysis
   const data = full.result ?? base
+  const map = full.result?.focus ?? extra?.focus
+  const overlay = tool !== 'picker' && overlayAvailable(tool, map, !!technical.data?.focusAreas?.length) ? tool : 'none'
   const supportsFull = tab === 'exposure' || tab === 'quality'
   const update = (mode: Overlay) => {
     if (mode === 'focus') setThreshold(140)
@@ -145,13 +153,14 @@ export default function PhotoAnalysis({ photo, url, canDownload }: { photo: Phot
     else changeView(tabs[value].scopes[0])
   }
   return <section className="pa-workbench" aria-label="影调与色彩">
-    <div className="pa-layout">
+    <div className={tab === 'quality' ? 'pa-layout pa-quality' : 'pa-layout'}>
       <PreviewPane {...ready} url={url} alt={photo.title || '图片 ' + photo.id}
         picker={tool === 'picker'} setPicker={active => setTool(active ? 'picker' : 'none')}
-        mode={overlay} clear={() => update('none')} threshold={threshold} edges={extra?.edges} />
+        mode={overlay} clear={() => update('none')} threshold={threshold} edges={extra?.edges}
+        map={map} camera={technical.data?.focusAreas} zoomUrl={supportsFull && canDownload ? full.result?.url : undefined} />
       <div className="pa-panel">
         <header><h3><BarChartOutlined /> 影调与色彩</h3>
-          {ready && <Tooltip title="主色、取色、示波器及画面标记均基于预览采样。近黑与近白表示接近端点，不能据此判定曝光失误。">
+          {ready && <Tooltip title="主色、取色、示波器和对焦峰值基于预览。成品复核会重算清晰度热力图和推测框。">
             <span>采样 {ready.sample.width} × {ready.sample.height} <InfoCircleOutlined /></span>
           </Tooltip>}
         </header>
@@ -178,13 +187,16 @@ export default function PhotoAnalysis({ photo, url, canDownload }: { photo: Phot
               <p className="pa-note">{overlay === 'falseColor' ? '色标数字是各区间的亮度上限，从左至右由暗到亮。'
                 : '伪色用颜色区分亮度区间。斑马纹标出达到指定亮度的区域。'}</p>
             </>}
-            {tab === 'quality' && <Quality tools={tools} data={data} more={extra} />}
+            {tab === 'quality' && <Quality tools={tools} data={data} more={extra} map={map} technical={technical} />}
             <footer>
-              <span>{supportsFull && full.result ? '成品统计 · 标记按预览' : '预览采样'}
-                {extra && (tab === 'quality' || view === 'lab') && ' · ' + extra.engine}</span>
-              {supportsFull && canDownload && <Tooltip title="读取成品并复核曝光和质量数值，会记录一次下载。叠加标记仍使用预览图。">
-                <Button type="link" size="small" loading={full.loading} onClick={full.measure}
-                  icon={full.result && <CheckOutlined />}>{full.result ? '切回预览' : '成品复核'}</Button>
+              <span>{supportsFull && full.result ? '成品统计' : '预览采样'}
+                {tab === 'quality' && (full.result || extra) && ' · ' + (full.result ?? extra)?.engine}
+                {tab === 'color' && view === 'lab' && extra && ' · ' + extra.engine}</span>
+              {supportsFull && canDownload && <Tooltip title={full.result ? '切回预览采样，已复核的结果会保留。'
+                : '读取成品并复核曝光、质量、推测合焦区和热力图。首次复核会记录一次下载，峰值等画面辅助仍使用预览。'}>
+                <Button type="link" size="small" loading={full.loading} onClick={full.measure}>
+                  {full.result ? '切回预览' : '成品复核'}
+                </Button>
               </Tooltip>}
             </footer>
             {supportsFull && full.error && <Alert type="warning" title={full.error} />}

@@ -120,7 +120,7 @@ public class ProjectSelectionController {
             @AuthenticationPrincipal AuthenticatedUser user) {
         PhotoEntity photo = selection.requireEditablePhoto(projectId, photoId, user);
         return ApiResponse.ok(imageEdits.apply(photo.getId(), new PhotoImageEditService.ApplyEdit(
-                request.sourceObjectKey(), request.contentType(), request.size(), request.sha256()), user));
+                request.sourceObjectKey(), request.contentType(), request.size(), request.sha256(), request.transform()), user));
     }
 
     /** 清理预演。筛选参数与选题详情页那一排一致，全部省略时按「不可用」标签预演。 */
@@ -185,6 +185,6 @@ public class ProjectSelectionController {
 
     record ApplyEditRequest(@NotBlank @Size(max = 500) String sourceObjectKey,
                             @NotBlank String contentType, @Min(1) long size,
-                            @NotBlank @Size(max = 64) String sha256) {
+                            @NotBlank @Size(max = 64) String sha256, PhotoImageEditService.EditTransform transform) {
     }
 }

@@ -2,6 +2,7 @@ package cn.photolib.photo;
 
 import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.common.error.BusinessException;
+import cn.photolib.photo.mapper.PhotoMapper;
 import cn.photolib.storage.ObjectStorageService;
 import cn.photolib.user.model.UserRole;
 import org.junit.jupiter.api.AfterEach;
@@ -43,6 +44,8 @@ class PhotoImageEditTests {
     private PhotoImageEditService edits;
     @Autowired
     private PhotoService photos;
+    @Autowired
+    private PhotoMapper photoMapper;
     @Autowired
     private ObjectStorageService storage;
     @Autowired
@@ -132,6 +135,80 @@ class PhotoImageEditTests {
         storage.delete(ORIGINAL_UPLOAD_KEY);
         assertThat(photos.technicalInfo(PHOTO_ID, admin)).isEqualTo(info);
         assertThat(currentVersion()).isEqualTo(1);
+    }
+
+    @Test
+    void upgradesOldTechnicalJsonFromRetainedUploadOnceAndKeepsItsCapture() throws Exception {
+        jdbc.sql("UPDATE photo SET technical_json=:json WHERE id=:id")
+                .param("json", "{\"capture\":{\"model\":\"Original\"},\"bitDepth\":8}")
+                .param("id", PHOTO_ID).update();
+        put(ORIGINAL_UPLOAD_KEY, ExifFixture.withFocus(jpeg(1200, 800), 1200, 800, 1));
+        var info = photos.technicalInfo(PHOTO_ID, admin);
+        assertThat(info.capture().model()).isEqualTo("Original");
+        assertThat(info.focusAreas()).containsExactly(new FocusArea(FocusArea.Kind.POSITION, .25, .5, .1, .1));
+        storage.delete(ORIGINAL_UPLOAD_KEY);
+        assertThat(photos.technicalInfo(PHOTO_ID, admin)).isEqualTo(info);
+        assertThat(currentVersion()).isEqualTo(1);
+    }
+
+    @Test
+    void retriesMissingOriginalWithoutLosingOldSettingsOrOverwritingConcurrentBackfill() throws Exception {
+        String legacy = "{\"capture\":{\"model\":\"Original\"},\"bitDepth\":8}";
+        jdbc.sql("UPDATE photo SET technical_json=:json WHERE id=:id")
+                .param("json", legacy).param("id", PHOTO_ID).update();
+        storage.delete(ORIGINAL_UPLOAD_KEY);
+        var unavailable = photos.technicalInfo(PHOTO_ID, admin);
+        assertThat(unavailable.capture().model()).isEqualTo("Original");
+        assertThat(unavailable.focusAreas()).isNull();
+        assertThat(column("technical_json")).isEqualTo(legacy);
+
+        put(ORIGINAL_UPLOAD_KEY, ExifFixture.withFocus(jpeg(1200, 800), 1200, 800, 1));
+        var restored = photos.technicalInfo(PHOTO_ID, admin);
+        assertThat(restored.focusAreas()).hasSize(1);
+        assertThat(photoMapper.cacheTechnicalJson(PHOTO_ID, ORIGINAL_PHOTO_KEY, legacy, "{}")).isZero();
+        assertThat(photoMapper.cacheTechnicalJson(PHOTO_ID, "photos/old.jpg", restored.toJson(), "{}")).isZero();
+        assertThat(column("technical_json")).isEqualTo(restored.toJson());
+        assertThat(currentVersion()).isEqualTo(1);
+    }
+
+    @Test
+    void omitsStaleCoordinatesIfTheEditedAspectRatioDoesNotMatch() throws Exception {
+        put(ORIGINAL_UPLOAD_KEY, ExifFixture.withFocus(jpeg(1200, 800), 1200, 800, 1));
+        var unchanged = new PhotoImageEditService.EditTransform(0, 0, 0, 1, 1);
+        edits.apply(PHOTO_ID, new PhotoImageEditService.ApplyEdit(
+                editSourceKey, "image/jpeg", editedBytes.length, editedSha, unchanged), admin);
+        var info = photos.technicalInfo(PHOTO_ID, admin);
+        assertThat(info.focusAreas()).isEmpty();
+        assertThat(info.capture().model()).isEqualTo("Camera");
+    }
+
+    @Test
+    void appliesRotationThenCropToSavedCameraCoordinates() throws Exception {
+        put(ORIGINAL_UPLOAD_KEY, ExifFixture.withFocus(jpeg(1200, 800), 1200, 800, 1));
+        var crop = new PhotoImageEditService.EditTransform(90, .125, 0, .75, 2.0 / 3);
+        edits.apply(PHOTO_ID, new PhotoImageEditService.ApplyEdit(
+                editSourceKey, "image/jpeg", editedBytes.length, editedSha, crop), admin);
+        var saved = photos.technicalInfo(PHOTO_ID, admin);
+        assertThat(saved.focusAreas()).containsExactly(new FocusArea(
+                FocusArea.Kind.POSITION, .5, .375, .1 / .75, .1 / (2.0 / 3)));
+        assertThat(saved.capture().model()).isEqualTo("Camera");
+        assertThat(saved.focusAreas().getFirst().cropped(0, .6, 0, .4, 1)).isNull();
+    }
+
+    @Test
+    void rejectsInvalidTransformAndDropsCoordinatesWhenAnOldClientOmitsIt() throws Exception {
+        put(ORIGINAL_UPLOAD_KEY, ExifFixture.withFocus(jpeg(1200, 800), 1200, 800, 1));
+        assertThat(photos.technicalInfo(PHOTO_ID, admin).focusAreas()).isNotEmpty();
+        var invalid = new PhotoImageEditService.EditTransform(90, .6, 0, .75, 1);
+        assertThatThrownBy(() -> edits.apply(PHOTO_ID, new PhotoImageEditService.ApplyEdit(
+                editSourceKey, "image/jpeg", editedBytes.length, editedSha, invalid), admin))
+                .isInstanceOf(BusinessException.class);
+        assertThat(currentVersion()).isEqualTo(1);
+        edits.apply(PHOTO_ID, new PhotoImageEditService.ApplyEdit(
+                editSourceKey, "image/jpeg", editedBytes.length, editedSha), admin);
+        var info = photos.technicalInfo(PHOTO_ID, admin);
+        assertThat(info.focusAreas()).isEmpty();
+        assertThat(info.capture().model()).isEqualTo("Camera");
     }
 
     @Test

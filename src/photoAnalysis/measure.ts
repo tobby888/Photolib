@@ -1,4 +1,5 @@
 import { brightness, calculateExposureHistogram, type ExposureHistogramData } from '../histogramMath.ts'
+import { createFocusGrid } from './focus.ts'
 
 export interface Sample {
   width: number
@@ -71,6 +72,7 @@ export function createMeasurement() {
         }
       }
     }
+    return y
   }
   function finish() {
     const n = histogram.pixelCount
@@ -89,20 +91,32 @@ export function createMeasurement() {
 export type Measurement = ReturnType<ReturnType<typeof createMeasurement>['finish']>
 
 // 单次申请的 RGBA 像素约 4 MiB，避免为整个相机文件另开一份全尺寸画布。
-export function measureBitmap(bitmap: ImageBitmap) {
+export function measureBitmap(bitmap: ImageBitmap, sobel?: (sample: Sample, tones: Uint8Array) => Uint8Array) {
   const { width, height } = bitmap
   const rows = Math.max(1, Math.floor(1_048_576 / width))
   const canvas = new OffscreenCanvas(width, Math.min(rows + 2, height))
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx) throw new Error('浏览器不支持离屏画布')
   const meter = createMeasurement()
+  const grid = createFocusGrid(width, height)
   for (let start = 0; start < height; start += rows) {
     const end = Math.min(start + rows, height)
     const above = Number(start > 0), below = Number(end < height)
     const h = end - start + above + below
     ctx.clearRect(0, 0, width, h)
     ctx.drawImage(bitmap, 0, start - above, width, h, 0, 0, width, h)
-    meter.add({ width, height: h, pixels: ctx.getImageData(0, 0, width, h).data }, above, below)
+    const sample = { width, height: h, pixels: ctx.getImageData(0, 0, width, h).data }
+    const tones = meter.add(sample, above, below)
+    let edges: Uint8Array | undefined
+    try {
+      edges = sobel?.(sample, tones)
+    } catch {
+      sobel = undefined
+    }
+    grid.add(sample, tones, start - above, edges)
   }
-  return meter.finish()
+  const result = meter.finish()
+  return { ...result, focus: grid.finish(result.noise), engine: sobel ? 'libvips · WASM' : 'JavaScript' }
 }
+
+export type FinishedMeasurement = ReturnType<typeof measureBitmap>

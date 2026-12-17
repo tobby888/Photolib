@@ -293,8 +293,18 @@ export interface BatchPublishResult {
   message?: string | null
 }
 
+/** 已旋正的当前画面，坐标是归一化的中心点。只有位置时宽高均为零。 */
+export interface CameraFocusArea {
+  kind: 'IN_FOCUS' | 'SELECTED' | 'POSITION'
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 /** 照片技术参数只在详情页读取，拍摄参数与用户填写的摄影者、时间相互独立。 */
 export interface PhotoTechnicalInfo {
+  focusAreas?: CameraFocusArea[] | null
   capture?: {
     make?: string | null
     model?: string | null

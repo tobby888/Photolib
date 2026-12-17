@@ -1,7 +1,47 @@
 import type { RGB } from './colors.ts'
+import type { FocusMap } from './focus.ts'
 import type { Sample } from './measure.ts'
 
 export type Overlay = 'none' | 'dark' | 'bright' | 'both' | 'falseColor' | 'zebra' | 'edge' | 'focus' | 'contrast'
+  | 'camera' | 'estimate' | 'compare' | 'heat'
+
+export const focusLabels = {
+  camera: '相机对焦点', estimate: '推测合焦区', compare: '对焦对照', heat: '清晰度热力图',
+} as const
+
+// 成品和预览的清晰区域可能不同。按钮和画面都根据当前数据决定是否显示该层。
+export function overlayAvailable(mode: Overlay, map: FocusMap | undefined, hasCamera: boolean) {
+  switch (mode) {
+    case 'camera': return hasCamera
+    case 'estimate': return !!map?.regions.length
+    case 'compare': return hasCamera && !!map?.regions.length
+    case 'heat': return !!map?.heat.some(Boolean)
+    default: return true
+  }
+}
+
+// 格子值代表窗口中心，双线性插值回预览。成品复核也只生成预览尺寸的蒙版。
+export function heatOverlay({ width, height, pixels }: Sample, { columns, rows, heat }: FocusMap) {
+  const out = new Uint8ClampedArray(pixels.length)
+  for (let y = 0; y < height; y++) {
+    const fy = Math.max(0, Math.min(rows - 1, (y + .5) * rows / height - .5))
+    const top = Math.floor(fy), bottom = Math.min(rows - 1, top + 1), dy = fy - top
+    for (let x = 0; x < width; x++) {
+      const pos = (y * width + x) * 4
+      if (!pixels[pos + 3]) continue
+      const fx = Math.max(0, Math.min(columns - 1, (x + .5) * columns / width - .5))
+      const left = Math.floor(fx), right = Math.min(columns - 1, left + 1), dx = fx - left
+      const a = heat[top * columns + left] * (1 - dx) + heat[top * columns + right] * dx
+      const b = heat[bottom * columns + left] * (1 - dx) + heat[bottom * columns + right] * dx
+      const t = (a * (1 - dy) + b * dy) / 255
+      out[pos] = 22 + 233 * Math.max(0, Math.min(1, 3 * t - 1))
+      out[pos + 1] = 84 + 136 * Math.min(1, 3 * t) - 155 * Math.max(0, 3 * t - 2)
+      out[pos + 2] = 250 - 200 * Math.min(1, t * 1.5)
+      out[pos + 3] = (.2 + .48 * t) * pixels[pos + 3]
+    }
+  }
+  return out
+}
 export const falseColors: { max: number; rgb: RGB }[] = [
   { max: 5, rgb: [112, 67, 189] }, { max: 39, rgb: [41, 111, 220] },
   { max: 84, rgb: [34, 185, 199] }, { max: 119, rgb: [72, 169, 102] },
