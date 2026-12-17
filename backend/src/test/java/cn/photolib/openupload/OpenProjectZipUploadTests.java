@@ -8,7 +8,6 @@ import cn.photolib.permission.PermissionCode;
 import cn.photolib.photo.PhotoProcessingWorkspace;
 import cn.photolib.photo.PhotoTags;
 import cn.photolib.photo.PublicPhoto;
-import cn.photolib.photo.batch.BatchProcessingService;
 import cn.photolib.photo.batch.BatchStatus;
 import cn.photolib.photo.batch.BatchUploadService;
 import cn.photolib.project.ProjectService;
@@ -26,12 +25,14 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,6 +42,7 @@ import java.util.zip.ZipOutputStream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
@@ -56,7 +58,6 @@ class OpenProjectZipUploadTests {
     private static final String MEMBER_SUB = "idp-zip-9902";
 
     @Autowired private OpenProjectUploadService service;
-    @Autowired private BatchProcessingService processingService;
     @Autowired private ProjectService projectService;
     @Autowired private ObjectStorageService storage;
     @Autowired private PhotoProcessingWorkspace workspace;
@@ -89,7 +90,10 @@ class OpenProjectZipUploadTests {
 
     @AfterEach
     void cleanUp() {
-        awaitPhotoProcessing();
+        // 用例中途失败时也要等工作线程释放临时文件，尤其是 Windows 上。
+        await().pollDelay(Duration.ZERO).atMost(Duration.ofSeconds(30))
+                .until(() -> processingExecutor.getActiveCount() == 0
+                        && processingExecutor.getThreadPoolExecutor().getQueue().isEmpty());
         jdbc.sql("""
                 SELECT temp_local_path FROM photo_upload_item
                 WHERE batch_id IN (SELECT id FROM photo_upload_batch WHERE created_by = :user)
@@ -106,6 +110,14 @@ class OpenProjectZipUploadTests {
         jdbc.sql("DELETE FROM worklog_review_log WHERE worklog_id IN (SELECT id FROM worklog WHERE user_id = :user)")
                 .param("user", MEMBER_ID).update();
         jdbc.sql("DELETE FROM worklog WHERE user_id = :user").param("user", MEMBER_ID).update();
+        jdbc.sql("""
+                SELECT original_object_key, object_key, thumbnail_object_key
+                FROM photo WHERE uploaded_by = :user
+                """).param("user", MEMBER_ID).query().listOfRows().forEach(row -> {
+            for (Object key : row.values()) {
+                if (key instanceof String path) storage.delete(path);
+            }
+        });
         jdbc.sql("DELETE FROM photo_project WHERE project_id = :project").param("project", project.getId()).update();
         jdbc.sql("DELETE FROM photo WHERE uploaded_by = :user").param("user", MEMBER_ID).update();
         jdbc.sql("DELETE FROM project WHERE id = :project").param("project", project.getId()).update();
@@ -114,61 +126,63 @@ class OpenProjectZipUploadTests {
         jdbc.sql("DELETE FROM app_user WHERE id IN (:users)").param("users", List.of(MINISTER_ID, MEMBER_ID)).update();
     }
 
-    private void awaitPhotoProcessing() {
-        Instant deadline = Instant.now().plus(Duration.ofSeconds(30));
-        while (Instant.now().isBefore(deadline)) {
-            if (processingExecutor.getActiveCount() == 0
-                    && processingExecutor.getThreadPoolExecutor().getQueue().isEmpty()) {
-                return;
-            }
-            try {
-                Thread.sleep(20);
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-                return;
+    private OpenProjectUploadService.OwnBatch uploadZip(String name, boolean publicPhoto, String... paths)
+            throws IOException {
+        ByteArrayOutputStream archive = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(archive)) {
+            // 生成能通过真实解码和魔数校验的 JPEG。尺寸各异，避免同一批被 SHA-256 查重。
+            for (int i = 0; i < paths.length; i++) {
+                zip.putNextEntry(new ZipEntry(paths[i]));
+                var image = new BufferedImage(64 + i, 48, BufferedImage.TYPE_INT_RGB);
+                assertThat(ImageIO.write(image, "jpeg", zip)).isTrue();
+                zip.closeEntry();
             }
         }
-        throw new IllegalStateException("等待照片异步处理结束超时");
+        byte[] bytes = archive.toByteArray();
+        BatchUploadService.BatchTicket ticket = service.createZipTicket(member, project.getId(),
+                new OpenProjectUploadService.ZipCommand(name, (long) bytes.length, publicPhoto));
+        String archiveKey = jdbc.sql("SELECT archive_object_key FROM photo_upload_batch WHERE id=:id")
+                .param("id", ticket.batchId()).query(String.class).single();
+        storage.put(archiveKey, new ByteArrayInputStream(bytes), bytes.length, "application/zip");
+        // completeZip 提交后已触发异步解包，再手动 processZip 会让两个线程争抢同一批次。
+        service.completeZip(member, ticket.batchId());
+        var extracted = awaitBatch(ticket.batchId());
+        assertThat(extracted.status()).as("解包结果 %s", extracted).isEqualTo(BatchStatus.WAITING_METADATA);
+        assertThat(extracted.items()).hasSize(paths.length);
+        return extracted;
+    }
+
+    private OpenProjectUploadService.OwnBatch awaitBatch(String batchId) {
+        return await().alias("ZIP 批次 " + batchId)
+                .atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(20))
+                .until(() -> service.batchStatus(member, batchId), batch -> batch.status() != BatchStatus.PROCESSING);
+    }
+
+    private void assertUploaded(OpenProjectUploadService.OwnBatch extracted) {
+        // PROCESSING 期间也能申报工时，必须等照片全部入库后再验证本人和公共照片的区别。
+        var finished = awaitBatch(extracted.batchId());
+        assertThat(finished.status()).as("批次处理结果 %s", finished).isEqualTo(BatchStatus.SUCCEEDED);
+        assertThat(finished.successCount()).isEqualTo(extracted.items().size());
+        assertThat(finished.failureCount()).isZero();
     }
 
     @Test
     void aZipLandsInTheAlbumAndLibraryUnderTheMembersOwnNameWithConfirmedFolderTags() throws Exception {
-        ByteArrayOutputStream archive = new ByteArrayOutputStream();
-        try (ZipOutputStream zip = new ZipOutputStream(archive)) {
-            zip.putNextEntry(new ZipEntry("运动会/开幕式/1.jpg"));
-            zip.write(new byte[] {1, 2, 3});
-            zip.closeEntry();
-            zip.putNextEntry(new ZipEntry("运动会/2.jpg"));
-            zip.write(new byte[] {4, 5, 6});
-            zip.closeEntry();
-            zip.putNextEntry(new ZipEntry("3.jpg"));
-            zip.write(new byte[] {7, 8, 9});
-            zip.closeEntry();
-        }
-        byte[] bytes = archive.toByteArray();
-        BatchUploadService.BatchTicket ticket = service.createZipTicket(member, project.getId(),
-                new OpenProjectUploadService.ZipCommand("运动会.zip", (long) bytes.length));
-        String archiveKey = jdbc.sql("SELECT archive_object_key FROM photo_upload_batch WHERE id=:id")
-                .param("id", ticket.batchId()).query(String.class).single();
-        storage.put(archiveKey, new ByteArrayInputStream(bytes), bytes.length, "application/zip");
-        service.completeZip(member, ticket.batchId());
-        processingService.processZip(ticket.batchId());
-
-        OpenProjectUploadService.OwnBatch extracted = service.batchStatus(member, ticket.batchId());
-        assertThat(extracted.status()).isEqualTo(BatchStatus.WAITING_METADATA);
+        var extracted = uploadZip("运动会.zip", false, "运动会/开幕式/1.jpg", "运动会/2.jpg", "3.jpg");
         assertThat(extracted.items())
                 .extracting(OpenProjectUploadService.OwnBatchItem::originalFileName,
                         OpenProjectUploadService.OwnBatchItem::folderPath)
                 .containsExactly(tuple("1.jpg", "运动会/开幕式"), tuple("2.jpg", "运动会"), tuple("3.jpg", null));
         List<Long> ids = extracted.items().stream().map(OpenProjectUploadService.OwnBatchItem::itemId).toList();
 
-        assertThatThrownBy(() -> service.finishZip(member, ticket.batchId(), null, List.of(),
+        assertThatThrownBy(() -> service.finishZip(member, extracted.batchId(), null, List.of(),
                 Map.of(ids.get(0), List.of("deprecated"))))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("保留标签");
 
-        service.finishZip(member, ticket.batchId(), null, List.of("合影"),
+        service.finishZip(member, extracted.batchId(), null, List.of("合影"),
                 Map.of(ids.get(0), List.of("运动会", "开幕式"), ids.get(1), List.of("运动会")));
+        assertUploaded(extracted);
 
         record Landed(Long projectId, String name, String studentId, Long uploadedBy, Object shareLink, String tags,
                       long albums) {
@@ -199,28 +213,11 @@ class OpenProjectZipUploadTests {
 
     @Test
     void aZipUploadedAsPublicPhotosRecordsPublicPhotographerAndDoesNotUnlockWorklogs() throws Exception {
-        ByteArrayOutputStream archive = new ByteArrayOutputStream();
-        try (ZipOutputStream zip = new ZipOutputStream(archive)) {
-            zip.putNextEntry(new ZipEntry("风光/1.jpg"));
-            zip.write(new byte[] {10, 11, 12});
-            zip.closeEntry();
-            zip.putNextEntry(new ZipEntry("2.jpg"));
-            zip.write(new byte[] {13, 14, 15});
-            zip.closeEntry();
-        }
-        byte[] bytes = archive.toByteArray();
-        BatchUploadService.BatchTicket ticket = service.createZipTicket(member, project.getId(),
-                new OpenProjectUploadService.ZipCommand("风光.zip", (long) bytes.length, true));
-        String archiveKey = jdbc.sql("SELECT archive_object_key FROM photo_upload_batch WHERE id=:id")
-                .param("id", ticket.batchId()).query(String.class).single();
-        storage.put(archiveKey, new ByteArrayInputStream(bytes), bytes.length, "application/zip");
-        service.completeZip(member, ticket.batchId());
-        processingService.processZip(ticket.batchId());
-
-        OpenProjectUploadService.OwnBatch extracted = service.batchStatus(member, ticket.batchId());
+        var extracted = uploadZip("风光.zip", true, "风光/1.jpg", "2.jpg");
         List<Long> ids = extracted.items().stream().map(OpenProjectUploadService.OwnBatchItem::itemId).toList();
-        service.finishZip(member, ticket.batchId(), null, List.of("公共素材"),
+        service.finishZip(member, extracted.batchId(), null, List.of("公共素材"),
                 Map.of(ids.get(0), List.of("风光")), true);
+        assertUploaded(extracted);
 
         record Landed(String name, String studentId, Long uploadedBy, String tags) {}
         List<Landed> photos = jdbc.sql("""
