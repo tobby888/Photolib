@@ -4,6 +4,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import tools.jackson.databind.JsonNode;
 
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -25,6 +29,41 @@ class PlatformBehaviorIT {
     PlatformBehaviorIT(PhotoLibArtifact app) {
         this.app = app;
         this.api = app.api();
+    }
+
+    @Test
+    void fileShareAllowsInlinePreviewWithoutGrantingDownloads() {
+        String boundary = "photolib-test-boundary";
+        byte[] form = ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"guide.pdf\""
+                + "\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\r\n--" + boundary + "--\r\n")
+                .getBytes(StandardCharsets.UTF_8);
+        String admin = app.adminToken();
+        JsonNode file = api.send("POST", api.api("/doc-files"), admin, form,
+                "multipart/form-data; boundary=" + boundary).data();
+        String shares = "/doc-files/" + file.path("id").asString() + "/shares";
+        JsonNode link = api.post(shares, admin, body("memberVisibility", "MEMBERS", "allowDownload", false));
+        assertThat(link.path("expiresAt").isNull()).isTrue();
+        String path = "/public/doc-file-shares/" + link.path("token").asString();
+        assertThat(api.status("POST", path + "/preview", null, null)).isEqualTo(403);
+        assertThat(api.status("POST", path + "/download", admin, null)).isEqualTo(403);
+        String ticket = api.post(path + "/preview", admin, null).path("token").asString();
+        String stream = "/api/v1/public/doc-files/previews/" + ticket;
+        Api.Response preview = api.fetch(stream);
+        assertThat(preview.header("Content-Type")).startsWith("application/pdf");
+        assertThat(preview.text()).isEqualTo("%PDF-1.4");
+        String manage = shares + "/" + link.path("id").asString();
+        String expiresAt = LocalDateTime.now(ZoneId.of("Asia/Shanghai")).plusDays(1).withNano(0)
+                .format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+        JsonNode changed = api.put(manage, admin, body("memberVisibility", "MEMBERS", "allowDownload", true,
+                "version", link.path("version").asInt(), "expiresAt", expiresAt));
+        assertThat(changed.path("token").asString()).isEqualTo(link.path("token").asString());
+        assertThat(api.get(path, admin).path("expiresAt").asString()).isEqualTo(expiresAt);
+        assertThat(api.get(path + "/changes?version=1", null).asBoolean()).isTrue();
+        assertThat(api.fetch(stream).status()).isEqualTo(404);
+        String download = api.post(path + "/download", admin, null).path("downloadUrl").asString();
+        assertThat(api.fetch(download).text()).isEqualTo("%PDF-1.4");
+        api.ok("DELETE", manage, admin, null);
+        assertThat(api.fetch(download).status()).isEqualTo(404);
     }
 
     @Test

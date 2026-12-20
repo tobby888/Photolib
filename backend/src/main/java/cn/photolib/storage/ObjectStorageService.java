@@ -1,6 +1,10 @@
 package cn.photolib.storage;
 
+import org.springframework.util.StreamUtils;
+
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URL;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -67,6 +71,13 @@ public interface ObjectStorageService {
     Optional<ObjectInfo> find(String objectKey);
 
     InputStream open(String objectKey);
+
+    /** 复制闭区间 [start, end]。本地文件可直接跳转，远程存储应向上游请求对应范围。 */
+    default long copyRange(String objectKey, long start, long end, OutputStream output) throws IOException {
+        try (InputStream input = open(objectKey)) {
+            return StreamUtils.copyRange(input, output, start, end);
+        }
+    }
 
     default void put(String objectKey, InputStream input, long size, String contentType) {
         put(objectKey, input, size, contentType, Map.of());

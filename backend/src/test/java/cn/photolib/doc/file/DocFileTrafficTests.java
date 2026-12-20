@@ -73,6 +73,10 @@ class DocFileTrafficTests {
 
         assertThat(run(filter, "POST", "/api/v1/public/doc-files/X/download").getStatus()).isEqualTo(200);
         assertThat(run(filter, "POST", "/api/v1/public/doc-files/X/download").getStatus()).isEqualTo(429);
+        assertThat(run(filter, "POST", "/api/v1/public/doc-files/X/preview").getStatus()).isEqualTo(429);
+        assertThat(run(filter, "POST", "/api/v1/public/doc-file-shares/X/preview").getStatus()).isEqualTo(429);
+        assertThat(run(filter, "POST", "/api/v1/public/doc-file-shares/X/download").getStatus()).isEqualTo(429);
+        assertThat(run(filter, "GET", "/api/v1/public/doc-files/previews/T").getStatus()).isEqualTo(200);
         // 列表、改名、删除不受这两条 QPS 约束。
         assertThat(run(filter, "GET", "/api/v1/public/doc-files").getStatus()).isEqualTo(200);
         assertThat(run(filter, "PUT", "/api/v1/doc-files/7").getStatus()).isEqualTo(200);

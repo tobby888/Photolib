@@ -70,6 +70,7 @@ public class DocFileService {
     private final UploadLimitService limits;
     private final DocFileTraffic traffic;
     private final JdbcClient jdbc;
+    private final DocFileTickets tickets;
 
     // ------------------------------------------------------------------
     // 读
@@ -224,6 +225,16 @@ public class DocFileService {
     @Transactional
     public Download download(String publicId, DocReader reader, String remoteAddress) {
         traffic.requireReaderAllowance(reader, remoteAddress);
+        return issueDownload(requireReadable(publicId, reader), reader);
+    }
+
+    @Transactional
+    public DocFileTickets.Ticket preview(String publicId, DocReader reader, String remoteAddress) {
+        traffic.requireReaderAllowance(reader, remoteAddress);
+        return tickets.preview(requireReadable(publicId, reader), reader, null, null);
+    }
+
+    private DocFileEntity requireReadable(String publicId, DocReader reader) {
         DocFileEntity file = publicId == null ? null : mapper.findByPublicId(publicId.trim());
         if (file == null) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "文件不存在或已被删除");
         DocAudience.Grants grants = file.getVisibility() == DocVisibility.RESTRICTED
@@ -232,6 +243,10 @@ public class DocFileService {
             throw new BusinessException(ErrorCode.FORBIDDEN, reader.authenticated()
                     ? "这个文件只对指定的成员开放" : "这个文件需要登录后下载，请先登录");
         }
+        return file;
+    }
+
+    private Download issueDownload(DocFileEntity file, DocReader reader) {
         traffic.recordDownload(reader, file.getSize());
         mapper.incrementDownloadCount(file.getId());
         ObjectStorageService.SignedUrl signed = storage.presignGet(file.getObjectKey(), file.getFileName(),
@@ -340,7 +355,8 @@ public class DocFileService {
         DocAudience.Grants shown = manageable && file.getVisibility() == DocVisibility.RESTRICTED
                 ? grants : DocAudience.Grants.NONE;
         return new FileView(file.getId(), file.getPublicId(), file.getTitle(), file.getFileName(),
-                file.getContentType(), file.getSize() == null ? 0 : file.getSize(), file.getDescription(),
+                file.getContentType(), DocFileTickets.previewType(file.getFileName()),
+                file.getSize() == null ? 0 : file.getSize(), file.getDescription(),
                 file.getVisibility() == null ? DocVisibility.MEMBERS : file.getVisibility(),
                 shown.groupIds(), shown.userIds(),
                 file.getDownloadCount() == null ? 0 : file.getDownloadCount(),
@@ -350,7 +366,7 @@ public class DocFileService {
 
     /** {@code readerGroupIds} / {@code readerUserIds} 只对能管理这个文件的人下发。 */
     public record FileView(Long id, String publicId, String title, String fileName, String contentType,
-                           long size, String description, DocVisibility visibility,
+                           String previewType, long size, String description, DocVisibility visibility,
                            Set<Long> readerGroupIds, Set<Long> readerUserIds, long downloadCount,
                            Long uploaderId, String uploaderDisplayName, LocalDateTime createdAt,
                            LocalDateTime updatedAt, int version, boolean canManage) {

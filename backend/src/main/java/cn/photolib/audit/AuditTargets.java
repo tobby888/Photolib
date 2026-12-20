@@ -41,6 +41,8 @@ public class AuditTargets {
                     "SELECT title FROM doc_node WHERE public_id = ?")),
             Map.entry("doc-files", new Lookup("SELECT title FROM doc_file WHERE id = ?",
                     "SELECT title FROM doc_file WHERE public_id = ?")),
+            Map.entry("doc-file-shares", new Lookup(null,
+                    "SELECT f.title FROM doc_file_share s JOIN doc_file f ON f.id=s.file_id WHERE s.token=?")),
             Map.entry("featured-collections", new Lookup("SELECT title FROM featured_collection WHERE id = ?", null)),
             Map.entry("feedback", new Lookup("SELECT title FROM feedback WHERE id = ?", null)),
             Map.entry("permission-groups", new Lookup("SELECT name FROM permission_group WHERE id = ?", null)),

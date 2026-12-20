@@ -22,6 +22,7 @@ public final class AuditResources {
             Map.entry("DATABASE-BACKUPS", "数据备份"),
             Map.entry("DESCRIPTION-IMAGES", "正文插图"),
             Map.entry("DOC-FILES", "文件库"),
+            Map.entry("DOC-FILE-SHARES", "文件分享"),
             Map.entry("DOCS", "文档中心"),
             Map.entry("EXPORT-JOBS", "导出任务"),
             Map.entry("FEATURED-COLLECTIONS", "好图精选"),

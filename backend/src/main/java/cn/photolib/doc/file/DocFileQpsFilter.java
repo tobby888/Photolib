@@ -28,7 +28,9 @@ public class DocFileQpsFilter extends OncePerRequestFilter {
         if ("POST".equals(request.getMethod())) {
             String path = request.getRequestURI();
             boolean upload = path.endsWith("/api/v1/doc-files");
-            boolean download = path.contains("/api/v1/public/doc-files/") && path.endsWith("/download");
+            boolean download = (path.contains("/api/v1/public/doc-files/")
+                    || path.contains("/api/v1/public/doc-file-shares/"))
+                    && (path.endsWith("/download") || path.endsWith("/preview"));
             if ((upload && !traffic.tryAcquireUpload()) || (download && !traffic.tryAcquireDownload())) {
                 response.setStatus(429);
                 response.setContentType("application/json");

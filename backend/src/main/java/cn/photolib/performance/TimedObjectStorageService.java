@@ -5,6 +5,7 @@ import cn.photolib.storage.ObjectStorageService;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -114,6 +115,20 @@ public class TimedObjectStorageService implements ObjectStorageService, AutoClos
             throw failure;
         }
         return new CountingStream(stream, objectKey, started);
+    }
+
+    @Override
+    public long copyRange(String objectKey, long start, long end, OutputStream output) throws IOException {
+        if (!recorder.active()) return delegate.copyRange(objectKey, start, end, output);
+        long started = System.nanoTime();
+        try {
+            long copied = delegate.copyRange(objectKey, start, end, output);
+            recorder.storage("copyRange", objectKey, micros(started), true, copied, null);
+            return copied;
+        } catch (IOException | RuntimeException failure) {
+            recorder.storage("copyRange", objectKey, micros(started), false, null, describe(failure));
+            throw failure;
+        }
     }
 
     @Override

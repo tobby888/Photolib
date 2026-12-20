@@ -4,6 +4,7 @@ import cn.photolib.audit.AuditAction;
 import cn.photolib.audit.AuditInterceptor;
 import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.common.api.ApiResponse;
+import cn.photolib.doc.DocReader;
 import cn.photolib.doc.model.DocVisibility;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -46,6 +47,7 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class DocFileController {
     private final DocFileService service;
+    private final DocFileShareService shares;
 
     /**
      * 上传。表单字段用 {@code @RequestParam}（multipart 的普通字段就是参数），只有文件本身是
@@ -81,6 +83,50 @@ public class DocFileController {
     @PreAuthorize("hasAuthority('FILE_UPLOAD')")
     ApiResponse<DocFileService.Usage> usage(@AuthenticationPrincipal AuthenticatedUser user) {
         return ApiResponse.ok(service.usage(user));
+    }
+
+    @PreAuthorize("hasAuthority('FILE_UPLOAD')")
+    @GetMapping("/{id}/shares")
+    ApiResponse<List<DocFileShareService.Share>> shares(@PathVariable long id,
+                                                       @AuthenticationPrincipal AuthenticatedUser user) {
+        return ApiResponse.ok(shares.list(id, DocReader.of(user)));
+    }
+
+    @AuditAction("创建文件分享链接")
+    @PreAuthorize("hasAuthority('FILE_UPLOAD')")
+    @PostMapping("/{id}/shares")
+    ApiResponse<DocFileShareService.Share> share(@PathVariable long id,
+                                                @Valid @RequestBody DocFileShareService.ShareRequest request,
+                                                @AuthenticationPrincipal AuthenticatedUser user,
+                                                HttpServletRequest http) {
+        var share = shares.create(id, request, DocReader.of(user));
+        http.setAttribute(AuditInterceptor.DETAIL_ATTRIBUTE, Map.of(
+                "shareId", share.id(), "allowDownload", share.allowDownload()));
+        return ApiResponse.ok(share);
+    }
+
+    @AuditAction("修改文件分享权限")
+    @PreAuthorize("hasAuthority('FILE_UPLOAD')")
+    @PutMapping("/{id}/shares/{shareId}")
+    ApiResponse<DocFileShareService.Share> updateShare(@PathVariable long id, @PathVariable long shareId,
+            @Valid @RequestBody DocFileShareService.ShareRequest request,
+            @AuthenticationPrincipal AuthenticatedUser user, HttpServletRequest http) {
+        var share = shares.update(id, shareId, request, DocReader.of(user));
+        http.setAttribute(AuditInterceptor.DETAIL_ATTRIBUTE, Map.of(
+                "shareId", share.id(), "version", share.version(), "allowDownload", share.allowDownload(),
+                "hasPassword", share.hasPassword(), "readerGroups", share.readerGroupIds().size(),
+                "readerUsers", share.readerUserIds().size(), "excludedUsers", share.excludedUserIds().size()));
+        return ApiResponse.ok(share);
+    }
+
+    @AuditAction("撤销文件分享链接")
+    @PreAuthorize("hasAuthority('FILE_UPLOAD')")
+    @DeleteMapping("/{id}/shares/{shareId}")
+    ApiResponse<Void> revoke(@PathVariable long id, @PathVariable long shareId,
+                             @AuthenticationPrincipal AuthenticatedUser user, HttpServletRequest http) {
+        shares.revoke(id, shareId, DocReader.of(user));
+        http.setAttribute(AuditInterceptor.DETAIL_ATTRIBUTE, Map.of("shareId", shareId));
+        return ApiResponse.ok();
     }
 
     @AuditAction("修改文件库文件")

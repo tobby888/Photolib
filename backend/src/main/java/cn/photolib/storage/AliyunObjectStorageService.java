@@ -6,6 +6,7 @@ import com.aliyun.oss.OSS;
 import com.aliyun.oss.OSSClientBuilder;
 import com.aliyun.oss.OSSException;
 import com.aliyun.oss.model.GeneratePresignedUrlRequest;
+import com.aliyun.oss.model.GetObjectRequest;
 import com.aliyun.oss.model.CannedAccessControlList;
 import com.aliyun.oss.model.CreateBucketRequest;
 import com.aliyun.oss.model.ListObjectsRequest;
@@ -264,6 +265,15 @@ public class AliyunObjectStorageService implements ObjectStorageService, AutoClo
     public InputStream open(String objectKey) {
         OSSObject object = client.getObject(properties.bucket(), objectKey);
         return object.getObjectContent();
+    }
+
+    @Override
+    public long copyRange(String objectKey, long start, long end, OutputStream output) throws IOException {
+        GetObjectRequest request = new GetObjectRequest(properties.bucket(), objectKey);
+        request.setRange(start, end);
+        try (InputStream input = client.getObject(request).getObjectContent()) {
+            return input.transferTo(output);
+        }
     }
 
     @Override

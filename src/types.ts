@@ -1074,6 +1074,7 @@ export interface DocFile {
   title: string
   fileName: string
   contentType: string
+  previewType: 'video/mp4' | 'audio/mpeg' | 'application/pdf' | null
   size: number
   description?: string | null
   visibility: DocVisibility
@@ -1088,7 +1089,36 @@ export interface DocFile {
   canManage: boolean
 }
 
-/** 一次下载签出来的短命直链：浏览器直接去存储取，不经过 axios（没有超时问题）。 */
+export interface DocFileShare {
+  id: EntityId
+  token: string
+  version: number
+  expiresAt: string | null
+  expired: boolean
+  memberVisibility: Exclude<DocVisibility, 'PUBLIC'> | null
+  readerGroupIds: EntityId[]
+  readerUserIds: EntityId[]
+  excludedUserIds: EntityId[]
+  hasPassword: boolean
+  allowDownload: boolean
+  createdAt: string
+}
+
+export interface DocFileTicket {
+  token: string
+  expiresAtMs: number
+}
+
+export interface DocFileAccess {
+  version: number
+  expiresAt: string | null
+  membersEnabled: boolean
+  hasPassword: boolean
+  byMember: boolean
+  file: (Pick<DocFile, 'title' | 'fileName' | 'size' | 'description' | 'previewType'> & { allowDownload: boolean }) | null
+}
+
+/** 短期附件地址。分享下载通过可撤销的票据取文件。 */
 export interface DocFileDownload {
   downloadUrl: string
   expiresAt: string

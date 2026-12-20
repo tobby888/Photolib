@@ -1,6 +1,6 @@
 import {
-  CloudUploadOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, GlobalOutlined, InboxOutlined,
-  LockOutlined, ReloadOutlined, SearchOutlined, TeamOutlined,
+  CloudUploadOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, EyeOutlined, GlobalOutlined, InboxOutlined,
+  LockOutlined, ReloadOutlined, SearchOutlined, ShareAltOutlined, TeamOutlined,
 } from '@ant-design/icons'
 import {
   Alert, App, Button, Empty, Form, Input, Modal, Popconfirm, Progress, Segmented, Space, Table, Tag,
@@ -13,6 +13,9 @@ import { useNavigate } from 'react-router-dom'
 import { ApiError, api, emptyPage, largeUploadConfig } from './api'
 import { useAuth } from './auth'
 import DocAudiencePicker from './DocAudiencePicker'
+import DocFilePreview from './DocFilePreview'
+import DocFileShareModal from './DocFileShareModal'
+import { startBrowserDownload } from './docFileShare'
 import {
   AUDIENCE_LABELS, audienceError, audienceOf, audiencePayload, formatFileSize, type AudienceValue,
 } from './docAudience'
@@ -46,21 +49,10 @@ const VISIBILITY_TAG: Record<DocFile['visibility'], { color: string; icon: React
   RESTRICTED: { color: 'purple', icon: <TeamOutlined /> },
 }
 
-/** 让浏览器按附件下载签名地址：地址本身带着 Content-Disposition，不需要读进内存。 */
-function startBrowserDownload(url: string) {
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.rel = 'noopener'
-  anchor.style.display = 'none'
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-}
-
 export default function DocFilesPanel() {
   const { message } = App.useApp()
   const navigate = useNavigate()
-  const { user } = useAuth()
+  const { user, sessionVerified } = useAuth()
   const limits = useUploadLimits()
   const canUpload = hasPermission(user, 'FILE_UPLOAD')
   const canSeeOwn = hasAnyPermission(user, 'FILE_UPLOAD', 'FILE_MANAGE')
@@ -69,6 +61,8 @@ export default function DocFilesPanel() {
   const [downloading, setDownloading] = useState<string | null>(null)
   const [uploadOpen, setUploadOpen] = useState(false)
   const [editing, setEditing] = useState<DocFile | null>(null)
+  const [previewing, setPreviewing] = useState<DocFile | null>(null)
+  const [sharing, setSharing] = useState<DocFile | null>(null)
 
   const files = useLoad(
     () => api<PageData<DocFile>>({
@@ -78,7 +72,8 @@ export default function DocFilesPanel() {
         keyword: filters.keyword || undefined, mine: filters.mine || undefined,
       },
     }),
-    emptyPage<DocFile>(), [filters, user?.id])
+    // 旧令牌失效时，公开列表会先返回匿名视图。自动续期成功后重新读取可分享的文件。
+    emptyPage<DocFile>(), [filters, user?.id, sessionVerified])
 
   const download = async (file: DocFile) => {
     setDownloading(file.publicId)
@@ -135,11 +130,19 @@ export default function DocFilesPanel() {
     },
     { title: '下载次数', dataIndex: 'downloadCount', width: 90 },
     {
-      title: '操作', key: 'actions', width: 150, fixed: 'right', render: (_, file) => <Space size={4}>
+      title: '操作', key: 'actions', width: 192, fixed: 'right', render: (_, file) => <Space size={4}>
+        {file.previewType && <Tooltip title="预览">
+          <Button size="small" icon={<EyeOutlined />} aria-label={`预览 ${file.title}`}
+            onClick={() => setPreviewing(file)} />
+        </Tooltip>}
         <Tooltip title="下载">
           <Button type="primary" size="small" icon={<DownloadOutlined />} aria-label={`下载 ${file.title}`}
             loading={downloading === file.publicId} onClick={() => void download(file)} />
         </Tooltip>
+        {canUpload && file.canManage && <Tooltip title="分享链接">
+          <Button size="small" icon={<ShareAltOutlined />} aria-label={`分享 ${file.title}`}
+            onClick={() => setSharing(file)} />
+        </Tooltip>}
         {file.canManage && <>
           <Tooltip title="编辑与下载范围">
             <Button size="small" icon={<EditOutlined />} aria-label={`编辑 ${file.title}`}
@@ -180,13 +183,20 @@ export default function DocFilesPanel() {
       description={files.error} action={<Button size="small" onClick={() => void files.reload()}>重试</Button>} />}
 
     <Table<DocFile> rowKey="publicId" size="middle" columns={columns} dataSource={files.data.items}
-      loading={files.loading} pagination={false} scroll={{ x: 820 }}
+      loading={files.loading} pagination={false} scroll={{ x: 880 }}
       locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
         description={filters.keyword ? '没有符合条件的文件' : '还没有你能下载的文件'} /> }} />
     <ListPagination page={filters.page} pageSize={filters.pageSize} total={files.data.total}
       sizes={TABLE_PAGE_SIZES} showTotal={total => `共 ${total} 个文件`}
       onChange={(page, pageSize) => setFilters(current => turnPage(current, page, pageSize))} />
 
+    {previewing && <Modal open title={previewing.title} width={previewing.previewType === 'audio/mpeg' ? 520 : 960}
+      onCancel={() => setPreviewing(null)}
+      footer={<Button type="primary" icon={<DownloadOutlined />} loading={downloading === previewing.publicId}
+        onClick={() => void download(previewing)}>下载文件</Button>}>
+      <DocFilePreview path={`/public/doc-files/${previewing.publicId}`} file={previewing} />
+    </Modal>}
+    {sharing && <DocFileShareModal file={sharing} onClose={() => setSharing(null)} />}
     {uploadOpen && <UploadModal maxBytes={limits.FILE_MAX_BYTES}
       onClose={() => setUploadOpen(false)}
       onUploaded={() => {

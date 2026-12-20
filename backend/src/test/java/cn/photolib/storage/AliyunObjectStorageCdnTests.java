@@ -5,11 +5,15 @@ import cn.photolib.performance.TimedObjectStorageService;
 import com.aliyun.oss.OSS;
 import com.aliyun.oss.OSSClientBuilder;
 import com.aliyun.oss.model.GeneratePresignedUrlRequest;
+import com.aliyun.oss.model.GetObjectRequest;
+import com.aliyun.oss.model.OSSObject;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.URL;
 import java.time.Clock;
@@ -30,6 +34,23 @@ import static org.mockito.Mockito.when;
 
 class AliyunObjectStorageCdnTests {
     private static final Instant WINDOW_START = Instant.ofEpochSecond(1_700_000_100L); // divisible by 300s
+
+    @Test
+    void previewFetchesOnlyTheRequestedRangeFromOss() throws Exception {
+        OSS client = mock(OSS.class);
+        OSSObject object = new OSSObject();
+        object.setObjectContent(new ByteArrayInputStream(new byte[]{4, 5, 6}));
+        when(client.getObject(any(GetObjectRequest.class))).thenReturn(object);
+        var props = ossProperties("cdn.photowarehouse.cn", "test", Duration.ofMinutes(30));
+        var storage = new TimedObjectStorageService(new AliyunObjectStorageService(props, client, null),
+                mock(SnapshotRecorder.class));
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        assertThat(storage.copyRange("doc-files/example/file", 4, 6, output)).isEqualTo(3);
+        assertThat(output.toByteArray()).containsExactly(4, 5, 6);
+        var request = ArgumentCaptor.forClass(GetObjectRequest.class);
+        verify(client).getObject(request.capture());
+        assertThat(request.getValue().getRange()).containsExactly(4L, 6L);
+    }
 
     @Test
     void normalizesBareCdnDomainAndValidatesRequiredAuthKeyInOssMode() {
