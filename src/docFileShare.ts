@@ -1,4 +1,48 @@
-import type { DocFileTicket } from './types'
+import type { DocAudienceOptions, DocFileTicket } from './types'
+
+type ShareUser = DocAudienceOptions['users'][number]
+
+export interface ShareSelection {
+  groupIds: string[]
+  userIds: string[]
+  excludedUserIds: string[]
+}
+
+export function filterShareUsers(users: ShareUser[], keyword: string, groups: string[]) {
+  const needle = keyword.trim().toLowerCase()
+  return users.filter(user =>
+    (!groups.length || groups.includes(user.permissionGroupId ?? 'none'))
+    && (!needle || user.displayName.toLowerCase().includes(needle) || user.username.toLowerCase().includes(needle)))
+}
+
+export function selectedShareUsers(value: ShareSelection, users: ShareUser[]) {
+  const explicit = new Set(value.userIds)
+  const excluded = new Set(value.excludedUserIds)
+  return new Set(users.filter(user => !excluded.has(user.id) && (explicit.has(user.id)
+    || value.groupIds.includes(user.permissionGroupId ?? ''))).map(user => user.id))
+}
+
+// 整组授权跟随组内人员变化。取消组内某人时单独排除，再勾选时恢复为随组授权。
+export function setShareUsers(value: ShareSelection, users: ShareUser[], checked: boolean): ShareSelection {
+  const explicit = new Set(value.userIds)
+  const excluded = new Set(value.excludedUserIds)
+  for (const user of users) {
+    const inGroup = value.groupIds.includes(user.permissionGroupId ?? '')
+    if (checked) {
+      excluded.delete(user.id)
+      if (!inGroup) explicit.add(user.id)
+    } else {
+      explicit.delete(user.id)
+      if (inGroup) excluded.add(user.id)
+    }
+  }
+  return { groupIds: value.groupIds, userIds: [...explicit], excludedUserIds: [...excluded] }
+}
+
+export function setShareGroups(value: ShareSelection, users: ShareUser[], groupIds: string[]): ShareSelection {
+  const covered = new Set(users.filter(user => groupIds.includes(user.permissionGroupId ?? '')).map(user => user.id))
+  return { ...value, groupIds, excludedUserIds: value.excludedUserIds.filter(id => covered.has(id)) }
+}
 
 // 每条链接独立记住凭证。服务端决定绝对过期时间，浏览或刷新页面都不会续期。
 const key = (link: string) => `photolib_doc_file_session_${link}`

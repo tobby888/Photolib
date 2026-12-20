@@ -52,7 +52,7 @@ const VISIBILITY_TAG: Record<DocFile['visibility'], { color: string; icon: React
 export default function DocFilesPanel() {
   const { message } = App.useApp()
   const navigate = useNavigate()
-  const { user } = useAuth()
+  const { user, sessionVerified } = useAuth()
   const limits = useUploadLimits()
   const canUpload = hasPermission(user, 'FILE_UPLOAD')
   const canSeeOwn = hasAnyPermission(user, 'FILE_UPLOAD', 'FILE_MANAGE')
@@ -72,7 +72,8 @@ export default function DocFilesPanel() {
         keyword: filters.keyword || undefined, mine: filters.mine || undefined,
       },
     }),
-    emptyPage<DocFile>(), [filters, user?.id])
+    // 旧令牌失效时，公开列表会先返回匿名视图。自动续期成功后重新读取可分享的文件。
+    emptyPage<DocFile>(), [filters, user?.id, sessionVerified])
 
   const download = async (file: DocFile) => {
     setDownloading(file.publicId)

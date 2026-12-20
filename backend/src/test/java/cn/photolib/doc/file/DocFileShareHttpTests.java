@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.LongStream;
 
 import static cn.photolib.permission.PermissionCode.FILE_MANAGE;
 import static cn.photolib.permission.PermissionCode.FILE_UPLOAD;
@@ -60,12 +61,7 @@ class DocFileShareHttpTests {
     @BeforeEach
     void setUp() throws Exception {
         mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
-        for (long id : List.of(9981L, 9982L, 9983L, 9984L)) {
-            jdbc.sql("""
-                    INSERT INTO app_user(id, username, password_hash, display_name, role, enabled, must_change_password)
-                    VALUES (:id, :name, 'hash', :name, 'MINISTER', TRUE, FALSE)
-                    """).param("id", id).param("name", "share-" + id).update();
-        }
+        for (long id : List.of(9981L, 9982L, 9983L, 9984L)) insertAccount(id);
         owner = account("owner", 9981L, 2L, FILE_UPLOAD);
         account("other", 9982L, 2L, FILE_UPLOAD);
         account("manager", 9982L, 2L, FILE_MANAGE);
@@ -137,6 +133,51 @@ class DocFileShareHttpTests {
         mvc.perform(get(PREVIEWS + ticket)).andExpect(status().isNotFound());
         mvc.perform(get(path).header(SESSION, session)).andExpect(status().isNotFound());
         assertThat(mapper.selectById(file.id()).getDownloadCount()).isZero();
+    }
+
+    @Test
+    void selectingAllCurrentAccountsCanExceedTheManualPickerLimitWithoutOpeningAccessToOthers() throws Exception {
+        List<Long> ids = LongStream.range(10000, 10501).boxed().toList();
+        ids.forEach(this::insertAccount);
+        account("last", ids.getLast(), null);
+        JsonNode share = create(JSON.writeValueAsString(Map.of("memberVisibility", "RESTRICTED", "userIds", ids)));
+        assertThat(share.path("readerUserIds").size()).isEqualTo(ids.size());
+        String path = PUBLIC + share.path("token").asString();
+        mvc.perform(get(path).header("Authorization", "Bearer last")).andExpect(jsonPath("$.data.byMember").value(true));
+        mvc.perform(get(path).header("Authorization", "Bearer other")).andExpect(jsonPath("$.data.file").doesNotExist());
+    }
+
+    @Test
+    void anExcludedAccountCannotUseItsGroupButCanStillEnterThePassword() throws Exception {
+        String body = """
+                {"memberVisibility":"RESTRICTED","groupIds":[2],"userIds":[9983],
+                 "excludedUserIds":[9982],"password":"not-public","allowDownload":true}
+                """;
+        JsonNode share = create(body);
+        String path = PUBLIC + share.path("token").asString();
+        mvc.perform(get(shares).header("Authorization", "Bearer owner"))
+                .andExpect(jsonPath("$.data[0].excludedUserIds[0]").value(9982));
+        for (String user : List.of("owner", "named")) {
+            mvc.perform(get(path).header("Authorization", "Bearer " + user))
+                    .andExpect(jsonPath("$.data.byMember").value(true))
+                    .andExpect(jsonPath("$.data.excludedUserIds").doesNotExist());
+        }
+        mvc.perform(get(path).header("Authorization", "Bearer other"))
+                .andExpect(jsonPath("$.data.file").doesNotExist());
+        for (String action : List.of("/preview", "/download")) {
+            mvc.perform(post(path + action).header("Authorization", "Bearer other")).andExpect(status().isForbidden());
+        }
+        String session = ok(json(path + "/session", PASSWORD)).path("token").asString();
+        mvc.perform(post(path + "/preview").header("Authorization", "Bearer other").header(SESSION, session))
+                .andExpect(status().isOk());
+        mvc.perform(delete(shares + "/" + share.path("id").asLong()).header("Authorization", "Bearer owner"))
+                .andExpect(status().isOk());
+        assertThat(jdbc.sql("SELECT COUNT(*) FROM resource_access_grant WHERE resource_type='FILE_SHARE' AND resource_id=:id")
+                .param("id", share.path("id").asLong()).query(Long.class).single()).isZero();
+        for (String invalid : List.of(body.replace("9982", "9983"), body.replace("9982", "999999"),
+                body.replace("RESTRICTED", "MEMBERS"))) {
+            mvc.perform(json(shares, invalid).header("Authorization", "Bearer owner")).andExpect(status().isBadRequest());
+        }
     }
 
     @Test
@@ -212,6 +253,13 @@ class DocFileShareHttpTests {
                     .andExpect(header().string("Content-Range", "bytes */10"));
             assertThat(mapper.selectById(uploaded.id()).getDownloadCount()).isZero();
         }
+    }
+
+    private void insertAccount(long id) {
+        jdbc.sql("""
+                INSERT INTO app_user(id, username, password_hash, display_name, role, enabled, must_change_password)
+                VALUES (:id, :name, 'hash', :name, 'MINISTER', TRUE, FALSE)
+                """).param("id", id).param("name", "share-" + id).update();
     }
 
     private AuthenticatedUser account(String token, long id, Long group, PermissionCode... permissions) {

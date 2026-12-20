@@ -2602,7 +2602,12 @@ type DocVisibility = 'PUBLIC' | 'MEMBERS'   // PUBLIC=未登录可读，MEMBERS=
 | POST | `/public/doc-file-shares/{token}/preview` | 重新校验分享授权，签发预览票据 |
 | POST | `/public/doc-file-shares/{token}/download` | 重新校验分享授权和下载开关，允许时签发附件下载地址 |
 
-创建时可传 `memberVisibility`（`MEMBERS`、`RESTRICTED` 或 `null`）、`groupIds`、`userIds`、`password` 和 `allowDownload`。指定成员时至少选一个权限组或一个成员，匹配其中任意一项即可。密码长度为 6 至 64 个字符，UTF-8 编码不超过 72 字节。成员验证与密码至少启用一项，同时启用时任选一种验证。不可预览的文件强制允许下载。
+创建时可传 `memberVisibility`（`MEMBERS`、`RESTRICTED` 或 `null`）、`groupIds`、`userIds`、`excludedUserIds`、`password` 和 `allowDownload`。
+
+- `MEMBERS` 允许所有登录成员，包括将来新增的账号。`RESTRICTED` 至少指定一个权限组或账号。`null` 关闭账号验证。
+- 「指定成员」从 `GET /doc-audience` 取得启用账号。按姓名、账号或权限组筛选后，可批量勾选或取消筛选结果，其他勾选保持不变。单独勾选和全选当前账号按 `userIds` 保存。
+- 整组授权按 `groupIds` 保存，成员变动随组生效。取消勾选组内的某个账号时，将其加入 `excludedUserIds`。排除项优先于组授权，同一账号不能同时列在单独授权与排除名单中。
+- 成员验证与密码至少启用一项，同时启用时任选一种验证。被排除的账号仍可凭密码查看。密码长度为 6 至 64 个字符，UTF-8 编码不超过 72 字节。不可预览的文件强制允许下载。
 
 分享地址为 `/#/docs/files/share/{token}`。账号沿用 Bearer 令牌。密码验证后，浏览器按链接将临时凭证存入 localStorage，后续通过 `X-File-Session` 请求头提交。到期时间为毫秒时间戳，访问不会续期。分享不改变文件库原有权限。禁用下载只限制该链接签发附件，浏览器预览仍需接收文件内容。已经签发的附件地址在原有效期内仍可使用。
 

@@ -13,11 +13,10 @@ import type { DocAudienceOptions, DocVisibility } from './types'
  *
  * 前端只做提示，名单在保存时由后端 `DocAudience.normalize` 再校验一遍。
  */
-export default function DocAudiencePicker({ value, onChange, disabled = false, subject = '查看', membersOnly = false }: {
+export default function DocAudiencePicker({ value, onChange, disabled = false, subject = '查看' }: {
   value: AudienceValue
   onChange: (value: AudienceValue) => void
   disabled?: boolean
-  membersOnly?: boolean
   /** 文案里的动词：文档是"查看"，文件是"下载"。 */
   subject?: string
 }) {
@@ -42,11 +41,11 @@ export default function DocAudiencePicker({ value, onChange, disabled = false, s
         { value: 'PUBLIC', label: <Space size={4}><GlobalOutlined />{AUDIENCE_LABELS.PUBLIC}</Space> },
         { value: 'MEMBERS', label: <Space size={4}><LockOutlined />{AUDIENCE_LABELS.MEMBERS}</Space> },
         { value: 'RESTRICTED', label: <Space size={4}><TeamOutlined />{AUDIENCE_LABELS.RESTRICTED}</Space> },
-      ].filter(option => !membersOnly || option.value !== 'PUBLIC')} />
+      ]} />
     <Typography.Text type="secondary">
       {value.visibility === 'PUBLIC' && `未登录的访客也能${subject}。`}
-      {value.visibility === 'MEMBERS' && `所有已登录成员均可${subject}，包括还没分配权限组的新同学。`}
-      {restricted && `所选权限组中的成员和单独指定的成员登录后均可${subject}。`}
+      {value.visibility === 'MEMBERS' && `登录后才能${subject}，包括还没分配权限组的新同学。`}
+      {restricted && `只有下面选中的权限组成员和单独指定的成员能${subject}（还要登录）。`}
     </Typography.Text>
     {restricted && options.error && <Alert type="warning" showIcon title="名单没能加载出来"
       description={options.error}

@@ -1095,6 +1095,7 @@ export interface DocFileShare {
   memberVisibility: Exclude<DocVisibility, 'PUBLIC'> | null
   readerGroupIds: EntityId[]
   readerUserIds: EntityId[]
+  excludedUserIds: EntityId[]
   hasPassword: boolean
   allowDownload: boolean
   createdAt: string

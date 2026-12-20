@@ -65,13 +65,18 @@ public class DocAudience {
         FILE_SHARE
     }
 
-    /** 一个资源的读者名单。只有 {@code RESTRICTED} 时才有内容。 */
-    public record Grants(Set<Long> groupIds, Set<Long> userIds) {
+    /** 只有 RESTRICTED 时才有名单。文件分享还允许从整组授权中排除个别账号。 */
+    public record Grants(Set<Long> groupIds, Set<Long> userIds, Set<Long> excludedUserIds) {
         public static final Grants NONE = new Grants(Set.of(), Set.of());
+
+        public Grants(Set<Long> groupIds, Set<Long> userIds) {
+            this(groupIds, userIds, Set.of());
+        }
 
         public Grants {
             groupIds = groupIds == null ? Set.of() : Set.copyOf(groupIds);
             userIds = userIds == null ? Set.of() : Set.copyOf(userIds);
+            excludedUserIds = Set.copyOf(excludedUserIds);
         }
 
         public boolean isEmpty() {
@@ -88,6 +93,7 @@ public class DocAudience {
         if (reader == null || !reader.authenticated()) return false;
         if (visibility != DocVisibility.RESTRICTED) return true;
         Grants list = grants == null ? Grants.NONE : grants;
+        if (list.excludedUserIds().contains(reader.userId())) return false;
         return list.userIds().contains(reader.userId())
                 || (reader.groupId() != null && list.groupIds().contains(reader.groupId()));
     }
@@ -134,27 +140,52 @@ public class DocAudience {
      */
     public Grants normalize(DocVisibility visibility, Collection<Long> groupIds, Collection<Long> userIds) {
         if (visibility != DocVisibility.RESTRICTED) return Grants.NONE;
+        Set<Long> users = clean(userIds);
+        if (users.size() > MAX_USERS) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                    "最多单独指定 " + MAX_USERS + " 位成员，人更多时请改用权限组");
+        }
+        Set<Long> groups = clean(groupIds);
+        validateGroups(groups, users);
+        if (!users.isEmpty() && count("SELECT COUNT(*) FROM app_user WHERE deleted=FALSE AND id IN (:ids)",
+                users) != users.size()) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "选择的成员不存在或已被删除");
+        }
+        return new Grants(groups, users);
+    }
+
+    /** 分享可以全选当前启用的账号，名单和排除项都必须是有效账号。 */
+    public Grants normalizeShare(DocVisibility visibility, Collection<Long> groupIds, Collection<Long> userIds,
+                                 Collection<Long> excludedUserIds) {
+        Set<Long> excluded = clean(excludedUserIds);
         Set<Long> groups = clean(groupIds);
         Set<Long> users = clean(userIds);
+        if (!excluded.isEmpty() && (visibility != DocVisibility.RESTRICTED || groups.isEmpty()
+                || users.stream().anyMatch(excluded::contains))) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "只能从授权的权限组中排除账号，不能同时单独授权");
+        }
+        if (visibility != DocVisibility.RESTRICTED) return Grants.NONE;
+        validateGroups(groups, users);
+        Set<Long> accounts = new LinkedHashSet<>(users);
+        accounts.addAll(excluded);
+        if (!accounts.isEmpty() && count("SELECT COUNT(*) FROM app_user WHERE deleted=FALSE AND enabled=TRUE AND id IN (:ids)",
+                accounts) != accounts.size()) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "选择的账号不存在或已停用，请刷新名单");
+        }
+        return new Grants(groups, users, excluded);
+    }
+
+    private void validateGroups(Set<Long> groups, Set<Long> users) {
         if (groups.isEmpty() && users.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "「指定成员」至少要选一个权限组或一位成员");
         }
         if (groups.size() > MAX_GROUPS) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "最多指定 " + MAX_GROUPS + " 个权限组");
         }
-        if (users.size() > MAX_USERS) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
-                    "最多单独指定 " + MAX_USERS + " 位成员，人更多时请改用权限组");
-        }
         if (!groups.isEmpty() && count("SELECT COUNT(*) FROM permission_group WHERE deleted=FALSE AND id IN (:ids)",
                 groups) != groups.size()) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "选择的权限组不存在或已被删除");
         }
-        if (!users.isEmpty() && count("SELECT COUNT(*) FROM app_user WHERE deleted=FALSE AND id IN (:ids)",
-                users) != users.size()) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "选择的成员不存在或已被删除");
-        }
-        return new Grants(groups, users);
     }
 
     /** 整份替换一个资源的名单。调用方先 {@link #normalize}，并在同一个事务里。 */
@@ -163,8 +194,25 @@ public class DocAudience {
                 .param("type", type.name()).param("id", resourceId).update();
         Grants list = grants == null ? Grants.NONE : grants;
         for (Long groupId : new TreeSet<>(list.groupIds())) insert(type, resourceId, "GROUP", groupId);
-        for (Long userId : new TreeSet<>(list.userIds())) insert(type, resourceId, "USER", userId);
+        if (type == ResourceType.FILE_SHARE) {
+            insertShareUsers(resourceId, "USER", list.userIds());
+            insertShareUsers(resourceId, "EXCLUDE", list.excludedUserIds());
+        } else {
+            for (Long userId : new TreeSet<>(list.userIds())) insert(type, resourceId, "USER", userId);
+        }
         grantsCache.invalidate(type);
+    }
+
+    private void insertShareUsers(long shareId, String kind, Set<Long> ids) {
+        if (ids.isEmpty()) return;
+        int inserted = jdbc.sql("""
+                INSERT INTO resource_access_grant(resource_type, resource_id, grantee_type, grantee_id)
+                SELECT 'FILE_SHARE', :share, :kind, id FROM app_user
+                WHERE deleted=FALSE AND enabled=TRUE AND id IN (:ids)
+                """).param("share", shareId).param("kind", kind).param("ids", ids).update();
+        if (inserted != ids.size()) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "选择的账号不存在或已停用，请刷新名单");
+        }
     }
 
     /** 挑选名单用的候选：全部权限组，以及全部启用中的账号（带所在权限组，方便按组辨认）。 */
@@ -225,15 +273,22 @@ public class DocAudience {
     private static Map<Long, Grants> group(List<Row> rows) {
         Map<Long, Set<Long>> groups = new HashMap<>();
         Map<Long, Set<Long>> users = new HashMap<>();
+        Map<Long, Set<Long>> excluded = new HashMap<>();
         for (Row row : rows) {
-            Map<Long, Set<Long>> target = "GROUP".equals(row.granteeType()) ? groups : users;
+            Map<Long, Set<Long>> target = switch (row.granteeType()) {
+                case "GROUP" -> groups;
+                case "USER" -> users;
+                case "EXCLUDE" -> excluded;
+                default -> throw new IllegalStateException("未知读者类型");
+            };
             target.computeIfAbsent(row.resourceId(), key -> new LinkedHashSet<>()).add(row.granteeId());
         }
         Map<Long, Grants> result = new HashMap<>();
         Set<Long> ids = new LinkedHashSet<>(groups.keySet());
         ids.addAll(users.keySet());
         for (Long id : ids) {
-            result.put(id, new Grants(groups.getOrDefault(id, Set.of()), users.getOrDefault(id, Set.of())));
+            result.put(id, new Grants(groups.getOrDefault(id, Set.of()), users.getOrDefault(id, Set.of()),
+                    excluded.getOrDefault(id, Set.of())));
         }
         return result;
     }

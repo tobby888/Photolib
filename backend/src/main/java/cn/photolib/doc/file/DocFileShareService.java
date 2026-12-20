@@ -41,7 +41,8 @@ public class DocFileShareService {
         if (members == DocVisibility.PUBLIC || (members == null && request.password() == null)) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "请启用成员验证或分享密码");
         }
-        DocAudience.Grants grants = audience.normalize(members, request.groupIds(), request.userIds());
+        DocAudience.Grants grants = audience.normalizeShare(members, request.groupIds(), request.userIds(),
+                request.excludedUserIds());
         String hash = request.password() == null ? null : passwords.encode(password(request.password()));
         boolean download = Boolean.TRUE.equals(request.allowDownload()) || DocFileTickets.previewType(file.getFileName()) == null;
         String token = PublicId.next();
@@ -167,7 +168,8 @@ public class DocFileShareService {
     private record Link(long id, String token, long fileId, DocVisibility members, String passwordHash,
                         boolean download, LocalDateTime createdAt) {
         Share view(DocAudience.Grants grants) {
-            return new Share(id, token, members, grants.groupIds(), grants.userIds(), passwordHash != null, download, createdAt);
+            return new Share(id, token, members, grants.groupIds(), grants.userIds(), grants.excludedUserIds(),
+                    passwordHash != null, download, createdAt);
         }
     }
 
@@ -176,10 +178,11 @@ public class DocFileShareService {
     }
 
     public record CreateRequest(DocVisibility memberVisibility, @Size(max = 50) Set<Long> groupIds,
-                                @Size(max = 500) Set<Long> userIds, @Size(max = 64) String password,
+                                Set<Long> userIds, Set<Long> excludedUserIds, @Size(max = 64) String password,
                                 Boolean allowDownload) {}
     public record Share(long id, String token, DocVisibility memberVisibility, Set<Long> readerGroupIds,
-                        Set<Long> readerUserIds, boolean hasPassword, boolean allowDownload, LocalDateTime createdAt) {}
+                        Set<Long> readerUserIds, Set<Long> excludedUserIds, boolean hasPassword, boolean allowDownload,
+                        LocalDateTime createdAt) {}
     public record Access(boolean membersEnabled, boolean hasPassword, boolean byMember, SharedFile file) {}
     public record SharedFile(String title, String fileName, long size, String description, String previewType,
                              boolean allowDownload) {}

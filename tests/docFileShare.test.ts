@@ -1,6 +1,44 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fileSessionHeaders, readFileSession, storeFileSession } from '../src/docFileShare.ts'
+import {
+  fileSessionHeaders, filterShareUsers, readFileSession, selectedShareUsers, setShareGroups, setShareUsers,
+  storeFileSession,
+} from '../src/docFileShare.ts'
+
+const users = [
+  { id: '1', displayName: '张三', username: 'Zhang', permissionGroupId: '10' },
+  { id: '2', displayName: '李四', username: 'Li', permissionGroupId: '10' },
+  { id: '3', displayName: '张五', username: 'Wu', permissionGroupId: '20' },
+  { id: '4', displayName: '张六', username: 'Liu', permissionGroupId: null },
+]
+const empty = { groupIds: [], userIds: [], excludedUserIds: [] }
+
+test('姓名、账号和多权限组组合筛选，勾选与取消只作用于命中的账号', () => {
+  const matches = filterShareUsers(users, ' 张 ', ['10', '20'])
+  assert.deepEqual(matches.map(user => user.id), ['1', '3'])
+  assert.deepEqual(filterShareUsers(users, 'ZHANG', []), [users[0]])
+  assert.deepEqual(filterShareUsers(users, 'Li', ['none']), [users[3]])
+  assert.deepEqual(filterShareUsers(users, 'none', []), [])
+  const initial = setShareUsers(empty, [users[1]], true)
+  const selected = setShareUsers(initial, matches, true)
+  assert.deepEqual(selected.userIds, ['2', '1', '3'])
+  assert.deepEqual(setShareUsers(selected, matches, true), selected)
+  assert.deepEqual(setShareUsers(selected, matches, false), initial)
+  assert.deepEqual(setShareUsers(empty, users, true).userIds, ['1', '2', '3', '4'])
+})
+
+test('整组授权后仍可逐人排除，再勾选恢复组内权限，清除组时保留单独勾选的账号', () => {
+  const group = setShareGroups({ ...empty, userIds: ['2', '3'] }, users, ['10'])
+  assert.deepEqual([...selectedShareUsers(group, users)], ['1', '2', '3'])
+  const excluded = setShareUsers(group, [users[1]], false)
+  assert.deepEqual(excluded, { groupIds: ['10'], userIds: ['3'], excludedUserIds: ['2'] })
+  assert.deepEqual([...selectedShareUsers(excluded, users)], ['1', '3'])
+  const rechecked = setShareUsers(excluded, [users[1]], true)
+  assert.deepEqual(rechecked.excludedUserIds, [])
+  assert.deepEqual(rechecked.userIds, ['3'])
+  assert.deepEqual(setShareGroups(excluded, users, []), { ...empty, userIds: ['3'] })
+  assert.deepEqual(setShareUsers(excluded, users, true), { groupIds: ['10'], userIds: ['3', '4'], excludedUserIds: [] })
+})
 
 function installStorage() {
   const data = new Map<string, string>()
