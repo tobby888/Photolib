@@ -61,7 +61,8 @@ public class DocAudience {
 
     public enum ResourceType {
         DOC,
-        FILE
+        FILE,
+        FILE_SHARE
     }
 
     /** 一个资源的读者名单。只有 {@code RESTRICTED} 时才有内容。 */
@@ -92,6 +93,7 @@ public class DocAudience {
     }
 
     public Grants load(ResourceType type, long resourceId) {
+        if (type == ResourceType.FILE_SHARE) return loadFor(type, List.of(resourceId)).getOrDefault(resourceId, Grants.NONE);
         return loadAll(type).getOrDefault(resourceId, Grants.NONE);
     }
 
@@ -108,6 +110,14 @@ public class DocAudience {
 
     public Map<Long, Grants> loadFor(ResourceType type, Collection<Long> resourceIds) {
         if (resourceIds == null || resourceIds.isEmpty()) return Map.of();
+        // 每个文件可以创建多条链接。按主键前缀取相关名单，避免每次创建都重建全站分享名单缓存。
+        if (type == ResourceType.FILE_SHARE) {
+            return group(jdbc.sql("""
+                            SELECT resource_id, grantee_type, grantee_id FROM resource_access_grant
+                            WHERE resource_type='FILE_SHARE' AND resource_id IN (:ids)
+                            """).param("ids", resourceIds)
+                    .query((rs, row) -> new Row(rs.getLong(1), rs.getString(2), rs.getLong(3))).list());
+        }
         Map<Long, Grants> all = loadAll(type);
         Map<Long, Grants> subset = new HashMap<>();
         for (Long id : resourceIds) {

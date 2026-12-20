@@ -54,6 +54,7 @@ const SettlementStatementPage = lazy(() => import('./pages/SettlementStatementPa
 const FeedbackDetailPage = lazy(() => import('./pages/FeedbackDetailPage'))
 const PublicRecruitmentPage = lazy(() => import('./pages/PublicRecruitmentPage'))
 const SharedProjectPage = lazy(() => import('./pages/SharedProjectPage'))
+const SharedFilePage = lazy(() => import('./pages/SharedFilePage'))
 const SharedUploadPage = lazy(() => import('./pages/SharedUploadPage'))
 const OpenProjectUploadPage = lazy(() => import('./pages/OpenProjectUploadPage'))
 const DocsPage = lazy(() => import('./pages/DocsPage'))
@@ -546,6 +547,7 @@ export default function App() {
     */}
     <Route path="/docs" element={<DocsPage />} />
     <Route path="/docs/files" element={<DocsPage section="files" />} />
+    <Route path="/docs/files/share/:token" element={<SharedFilePage />} />
     <Route path="/docs/:publicId" element={<DocsPage />} />
     {/*
       选题分享页同样不把登录用户弹回工作台：链接常常是部员自己转发出去的，

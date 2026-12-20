@@ -53,6 +53,14 @@ public class DocFileReaderController {
         return ApiResponse.ok(service.list(DocReader.of(user), keyword, mine, page, pageSize));
     }
 
+    @AuditAction("预览文件库文件")
+    @PostMapping("/{publicId}/preview")
+    ApiResponse<DocFileTickets.Ticket> preview(@PathVariable String publicId,
+                                               @AuthenticationPrincipal AuthenticatedUser user,
+                                               HttpServletRequest request) {
+        return ApiResponse.ok(service.preview(publicId, DocReader.of(user), RateLimitAddress.of(request)));
+    }
+
     @AuditAction("下载文件库文件")
     @PostMapping("/{publicId}/download")
     ApiResponse<DocFileService.Download> download(@PathVariable String publicId,

@@ -27,6 +27,8 @@ public class ExpiredShareSessionCleanupJob {
         int removed = jdbc.sql("DELETE FROM project_share_session WHERE expires_at <= :now")
                 .param("now", LocalDateTime.now(clock))
                 .update();
+        removed += jdbc.sql("DELETE FROM doc_file_ticket WHERE expires_at_ms <= :now")
+                .param("now", clock.millis()).update();
         if (removed > 0) log.info("清理过期分享访问会话 {} 条", removed);
     }
 }

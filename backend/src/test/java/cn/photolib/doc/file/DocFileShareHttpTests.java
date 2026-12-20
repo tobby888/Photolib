@@ -1,0 +1,241 @@
+package cn.photolib.doc.file;
+
+import cn.photolib.auth.AuthService;
+import cn.photolib.auth.AuthenticatedUser;
+import cn.photolib.auth.TokenSupport;
+import cn.photolib.doc.model.DocVisibility;
+import cn.photolib.permission.DataScope;
+import cn.photolib.permission.PermissionCode;
+import cn.photolib.user.model.UserRole;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.context.WebApplicationContext;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static cn.photolib.permission.PermissionCode.FILE_MANAGE;
+import static cn.photolib.permission.PermissionCode.FILE_UPLOAD;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest
+@Transactional
+class DocFileShareHttpTests {
+    private static final String API = "/api/v1/";
+    private static final String PUBLIC = API + "public/doc-file-shares/";
+    private static final String PREVIEWS = API + "public/doc-files/previews/";
+    private static final String SESSION = "X-File-Session";
+    private static final String PASSWORD = "{\"password\":\"not-public\"}";
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    @Autowired private WebApplicationContext context;
+    @Autowired private DocFileService files;
+    @Autowired private DocFileMapper mapper;
+    @Autowired private JdbcClient jdbc;
+    @Autowired private Clock clock;
+    @MockitoBean private AuthService auth;
+    private MockMvc mvc;
+    private AuthenticatedUser owner;
+    private DocFileService.FileView file;
+    private String shares;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
+        for (long id : List.of(9981L, 9982L, 9983L, 9984L)) {
+            jdbc.sql("""
+                    INSERT INTO app_user(id, username, password_hash, display_name, role, enabled, must_change_password)
+                    VALUES (:id, :name, 'hash', :name, 'MINISTER', TRUE, FALSE)
+                    """).param("id", id).param("name", "share-" + id).update();
+        }
+        owner = account("owner", 9981L, 2L, FILE_UPLOAD);
+        account("other", 9982L, 2L, FILE_UPLOAD);
+        account("manager", 9982L, 2L, FILE_MANAGE);
+        account("both", 9982L, 2L, FILE_MANAGE, FILE_UPLOAD);
+        account("named", 9983L, null);
+        account("group", 9984L, 3L);
+        file = upload("课件.PDF");
+        shares = API + "doc-files/" + file.id() + "/shares";
+    }
+
+    @Test
+    void creationRequiresUploadAndControlOfThisFileAndAtLeastOneValidGate() throws Exception {
+        String body = "{\"memberVisibility\":\"MEMBERS\"}";
+        mvc.perform(json(shares, body)).andExpect(status().isUnauthorized());
+        for (String user : List.of("other", "manager", "named")) {
+            mvc.perform(json(shares, body).header("Authorization", "Bearer " + user)).andExpect(status().isForbidden());
+        }
+        mvc.perform(json(shares, body).header("Authorization", "Bearer both")).andExpect(status().isOk());
+        for (String invalid : List.of("{}", "{\"memberVisibility\":\"PUBLIC\"}", "{\"password\":\"   \"}",
+                "{\"memberVisibility\":\"RESTRICTED\"}", "{\"memberVisibility\":\"RESTRICTED\",\"userIds\":[99]}")) {
+            mvc.perform(json(shares, invalid).header("Authorization", "Bearer owner")).andExpect(status().isBadRequest());
+        }
+        mvc.perform(get(shares).header("Authorization", "Bearer other")).andExpect(status().isForbidden());
+        mvc.perform(get(shares).header("Authorization", "Bearer owner")).andExpect(jsonPath("$.data.length()").value(1));
+    }
+
+    @Test
+    void membersOrPasswordGrantAccessIndependentlyAndDoNotOpenLibraryDownloads() throws Exception {
+        JsonNode share = create("""
+                {"memberVisibility":"RESTRICTED","groupIds":[3],"userIds":[9983],
+                 "password":"not-public","allowDownload":false}
+                """);
+        String path = PUBLIC + share.path("token").asString();
+        mvc.perform(get(shares).header("Authorization", "Bearer owner"))
+                .andExpect(jsonPath("$.data[0].readerGroupIds[0]").value(3))
+                .andExpect(jsonPath("$.data[0].readerUserIds[0]").value(9983))
+                .andExpect(jsonPath("$.data[0].passwordHash").doesNotExist());
+        mvc.perform(get(path)).andExpect(status().isOk()).andExpect(jsonPath("$.data.file").doesNotExist())
+                .andExpect(jsonPath("$.data.readerUserIds").doesNotExist())
+                .andExpect(jsonPath("$.data.hasPassword").value(true));
+        for (String user : List.of("owner", "other", "manager")) {
+            mvc.perform(get(path).header("Authorization", "Bearer " + user))
+                    .andExpect(jsonPath("$.data.file").doesNotExist());
+            mvc.perform(post(path + "/preview").header("Authorization", "Bearer " + user))
+                    .andExpect(status().isForbidden());
+        }
+        for (String user : List.of("group", "named")) {
+            mvc.perform(get(path).header("Authorization", "Bearer " + user))
+                    .andExpect(jsonPath("$.data.byMember").value(true))
+                    .andExpect(jsonPath("$.data.file.fileName").value("课件.PDF"))
+                    .andExpect(jsonPath("$.data.file.publicId").doesNotExist());
+            mvc.perform(post(path + "/preview").header("Authorization", "Bearer " + user)).andExpect(status().isOk());
+            mvc.perform(post(path + "/download").header("Authorization", "Bearer " + user)).andExpect(status().isForbidden());
+            mvc.perform(post(API + "public/doc-files/" + file.publicId() + "/download")
+                    .header("Authorization", "Bearer " + user)).andExpect(status().isForbidden());
+        }
+        mvc.perform(json(path + "/session", "{\"password\":\"wrong-password\"}")).andExpect(status().isForbidden());
+        String session = ok(json(path + "/session", PASSWORD)).path("token").asString();
+        mvc.perform(get(path).header(SESSION, session).header("Authorization", "Bearer other"))
+                .andExpect(jsonPath("$.data.file.allowDownload").value(false));
+        mvc.perform(post(path + "/download").header(SESSION, session)).andExpect(status().isForbidden());
+        String ticket = ok(post(path + "/preview").header(SESSION, session)).path("token").asString();
+        mvc.perform(get(PREVIEWS + ticket)).andExpect(status().isOk()).andExpect(content().contentType("application/pdf"));
+        mvc.perform(get(PREVIEWS + session)).andExpect(status().isNotFound());
+        mvc.perform(post(path + "/preview").header(SESSION, ticket)).andExpect(status().isForbidden());
+        String revoke = shares + "/" + share.path("id").asLong();
+        mvc.perform(delete(revoke).header("Authorization", "Bearer other")).andExpect(status().isForbidden());
+        mvc.perform(delete(revoke).header("Authorization", "Bearer owner")).andExpect(status().isOk());
+        mvc.perform(get(PREVIEWS + ticket)).andExpect(status().isNotFound());
+        mvc.perform(get(path).header(SESSION, session)).andExpect(status().isNotFound());
+        assertThat(mapper.selectById(file.id()).getDownloadCount()).isZero();
+    }
+
+    @Test
+    void passwordProofIsHashedBoundToOneLinkAndExpiresInTwoHours() throws Exception {
+        String path = PUBLIC + create(PASSWORD).path("token").asString();
+        String other = PUBLIC + create(PASSWORD).path("token").asString();
+        mvc.perform(post(path + "/preview").header("Authorization", "Bearer owner")).andExpect(status().isForbidden());
+        long before = clock.millis();
+        JsonNode session = ok(json(path + "/session", PASSWORD));
+        long ttl = Duration.ofHours(2).toMillis();
+        assertThat(session.path("expiresAtMs").asLong()).isBetween(before + ttl, clock.millis() + ttl);
+        String token = session.path("token").asString();
+        assertThat(jdbc.sql("SELECT token_hash FROM doc_file_ticket WHERE file_id=:file")
+                .param("file", file.id()).query(String.class).single()).isEqualTo(TokenSupport.hash(token));
+        assertThat(jdbc.sql("SELECT password_hash FROM doc_file_share WHERE file_id=:file")
+                .param("file", file.id()).query(String.class).list()).doesNotContain("not-public");
+        mvc.perform(post(other + "/preview").header(SESSION, token)).andExpect(status().isForbidden());
+        mvc.perform(post(path + "/preview").header(SESSION, token)).andExpect(status().isOk());
+        jdbc.sql("UPDATE doc_file_ticket SET expires_at_ms=:now WHERE file_id=:file")
+                .param("now", clock.millis()).param("file", file.id()).update();
+        mvc.perform(post(path + "/preview").header(SESSION, token)).andExpect(status().isForbidden());
+        mvc.perform(get(path).header(SESSION, token)).andExpect(jsonPath("$.data.file").doesNotExist());
+    }
+
+    @Test
+    void unpreviewableFilesAlwaysAllowDownloadButOnlyAfterAuthorization() throws Exception {
+        file = upload("说明.html");
+        shares = API + "doc-files/" + file.id() + "/shares";
+        JsonNode share = create("{\"password\":\"not-public\",\"allowDownload\":false}");
+        assertThat(share.path("allowDownload").asBoolean()).isTrue();
+        String path = PUBLIC + share.path("token").asString();
+        mvc.perform(post(path + "/download")).andExpect(status().isForbidden());
+        String session = ok(json(path + "/session", PASSWORD)).path("token").asString();
+        mvc.perform(post(path + "/preview").header(SESSION, session)).andExpect(status().isUnsupportedMediaType());
+        mvc.perform(post(path + "/download").header(SESSION, session))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.downloadUrl").isNotEmpty());
+        assertThat(mapper.selectById(file.id()).getDownloadCount()).isEqualTo(1);
+        files.delete(file.id(), file.version(), owner);
+        mvc.perform(post(path + "/download").header(SESSION, session)).andExpect(status().isNotFound());
+        mvc.perform(json(path + "/session", PASSWORD)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void allMembersCanReadButAnonymousCannotAndDeletedFilesStopStreaming() throws Exception {
+        String path = PUBLIC + create("{\"memberVisibility\":\"MEMBERS\",\"allowDownload\":true}").path("token").asString();
+        mvc.perform(post(path + "/preview")).andExpect(status().isForbidden());
+        mvc.perform(post(path + "/download").header("Authorization", "Bearer named")).andExpect(status().isOk());
+        String ticket = ok(post(path + "/preview").header("Authorization", "Bearer named")).path("token").asString();
+        files.delete(file.id(), file.version(), owner);
+        mvc.perform(get(PREVIEWS + ticket)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void libraryPreviewUsesOriginalAudienceAndFixedMimeTypesAndSupportsSeeking() throws Exception {
+        for (var media : Map.of("视频.Mp4", "video/mp4", "音频.mp3", "audio/mpeg", "资料.pdf", "application/pdf").entrySet()) {
+            var uploaded = upload(media.getKey());
+            String preview = API + "public/doc-files/" + uploaded.publicId() + "/preview";
+            mvc.perform(post(preview)).andExpect(status().isForbidden());
+            String ticket = ok(post(preview).header("Authorization", "Bearer owner")).path("token").asString();
+            String stream = PREVIEWS + ticket;
+            mvc.perform(head(stream)).andExpect(status().isOk()).andExpect(header().longValue("Content-Length", 10));
+            mvc.perform(get(stream)).andExpect(status().isOk()).andExpect(content().contentType(media.getValue()))
+                    .andExpect(header().string("Content-Disposition", "inline"))
+                    .andExpect(header().string("X-Frame-Options",
+                            media.getValue().equals("application/pdf") ? "SAMEORIGIN" : "DENY"))
+                    .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                    .andExpect(content().string("0123456789"));
+            mvc.perform(get(stream).header("Range", "bytes=2-5")).andExpect(status().isPartialContent())
+                    .andExpect(header().string("Content-Range", "bytes 2-5/10")).andExpect(content().string("2345"));
+            mvc.perform(get(stream).header("Range", "bytes=-3")).andExpect(status().isPartialContent())
+                    .andExpect(content().string("789"));
+            mvc.perform(get(stream).header("Range", "bytes=10-")).andExpect(status().isRequestedRangeNotSatisfiable())
+                    .andExpect(header().string("Content-Range", "bytes */10"));
+            assertThat(mapper.selectById(uploaded.id()).getDownloadCount()).isZero();
+        }
+    }
+
+    private AuthenticatedUser account(String token, long id, Long group, PermissionCode... permissions) {
+        var user = new AuthenticatedUser(id, token, token, UserRole.MINISTER, null, false, group, token, token,
+                group == null ? DataScope.NONE : DataScope.GLOBAL, Set.of(permissions), Set.of());
+        when(auth.authenticate(token)).thenReturn(new AuthService.SessionAuthentication(id, user));
+        return user;
+    }
+
+    private DocFileService.FileView upload(String name) throws Exception {
+        return files.upload(new MockMultipartFile("file", name, "text/html", "0123456789".getBytes()),
+                null, null, DocVisibility.RESTRICTED, Set.of(), Set.of(owner.id()), owner);
+    }
+
+    private JsonNode create(String body) throws Exception {
+        return ok(json(shares, body).header("Authorization", "Bearer owner"));
+    }
+
+    private MockHttpServletRequestBuilder json(String path, String body) {
+        return post(path).contentType("application/json").content(body);
+    }
+
+    private JsonNode ok(MockHttpServletRequestBuilder request) throws Exception {
+        byte[] result = mvc.perform(request).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        return JSON.readTree(result).path("data");
+    }
+}

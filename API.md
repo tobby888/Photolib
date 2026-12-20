@@ -2586,6 +2586,28 @@ type DocVisibility = 'PUBLIC' | 'MEMBERS'   // PUBLIC=未登录可读，MEMBERS=
 
 正常阅读不会触碰到这些额度；会撞上的是遍历式抓取。限速基于服务端进程内的固定窗口，反向代理后面无法区分真实客户端时会放行，由网关限流负责。
 
+### 18.6 文件库预览与分享
+
+文件库列表 `GET /public/doc-files` 的 `previewType` 按文件名后缀判定，忽略大小写。MP4、MP3、PDF 分别对应 `video/mp4`、`audio/mpeg`、`application/pdf`，其他格式为 `null`。预览与下载使用相同的文件库读者范围。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/public/doc-files/{publicId}/preview` | 签发预览票据，返回 `{token, expiresAtMs}` |
+| GET / HEAD | `/public/doc-files/previews/{ticket}` | 用预览票据取内联内容，支持单段 Range 请求 |
+| POST | `/public/doc-files/{publicId}/download` | 返回短期附件下载地址 `downloadUrl` |
+| GET / POST | `/doc-files/{id}/shares` | 列出或创建本文件的分享链接。需要 `FILE_UPLOAD`，他人文件另需 `FILE_MANAGE` |
+| DELETE | `/doc-files/{id}/shares/{shareId}` | 同上。撤销后，密码会话和预览票据同时失效 |
+| GET | `/public/doc-file-shares/{token}` | 返回 `{membersEnabled, hasPassword, byMember, file}`。未验证时 `file` 为空 |
+| POST | `/public/doc-file-shares/{token}/session` | 提交 `{"password":"…"}`，验证后返回两小时的 `{token, expiresAtMs}` |
+| POST | `/public/doc-file-shares/{token}/preview` | 重新校验分享授权，签发预览票据 |
+| POST | `/public/doc-file-shares/{token}/download` | 重新校验分享授权和下载开关，允许时签发附件下载地址 |
+
+创建时可传 `memberVisibility`（`MEMBERS`、`RESTRICTED` 或 `null`）、`groupIds`、`userIds`、`password` 和 `allowDownload`。指定成员时至少选一个权限组或一个成员，匹配其中任意一项即可。密码长度为 6 至 64 个字符，UTF-8 编码不超过 72 字节。成员验证与密码至少启用一项，同时启用时任选一种验证。不可预览的文件强制允许下载。
+
+分享地址为 `/#/docs/files/share/{token}`。账号沿用 Bearer 令牌。密码验证后，浏览器按链接将临时凭证存入 localStorage，后续通过 `X-File-Session` 请求头提交。到期时间为毫秒时间戳，访问不会续期。分享不改变文件库原有权限。禁用下载只限制该链接签发附件，浏览器预览仍需接收文件内容。已经签发的附件地址在原有效期内仍可使用。
+
+预览和下载共用文件库的限频、匿名流量与短链有效期设置。每次预览按整个文件大小记一次用量，分段读取不重复计费，预览不增加文件的下载次数。
+
 ## 19. 选题项目对外分享链接
 
 部长和管理员可以为一个选题项目生成任意多条"链接 + 密码"，把项目相册交给没有账号的人查看。每条链接单独决定访客是否能**下载图片**和**标记被引**，两个开关随时可改，改完对已经打开页面的访客立即生效。

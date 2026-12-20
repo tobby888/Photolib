@@ -1074,6 +1074,7 @@ export interface DocFile {
   title: string
   fileName: string
   contentType: string
+  previewType: 'video/mp4' | 'audio/mpeg' | 'application/pdf' | null
   size: number
   description?: string | null
   visibility: DocVisibility
@@ -1086,6 +1087,29 @@ export interface DocFile {
   updatedAt?: string | null
   version: number
   canManage: boolean
+}
+
+export interface DocFileShare {
+  id: EntityId
+  token: string
+  memberVisibility: Exclude<DocVisibility, 'PUBLIC'> | null
+  readerGroupIds: EntityId[]
+  readerUserIds: EntityId[]
+  hasPassword: boolean
+  allowDownload: boolean
+  createdAt: string
+}
+
+export interface DocFileTicket {
+  token: string
+  expiresAtMs: number
+}
+
+export interface DocFileAccess {
+  membersEnabled: boolean
+  hasPassword: boolean
+  byMember: boolean
+  file: (Pick<DocFile, 'title' | 'fileName' | 'size' | 'description' | 'previewType'> & { allowDownload: boolean }) | null
 }
 
 /** 一次下载签出来的短命直链：浏览器直接去存储取，不经过 axios（没有超时问题）。 */
