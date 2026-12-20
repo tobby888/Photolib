@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -35,6 +36,7 @@ public class DocFileShareService {
     private final DocFileTraffic traffic;
     private final DocAudience audience;
     private final PasswordEncoder passwords;
+    private final Clock clock;
 
     @Transactional
     public Share create(long fileId, ShareRequest request, DocReader creator) {
@@ -43,14 +45,15 @@ public class DocFileShareService {
         String token = PublicId.next();
         jdbc.sql("""
                 INSERT INTO doc_file_share(token, file_id, created_by, created_at, member_visibility,
-                                           password_hash, allow_download)
-                VALUES (:token, :file, :creator, :now, :members, :hash, :download)
+                                           password_hash, allow_download, expires_at)
+                VALUES (:token, :file, :creator, :now, :members, :hash, :download, :expires)
                 """).param("token", token).param("file", fileId).param("creator", creator.userId())
                 .param("now", traffic.now()).param("members", settings.members())
-                .param("hash", settings.hash()).param("download", settings.download()).update();
+                .param("hash", settings.hash()).param("download", settings.download())
+                .param("expires", request.expiresAt()).update();
         Link link = link(token, false);
         audience.replace(FILE_SHARE, link.id(), settings.grants());
-        return link.view(settings.grants());
+        return link.view(settings.grants(), traffic.now());
     }
 
     @Transactional
@@ -62,19 +65,23 @@ public class DocFileShareService {
         Settings settings = settings(file, request, previous.passwordHash());
         int updated = jdbc.sql("""
                 UPDATE doc_file_share SET member_visibility=:members, password_hash=:hash,
-                    allow_download=:download, version=version+1
+                    allow_download=:download, expires_at=:expires, version=version+1
                 WHERE id=:id AND file_id=:file AND version=:version
                 """).param("members", settings.members()).param("hash", settings.hash())
                 .param("download", settings.download()).param("id", shareId).param("file", fileId)
-                .param("version", request.version()).update();
+                .param("expires", request.expiresAt()).param("version", request.version()).update();
         if (updated != 1) throw conflict();
         audience.replace(FILE_SHARE, shareId, settings.grants());
-        tickets.invalidate(shareId, request.password() != null || Boolean.TRUE.equals(request.removePassword()));
+        tickets.invalidate(shareId, previous.expired(traffic.now()) || request.password() != null
+                || Boolean.TRUE.equals(request.removePassword()));
         events.publishEvent(new Changed(previous.token()));
-        return link(previous.token(), false).view(settings.grants());
+        return link(previous.token(), false).view(settings.grants(), traffic.now());
     }
 
     private Settings settings(DocFileEntity file, ShareRequest request, String oldHash) {
+        if (request.expiresAt() != null && !request.expiresAt().isAfter(traffic.now())) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "过期时间必须晚于当前时间");
+        }
         boolean remove = Boolean.TRUE.equals(request.removePassword());
         if (remove && request.password() != null) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "不能同时设置和移除分享密码");
@@ -98,7 +105,8 @@ public class DocFileShareService {
                 .param("file", fileId).query(ROW).list();
         var grants = audience.loadFor(FILE_SHARE, links.stream()
                 .filter(link -> link.members() == DocVisibility.RESTRICTED).map(Link::id).toList());
-        return links.stream().map(link -> link.view(grants.getOrDefault(link.id(), DocAudience.Grants.NONE))).toList();
+        LocalDateTime now = traffic.now();
+        return links.stream().map(link -> link.view(grants.getOrDefault(link.id(), DocAudience.Grants.NONE), now)).toList();
     }
 
     @Transactional
@@ -130,7 +138,9 @@ public class DocFileShareService {
         return jdbc.sql("""
                 SELECT s.id FROM doc_file_share s JOIN doc_file f ON f.id=s.file_id AND f.deleted=FALSE
                 WHERE s.token=:token AND s.version=:version
-                """).param("token", token).param("version", version).query(Long.class).optional().isPresent();
+                  AND (s.expires_at IS NULL OR s.expires_at>:now)
+                """).param("token", token).param("version", version).param("now", traffic.now())
+                .query(Long.class).optional().isPresent();
     }
 
     @Transactional(readOnly = true)
@@ -138,7 +148,7 @@ public class DocFileShareService {
         Link link = link(token, false);
         DocFileEntity file = file(link);
         Grant grant = authorize(link, reader, session);
-        return new Access(link.version(), link.members() != null, link.passwordHash() != null, grant.byMember(),
+        return new Access(link.version(), link.expiresAt(), link.members() != null, link.passwordHash() != null, grant.byMember(),
                 grant.allowed() ? new SharedFile(file.getTitle(), file.getFileName(), file.getSize(),
                         file.getDescription(), DocFileTickets.previewType(file.getFileName()), link.download()) : null);
     }
@@ -150,7 +160,7 @@ public class DocFileShareService {
         if (link.passwordHash() == null || !passwords.matches(password(password), link.passwordHash())) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "分享密码不正确");
         }
-        return tickets.passwordSession(link.fileId(), link.id());
+        return tickets.passwordSession(link.fileId(), link.id(), deadline(link));
     }
 
     @Transactional
@@ -159,7 +169,7 @@ public class DocFileShareService {
         traffic.requireReaderAllowance(reader, address);
         Grant grant = authorize(link, reader, session);
         if (!grant.allowed()) throw denied();
-        return tickets.preview(file(link), reader, link.id(), grant.sessionExpiry());
+        return tickets.preview(file(link), reader, link.id(), grant.expiresAtMs());
     }
 
     @Transactional
@@ -170,7 +180,7 @@ public class DocFileShareService {
         if (!grant.allowed()) throw denied();
         if (!link.download()) throw new BusinessException(ErrorCode.FORBIDDEN, "分享者未允许下载");
         DocFileEntity file = file(link);
-        DocFileTickets.Ticket ticket = tickets.download(file, reader, link.id(), grant.sessionExpiry());
+        DocFileTickets.Ticket ticket = tickets.download(file, reader, link.id(), grant.expiresAtMs());
         mapper.incrementDownloadCount(file.getId());
         return new DocFileService.Download("/api/v1/public/doc-files/downloads/" + ticket.token(),
                 Instant.ofEpochMilli(ticket.expiresAtMs()), file.getFileName(), file.getSize());
@@ -180,16 +190,24 @@ public class DocFileShareService {
         if (reader.authenticated() && link.members() != null) {
             DocAudience.Grants grants = link.members() == DocVisibility.RESTRICTED
                     ? audience.load(FILE_SHARE, link.id()) : DocAudience.Grants.NONE;
-            if (DocAudience.allows(link.members(), grants, reader)) return new Grant(true, null);
+            if (DocAudience.allows(link.members(), grants, reader)) return new Grant(true, deadline(link));
         }
-        return new Grant(false, link.passwordHash() == null ? null : tickets.sessionExpiry(link.id(), session));
+        Long expiry = link.passwordHash() == null ? null : tickets.sessionExpiry(link.id(), session);
+        return new Grant(false, expiry == null ? null : Math.min(expiry, deadline(link)));
+    }
+
+    // 已签发的两小时会话也受后来缩短的链接有效期限制。
+    private long deadline(Link link) {
+        return link.expiresAt() == null ? Long.MAX_VALUE : link.expiresAt().atZone(clock.getZone()).toInstant().toEpochMilli();
     }
 
     // 签发票据前先锁住链接，避免修改权限清理完旧票据后并发请求又按旧权限签发新票据。
     private Link link(String token, boolean lock) {
         if (!token.matches("[0-9A-HJKMNP-TV-Z]{26}")) throw unavailable();
-        return jdbc.sql("SELECT * FROM doc_file_share WHERE token=:token" + (lock ? " FOR UPDATE" : ""))
+        Link link = jdbc.sql("SELECT * FROM doc_file_share WHERE token=:token" + (lock ? " FOR UPDATE" : ""))
                 .param("token", token).query(ROW).optional().orElseThrow(DocFileShareService::unavailable);
+        if (link.expired(traffic.now())) throw unavailable();
+        return link;
     }
 
     private DocFileEntity file(Link link) {
@@ -207,7 +225,7 @@ public class DocFileShareService {
     }
 
     private static BusinessException unavailable() {
-        return new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "分享链接已撤销或文件不存在");
+        return new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "分享链接已过期、已撤销或文件不存在");
     }
 
     private static BusinessException conflict() {
@@ -222,30 +240,36 @@ public class DocFileShareService {
         String members = rs.getString("member_visibility");
         return new Link(rs.getLong("id"), rs.getString("token"), rs.getLong("file_id"),
                 members == null ? null : DocVisibility.valueOf(members), rs.getString("password_hash"),
-                rs.getBoolean("allow_download"), rs.getObject("created_at", LocalDateTime.class), rs.getInt("version"));
+                rs.getBoolean("allow_download"), rs.getObject("created_at", LocalDateTime.class), rs.getInt("version"),
+                rs.getObject("expires_at", LocalDateTime.class));
     };
 
     private record Link(long id, String token, long fileId, DocVisibility members, String passwordHash,
-                        boolean download, LocalDateTime createdAt, int version) {
-        Share view(DocAudience.Grants grants) {
+                        boolean download, LocalDateTime createdAt, int version, LocalDateTime expiresAt) {
+        boolean expired(LocalDateTime now) {
+            return expiresAt != null && !expiresAt.isAfter(now);
+        }
+
+        Share view(DocAudience.Grants grants, LocalDateTime now) {
             return new Share(id, token, members, grants.groupIds(), grants.userIds(), grants.excludedUserIds(),
-                    passwordHash != null, download, createdAt, version);
+                    passwordHash != null, download, createdAt, version, expiresAt, expired(now));
         }
     }
 
-    private record Grant(boolean byMember, Long sessionExpiry) {
-        boolean allowed() { return byMember || sessionExpiry != null; }
+    private record Grant(boolean byMember, Long expiresAtMs) {
+        boolean allowed() { return byMember || expiresAtMs != null; }
     }
 
     record Changed(String token) {}
     private record Settings(String members, String hash, boolean download, DocAudience.Grants grants) {}
     public record ShareRequest(DocVisibility memberVisibility, @Size(max = 50) Set<Long> groupIds,
                                Set<Long> userIds, Set<Long> excludedUserIds, @Size(max = 64) String password,
-                               Boolean removePassword, Boolean allowDownload, Integer version) {}
+                               Boolean removePassword, Boolean allowDownload, Integer version, LocalDateTime expiresAt) {}
     public record Share(long id, String token, DocVisibility memberVisibility, Set<Long> readerGroupIds,
                         Set<Long> readerUserIds, Set<Long> excludedUserIds, boolean hasPassword, boolean allowDownload,
-                        LocalDateTime createdAt, int version) {}
-    public record Access(int version, boolean membersEnabled, boolean hasPassword, boolean byMember, SharedFile file) {}
+                        LocalDateTime createdAt, int version, LocalDateTime expiresAt, boolean expired) {}
+    public record Access(int version, LocalDateTime expiresAt, boolean membersEnabled, boolean hasPassword,
+                         boolean byMember, SharedFile file) {}
     public record SharedFile(String title, String fileName, long size, String description, String previewType,
                              boolean allowDownload) {}
 }

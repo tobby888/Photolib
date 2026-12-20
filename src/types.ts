@@ -1093,6 +1093,8 @@ export interface DocFileShare {
   id: EntityId
   token: string
   version: number
+  expiresAt: string | null
+  expired: boolean
   memberVisibility: Exclude<DocVisibility, 'PUBLIC'> | null
   readerGroupIds: EntityId[]
   readerUserIds: EntityId[]
@@ -1109,6 +1111,7 @@ export interface DocFileTicket {
 
 export interface DocFileAccess {
   version: number
+  expiresAt: string | null
   membersEnabled: boolean
   hasPassword: boolean
   byMember: boolean

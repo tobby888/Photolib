@@ -7,7 +7,7 @@ import { useAuth } from '../auth'
 import { BrandGlyph, useBranding } from '../branding'
 import DocFilePreview from '../DocFilePreview'
 import { formatFileSize } from '../docAudience'
-import { fileSessionHeaders, readFileSession, startBrowserDownload, storeFileSession } from '../docFileShare'
+import { fileSessionHeaders, onShareExpiry, readFileSession, shareExpiryMs, startBrowserDownload, storeFileSession } from '../docFileShare'
 import { useLoad } from '../hooks'
 import SiteFooter from '../SiteFooter'
 import type { DocFileAccess, DocFileDownload, DocFileTicket } from '../types'
@@ -50,6 +50,12 @@ function SharedFile({ token }: { token: string }) {
   const version = access.loading || access.error ? undefined : data?.version
   const reload = access.reload
   const rejected = !!session && data?.checkedSession === session && !file
+  const expiresAt = data?.expiresAt
+  const expiryLabel = expiresAt && `有效至 ${expiresAt.replace('T', ' ').slice(0, 19)}（北京时间）`
+
+  useEffect(() => {
+    if (expiresAt) return onShareExpiry(shareExpiryMs(expiresAt), reload)
+  }, [expiresAt, reload])
 
   useEffect(() => {
     if (!version) return
@@ -132,6 +138,7 @@ function SharedFile({ token }: { token: string }) {
   if (!file) return <section className="doc-files-panel" style={{ maxWidth: 460, margin: '5vh auto' }}>
     <Space orientation="vertical" size={16} style={{ width: '100%' }}>
       <Typography.Title level={4} style={{ margin: 0 }}><LinkOutlined /> 查看分享文件</Typography.Title>
+      {expiryLabel && <Typography.Text type="secondary">{expiryLabel}</Typography.Text>}
       {data.membersEnabled && (user
         ? <Alert type="info" showIcon title="当前账号不在可查看范围内" />
         : <Button block icon={<LoginOutlined />} onClick={() => navigate('/login', { state: { from: location } })}>
@@ -139,7 +146,7 @@ function SharedFile({ token }: { token: string }) {
         </Button>)}
       {data.hasPassword && <Form layout="vertical" onFinish={unlock}>
         <Form.Item label={data.membersEnabled && !user ? '或输入分享密码' : '分享密码'}
-          help={error || '验证成功后，此浏览器会记住 2 小时。'} validateStatus={error ? 'error' : undefined}>
+          help={error || '验证成功后，此浏览器最多记住 2 小时。'} validateStatus={error ? 'error' : undefined}>
           <Input.Password placeholder="请输入分享密码" aria-label="分享密码" value={password} maxLength={64} autoComplete="off"
             onChange={event => { setPassword(event.target.value); setError('') }} />
         </Form.Item>
@@ -154,6 +161,7 @@ function SharedFile({ token }: { token: string }) {
       <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
         <Typography.Title level={4} style={{ margin: 0 }}>{file.title}</Typography.Title>
         <Typography.Text type="secondary">{file.fileName} · {formatFileSize(file.size)}</Typography.Text>
+        {expiryLabel && <div><Typography.Text type="secondary">{expiryLabel}</Typography.Text></div>}
       </div>
       {file.allowDownload
         ? <Button type="primary" icon={<DownloadOutlined />} loading={busy} onClick={() => void download()}>下载文件</Button>

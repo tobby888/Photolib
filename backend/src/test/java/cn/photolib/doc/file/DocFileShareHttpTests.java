@@ -6,11 +6,15 @@ import cn.photolib.auth.TokenSupport;
 import cn.photolib.doc.model.DocVisibility;
 import cn.photolib.permission.DataScope;
 import cn.photolib.permission.PermissionCode;
+import cn.photolib.storage.consistency.MutableClock;
 import cn.photolib.user.model.UserRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -22,8 +26,8 @@ import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.time.Clock;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -52,12 +56,20 @@ class DocFileShareHttpTests {
     @Autowired private DocFileService files;
     @Autowired private DocFileMapper mapper;
     @Autowired private JdbcClient jdbc;
-    @Autowired private Clock clock;
+    @Autowired private MutableClock clock;
     @MockitoBean private AuthService auth;
     private MockMvc mvc;
     private AuthenticatedUser owner;
     private DocFileService.FileView file;
     private String shares;
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class Time {
+        @Bean @Primary
+        MutableClock fileShareClock() {
+            return new MutableClock(LocalDateTime.of(2026, 12, 20, 20, 0));
+        }
+    }
 
     @BeforeEach
     void setUp() throws Exception {
@@ -211,6 +223,71 @@ class DocFileShareHttpTests {
                 .param("now", clock.millis()).param("file", file.id()).update();
         mvc.perform(post(path + "/preview").header(SESSION, token)).andExpect(status().isForbidden());
         mvc.perform(get(path).header(SESSION, token)).andExpect(jsonPath("$.data.file").doesNotExist());
+    }
+
+    @Test
+    void expiryClosesBothAccessPathsAndPreviouslyIssuedStreamsAtTheExactDeadline() throws Exception {
+        LocalDateTime end = clock.localNow().plusSeconds(45);
+        long deadline = clock.millis() + 45_000;
+        JsonNode share = create("""
+                {"memberVisibility":"MEMBERS","password":"not-public","allowDownload":true,"expiresAt":"%s"}
+                """.formatted(end));
+        String path = PUBLIC + share.path("token").asString();
+        assertThat(share.path("expired").asBoolean()).isFalse();
+        assertThat(share.path("expiresAt").asString()).isEqualTo(end.toString());
+        JsonNode proof = ok(json(path + "/session", PASSWORD));
+        assertThat(proof.path("expiresAtMs").asLong()).isEqualTo(deadline);
+        String session = proof.path("token").asString();
+        JsonNode preview = ok(post(path + "/preview").header("Authorization", "Bearer named"));
+        assertThat(preview.path("expiresAtMs").asLong()).isEqualTo(deadline);
+        String stream = PREVIEWS + preview.path("token").asString();
+        String download = ok(post(path + "/download").header(SESSION, session)).path("downloadUrl").asString();
+        clock.advance(Duration.ofMillis(44_999));
+        mvc.perform(get(stream)).andExpect(status().isOk());
+        mvc.perform(get(download)).andExpect(status().isOk());
+        clock.advance(Duration.ofMillis(1));
+        mvc.perform(get(path).header(SESSION, session)).andExpect(status().isNotFound());
+        mvc.perform(json(path + "/session", PASSWORD)).andExpect(status().isNotFound());
+        for (String action : List.of("/preview", "/download")) {
+            mvc.perform(post(path + action).header(SESSION, session)).andExpect(status().isNotFound());
+            mvc.perform(post(path + action).header("Authorization", "Bearer named")).andExpect(status().isNotFound());
+        }
+        for (String url : List.of(stream, download)) {
+            mvc.perform(get(url).header("Range", "bytes=2-5")).andExpect(status().isNotFound());
+            mvc.perform(head(url)).andExpect(status().isNotFound());
+        }
+        mvc.perform(get(shares).header("Authorization", "Bearer owner"))
+                .andExpect(jsonPath("$.data[0].expired").value(true));
+        JsonNode reopened = ok(putShare(shares + "/" + share.path("id").asLong(),
+                "{\"version\":1,\"memberVisibility\":\"MEMBERS\",\"expiresAt\":null}", "owner"));
+        assertThat(reopened.path("token")).isEqualTo(share.path("token"));
+        assertThat(reopened.path("expiresAt").isNull()).isTrue();
+        mvc.perform(post(path + "/preview").header("Authorization", "Bearer named")).andExpect(status().isOk());
+        mvc.perform(get(stream)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void customExpiryCanShortenAndRenewAnExistingPermanentLinkWithoutRevivingOldProofs() throws Exception {
+        JsonNode share = create(PASSWORD);
+        String edit = shares + "/" + share.path("id").asLong();
+        String path = PUBLIC + share.path("token").asString();
+        String session = ok(json(path + "/session", PASSWORD)).path("token").asString();
+        for (LocalDateTime invalid : List.of(clock.localNow().minusDays(1), clock.localNow())) {
+            String body = "{\"password\":\"not-public\",\"expiresAt\":\"" + invalid + "\",\"version\":1}";
+            mvc.perform(json(shares, body).header("Authorization", "Bearer owner")).andExpect(status().isBadRequest());
+            mvc.perform(putShare(edit, body, "owner")).andExpect(status().isBadRequest());
+        }
+        JsonNode changed = ok(putShare(edit, "{\"version\":1,\"expiresAt\":\"" + clock.localNow().plusMinutes(1) + "\"}", "owner"));
+        assertThat(changed.path("token")).isEqualTo(share.path("token"));
+        JsonNode ticket = ok(post(path + "/preview").header(SESSION, session));
+        assertThat(ticket.path("expiresAtMs").asLong()).isEqualTo(clock.millis() + 60_000);
+        clock.advance(Duration.ofMinutes(1));
+        mvc.perform(get(path).header(SESSION, session)).andExpect(status().isNotFound());
+        JsonNode renewed = ok(putShare(edit, "{\"version\":2,\"expiresAt\":\"" + clock.localNow().plusDays(1) + "\"}", "owner"));
+        assertThat(renewed.path("token")).isEqualTo(share.path("token"));
+        mvc.perform(post(path + "/preview").header(SESSION, session)).andExpect(status().isForbidden());
+        assertThat(ok(json(path + "/session", PASSWORD)).path("expiresAtMs").asLong())
+                .isEqualTo(clock.millis() + Duration.ofHours(2).toMillis());
     }
 
     @Test

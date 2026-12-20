@@ -2596,21 +2596,23 @@ type DocVisibility = 'PUBLIC' | 'MEMBERS'   // PUBLIC=未登录可读，MEMBERS=
 | GET / HEAD | `/public/doc-files/previews/{ticket}` | 用预览票据取内联内容，支持单段 Range 请求 |
 | POST | `/public/doc-files/{publicId}/download` | 返回短期附件下载地址 `downloadUrl` |
 | GET / POST | `/doc-files/{id}/shares` | 列出或创建本文件的分享链接。需要 `FILE_UPLOAD`，他人文件另需 `FILE_MANAGE` |
-| PUT | `/doc-files/{id}/shares/{shareId}` | 沿用创建权限，更新指定链接的访问设置，返回同一链接及新版本号 |
+| PUT | `/doc-files/{id}/shares/{shareId}` | 沿用创建权限，更新指定链接的访问设置及有效期，返回同一链接及新版本号 |
 | DELETE | `/doc-files/{id}/shares/{shareId}` | 沿用创建权限。撤销后，密码会话、预览和下载票据同时失效 |
-| GET | `/public/doc-file-shares/{token}` | 返回 `{version, membersEnabled, hasPassword, byMember, file}`。未验证时 `file` 为空 |
+| GET | `/public/doc-file-shares/{token}` | 返回 `{version, expiresAt, membersEnabled, hasPassword, byMember, file}`。未验证时 `file` 为空。已过期返回 404 |
 | GET | `/public/doc-file-shares/{token}/changes?version=…` | 等待权限变更或链接撤销。返回 `true` 时重新获取分享信息并鉴权，25 秒无变化返回 `false`，可继续等待 |
-| POST | `/public/doc-file-shares/{token}/session` | 提交 `{"password":"…"}`，验证后返回两小时的 `{token, expiresAtMs}` |
+| POST | `/public/doc-file-shares/{token}/session` | 提交 `{"password":"…"}`，验证后返回最长两小时的 `{token, expiresAtMs}` |
 | POST | `/public/doc-file-shares/{token}/preview` | 重新校验分享授权，签发预览票据 |
 | POST | `/public/doc-file-shares/{token}/download` | 重新校验分享授权和下载开关，允许时签发附件下载地址 |
 | GET / HEAD | `/public/doc-files/downloads/{ticket}` | 使用分享下载票据下载附件，支持单段 Range 请求 |
 
-创建和编辑时可传 `memberVisibility`（`MEMBERS`、`RESTRICTED` 或 `null`）、`groupIds`、`userIds`、`excludedUserIds`、`password` 和 `allowDownload`。
+创建和编辑时可传 `memberVisibility`（`MEMBERS`、`RESTRICTED` 或 `null`）、`groupIds`、`userIds`、`excludedUserIds`、`password`、`allowDownload` 和 `expiresAt`。
 
 - `MEMBERS` 允许所有登录成员，包括将来新增的账号。`RESTRICTED` 至少指定一个权限组或账号。`null` 关闭账号验证。
 - 「指定成员」从 `GET /doc-audience` 取得启用账号。按姓名、账号或权限组筛选后，可批量勾选或取消筛选结果，其他勾选保持不变。单独勾选和全选当前账号按 `userIds` 保存。
 - 整组授权按 `groupIds` 保存，成员变动随组生效。取消勾选组内的某个账号时，将其加入 `excludedUserIds`。排除项优先于组授权，同一账号不能同时列在单独授权与排除名单中。
 - 成员验证与密码至少启用一项，同时启用时任选一种验证。被排除的账号仍可凭密码查看。密码长度为 6 至 64 个字符，UTF-8 编码不超过 72 字节。不可预览的文件强制允许下载。
+- `expiresAt` 是北京时间（如 `2027-06-01T18:00:00`），必须晚于当前时间。新链接默认永久有效，升级前的链接保持永久有效。编辑时提交完整有效期，传 `null` 改为永久有效。管理列表返回 `expiresAt` 和 `expired`，已过期的链接仍可修改有效期或撤销。
+- 到达截止时间后，成员和密码都不能再访问，已签发的预览、下载地址也不能再读取文件或请求分段。延长已过期链接的有效期不改变地址，原有密码会话不会恢复。
 
 编辑时提交完整成员范围、下载开关及列表中该链接的 `version`。列表用 `readerGroupIds`、`readerUserIds`、`excludedUserIds` 回显名单，用 `hasPassword` 表示是否已设密码。省略 `password` 或传 `null` 保留原密码，传新密码可替换，传 `removePassword: true` 可移除。更换和移除密码都会使旧密码会话失效。保存成功后版本递增，提交过时版本返回 409，需要重新读取再编辑。
 

@@ -1,11 +1,11 @@
 import { CopyOutlined, EditOutlined, LinkOutlined, PlusOutlined } from '@ant-design/icons'
-import { Alert, App, Button, Checkbox, Divider, Input, Modal, Popconfirm, Segmented, Skeleton, Space, Tag, Typography } from 'antd'
+import { Alert, App, Button, Checkbox, DatePicker, Divider, Input, Modal, Popconfirm, Segmented, Skeleton, Space, Tag, Typography } from 'antd'
 import dayjs from 'dayjs'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api, ApiError } from './api'
 import DocFileShareAccounts from './DocFileShareAccounts'
 import { audienceOf, describeAudience, normalizeAudienceOptions } from './docAudience'
-import { sharePassword, shareSelection, type ShareSelection } from './docFileShare'
+import { onShareExpiry, shareExpiryError, shareExpiryMs, sharePassword, shareSelection, type ShareSelection } from './docFileShare'
 import { useLoad } from './hooks'
 import type { DocFile, DocFileShare } from './types'
 
@@ -19,9 +19,20 @@ export default function DocFileShareModal({ file, onClose }: { file: DocFile; on
   const [usePassword, setUsePassword] = useState(false)
   const [password, setPassword] = useState('')
   const [download, setDownload] = useState(!file.previewType)
+  // null 表示永久，空串表示已经选择自定义但还没有填时间。
+  const [expiresAt, setExpiresAt] = useState<string | null>(null)
+  const [now, setNow] = useState(Date.now)
   const [saving, setSaving] = useState(false)
   const [editing, setEditing] = useState<DocFileShare | null>(null)
   const [saved, setSaved] = useState<DocFileShare | null>(null)
+  const nextExpiry = [expiresAt, saved?.expiresAt, ...links.data.map(link => link.expiresAt)]
+    .reduce((next, value) => {
+      const deadline = value ? shareExpiryMs(value) : 0
+      return deadline > now ? Math.min(next, deadline) : next
+    }, Infinity)
+  useEffect(() => {
+    if (Number.isFinite(nextExpiry)) return onShareExpiry(nextExpiry, () => setNow(Date.now()))
+  }, [nextExpiry])
   const restricted = members && scope === 'RESTRICTED'
   const names = useLoad(async () => normalizeAudienceOptions(await api({ url: '/doc-audience' })), null, [])
   const original = audienceOf(file)
@@ -35,7 +46,8 @@ export default function DocFileShareModal({ file, onClose }: { file: DocFile; on
   const missing = restricted && names.data
     ? [...audience.userIds, ...audience.excludedUserIds].filter(id => !active(id)).length : 0
   const passwordChange = sharePassword(usePassword, password, !!editing?.hasPassword)
-  const invalid = (!members && !usePassword) || !passwordChange || missing > 0
+  const expiryError = shareExpiryError(expiresAt, now)
+  const invalid = (!members && !usePassword) || !passwordChange || missing > 0 || !!expiryError
     || (restricted && (names.loading || !!names.error || (!audience.groupIds.length && !audience.userIds.length)))
 
   const edit = (share: DocFileShare | null) => {
@@ -47,6 +59,7 @@ export default function DocFileShareModal({ file, onClose }: { file: DocFile; on
     setUsePassword(!!share?.hasPassword)
     setPassword('')
     setDownload(!file.previewType || !!share?.allowDownload)
+    setExpiresAt(share?.expiresAt ?? null)
   }
 
   const save = async () => {
@@ -56,7 +69,7 @@ export default function DocFileShareModal({ file, onClose }: { file: DocFile; on
       const share = await api<DocFileShare>({
         method: editing ? 'PUT' : 'POST', url: editing ? `${path}/${editing.id}` : path,
         data: {
-          version: editing?.version, memberVisibility: members ? scope : null,
+          version: editing?.version, memberVisibility: members ? scope : null, expiresAt,
           ...(restricted ? audience : {}), ...passwordChange, allowDownload: !file.previewType || download,
         },
       })
@@ -89,9 +102,13 @@ export default function DocFileShareModal({ file, onClose }: { file: DocFile; on
   const linkUrl = (share: DocFileShare) => `${window.location.origin}/#/docs/files/share/${share.token}`
   const linkRow = (share: DocFileShare) => {
     const url = linkUrl(share)
+    const expired = share.expired || (share.expiresAt && shareExpiryMs(share.expiresAt) <= now)
     return <div key={share.id}>
       <Space wrap size={6} style={{ marginBottom: 6 }}>
         <Typography.Text type="secondary">{dayjs(share.createdAt).format('YYYY-MM-DD HH:mm')}</Typography.Text>
+        <Tag color={expired ? 'red' : undefined} style={{ whiteSpace: 'normal' }}>
+          {share.expiresAt ? `${expired ? '已过期' : '有效至'} ${dayjs(share.expiresAt).format('YYYY-MM-DD HH:mm:ss')}（北京时间）` : '永久有效'}
+        </Tag>
         {share.memberVisibility && <Tag style={{ whiteSpace: 'normal' }}>
           {describeAudience(audienceOf({ ...share, visibility: share.memberVisibility }), names.data)}
         </Tag>}
@@ -157,13 +174,32 @@ export default function DocFileShareModal({ file, onClose }: { file: DocFile; on
             placeholder={editing?.hasPassword ? '留空保留原密码，输入新密码可更换' : '设置分享密码（6 至 64 个字符）'}
             onChange={event => setPassword(event.target.value)} />
           <Typography.Text type={!passwordChange && password ? 'danger' : 'secondary'}>
-            {!passwordChange && password ? '密码需为 6 至 64 个字符，最多 72 字节' : '知道密码即可查看，包括未勾选的账号。验证后在此浏览器记住 2 小时。'}
+            {!passwordChange && password ? '密码需为 6 至 64 个字符，最多 72 字节' : '知道密码即可查看，包括未勾选的账号。验证后在此浏览器最多记住 2 小时。'}
           </Typography.Text>
         </div>}
         {editing?.hasPassword && (!usePassword || !!password) && <Typography.Text type="secondary">
           保存后，旧密码和已缓存的密码凭证将立即失效。
         </Typography.Text>}
         {!members && !usePassword && <Typography.Text type="danger">请至少选择一种验证方式</Typography.Text>}
+        <div>
+          <Space wrap>
+            <Typography.Text strong>有效期</Typography.Text>
+            <Segmented aria-label="分享有效期" disabled={saving} value={expiresAt === null ? 'permanent' : 'custom'}
+              onChange={mode => setExpiresAt(mode === 'permanent' ? null : '')}
+              options={[{ value: 'permanent', label: '永久有效' }, { value: 'custom', label: '自定义过期时间' }]} />
+            {expiresAt !== null && <>
+              <DatePicker showTime showNow={false} format="YYYY-MM-DD HH:mm:ss" aria-label="分享过期时间"
+                placeholder="选择日期和时间" disabled={saving} value={expiresAt ? dayjs(expiresAt) : null}
+                disabledDate={date => shareExpiryMs(date.format('YYYY-MM-DD') + 'T23:59:59.999') < Date.now()}
+                status={expiresAt && expiryError ? 'error' : undefined}
+                onChange={date => setExpiresAt(date?.format('YYYY-MM-DDTHH:mm:ss') ?? '')} />
+              <Typography.Text type="secondary">北京时间</Typography.Text>
+            </>}
+          </Space>
+          {expiryError && <div><Typography.Text type={expiresAt ? 'danger' : 'secondary'}>
+            {editing?.expired && expiresAt === editing.expiresAt ? '链接已过期，请选择新的过期时间或改为永久有效。' : expiryError}
+          </Typography.Text></div>}
+        </div>
         <div>
           <Checkbox checked={download} disabled={saving || !file.previewType} onChange={event => setDownload(event.target.checked)}>允许下载</Checkbox>
           {!file.previewType && <Typography.Text type="secondary">此格式不支持预览，必须允许下载。</Typography.Text>}

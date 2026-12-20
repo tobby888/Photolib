@@ -25,6 +25,36 @@ export function sharePassword(enabled: boolean, input: string, hasPassword: bool
   return { password, removePassword: false }
 }
 
+// 接口时间为北京时间，不随访问者的浏览器时区变化。
+export function shareExpiryMs(expiresAt: string) {
+  return Date.parse(`${expiresAt}+08:00`)
+}
+
+export function shareExpiryError(expiresAt: string | null, now = Date.now()) {
+  if (expiresAt === null) return null
+  if (!expiresAt) return '请选择过期时间'
+  return shareExpiryMs(expiresAt) > now ? null : '过期时间必须晚于当前时间'
+}
+
+// 浏览器的单次定时器最长约 24.8 天。长有效期分段等待，标签页恢复时也重新核对。
+export function onShareExpiry(deadline: number, expire: () => void) {
+  let timer: number
+  const check = () => {
+    window.clearTimeout(timer)
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) {
+      document.removeEventListener('visibilitychange', check)
+      expire()
+    } else timer = window.setTimeout(check, Math.min(remaining, 2_147_483_647))
+  }
+  document.addEventListener('visibilitychange', check)
+  check()
+  return () => {
+    window.clearTimeout(timer)
+    document.removeEventListener('visibilitychange', check)
+  }
+}
+
 export function filterShareUsers(users: ShareUser[], keyword: string, groups: string[]) {
   const needle = keyword.trim().toLowerCase()
   return users.filter(user =>
