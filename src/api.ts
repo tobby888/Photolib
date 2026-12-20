@@ -32,8 +32,10 @@ export const http = axios.create({
   timeout: 20000,
 })
 
+const accessToken = () => localStorage.getItem('photolib_access_token')
+
 http.interceptors.request.use((config) => {
-  const token = localStorage.getItem('photolib_access_token')
+  const token = accessToken()
   if (token) config.headers.Authorization = `Bearer ${token}`
   return config
 })
@@ -169,6 +171,42 @@ export async function api<T>(config: AxiosRequestConfig): Promise<T> {
     throw new ApiError('服务器返回的数据无法识别，请重试', 'INVALID_RESPONSE', response.status)
   }
   return response.data?.data as T
+}
+
+/**
+ * 文件库和文件分享允许匿名访问。令牌过期时，列表可能只返回公开内容，
+ * 签票则可能返回 403，两者都不会触发通常的 401 续期。
+ * 只在这些情况下通过 /auth/me 核实身份，沿用 http 的续期流程。
+ * 令牌确实换过才重试一次，避免把真正的权限拒绝或已成功的签票重复提交。
+ */
+export async function fileReaderApi<T>(config: AxiosRequestConfig, mayBeAnonymous?: (data: T) => boolean): Promise<T> {
+  const token = accessToken()
+  if (!token) return api<T>(config)
+
+  const renewed = async () => {
+    if (config.signal?.aborted) return false
+    if (accessToken() === token) {
+      try {
+        await (refreshing ?? api<User>({ url: '/auth/me', signal: config.signal }))
+      } catch {
+        // 无法恢复会话时保留原来的公开结果或拒绝原因。
+        return false
+      }
+    }
+    const current = accessToken()
+    return !!current && current !== token && !config.signal?.aborted
+  }
+
+  let data: T
+  try {
+    data = await api<T>(config)
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 403 && reason.code === 'FORBIDDEN' && await renewed()) {
+      return api<T>(config)
+    }
+    throw reason
+  }
+  return mayBeAnonymous?.(data) && await renewed() ? api<T>(config) : data
 }
 
 /**
