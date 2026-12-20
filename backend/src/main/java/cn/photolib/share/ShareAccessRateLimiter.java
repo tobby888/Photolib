@@ -70,6 +70,8 @@ public class ShareAccessRateLimiter {
         PASSWORD(30, 10, Duration.ofMinutes(10)),
         /** 浏览图片列表。一条链接可能同时有一整个编辑部在看，额度给得宽。 */
         BROWSE(1_200, 240, Duration.ofMinutes(10)),
+        /** 文件分享页等待权限更新，长轮询超时后重新核对版本。 */
+        FILE_CHANGES(6_000, 240, Duration.ofMinutes(10)),
         /** 单张下载地址签发。每次都是一次真实的对象存储读取和账单。 */
         DOWNLOAD(600, 120, Duration.ofMinutes(10)),
         /** 打包下载：一次最多 200 张，成本远高于单张。 */

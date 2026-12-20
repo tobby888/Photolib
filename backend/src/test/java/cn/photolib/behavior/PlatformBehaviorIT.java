@@ -47,8 +47,16 @@ class PlatformBehaviorIT {
         Api.Response preview = api.fetch(stream);
         assertThat(preview.header("Content-Type")).startsWith("application/pdf");
         assertThat(preview.text()).isEqualTo("%PDF-1.4");
-        api.ok("DELETE", shares + "/" + link.path("id").asString(), admin, null);
+        String manage = shares + "/" + link.path("id").asString();
+        JsonNode changed = api.put(manage, admin, body("memberVisibility", "MEMBERS", "allowDownload", true,
+                "version", link.path("version").asInt()));
+        assertThat(changed.path("token").asString()).isEqualTo(link.path("token").asString());
+        assertThat(api.get(path + "/changes?version=1", null).asBoolean()).isTrue();
         assertThat(api.fetch(stream).status()).isEqualTo(404);
+        String download = api.post(path + "/download", admin, null).path("downloadUrl").asString();
+        assertThat(api.fetch(download).text()).isEqualTo("%PDF-1.4");
+        api.ok("DELETE", manage, admin, null);
+        assertThat(api.fetch(download).status()).isEqualTo(404);
     }
 
     @Test

@@ -246,7 +246,7 @@ public class DocFileService {
         return file;
     }
 
-    Download issueDownload(DocFileEntity file, DocReader reader) {
+    private Download issueDownload(DocFileEntity file, DocReader reader) {
         traffic.recordDownload(reader, file.getSize());
         mapper.incrementDownloadCount(file.getId());
         ObjectStorageService.SignedUrl signed = storage.presignGet(file.getObjectKey(), file.getFileName(),

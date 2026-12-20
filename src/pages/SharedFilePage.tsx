@@ -2,7 +2,7 @@ import { DownloadOutlined, LinkOutlined, LoginOutlined } from '@ant-design/icons
 import { Alert, App, Button, Form, Input, Skeleton, Space, Tag, Typography } from 'antd'
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
-import { api, ApiError } from '../api'
+import { api, ApiError, http } from '../api'
 import { useAuth } from '../auth'
 import { BrandGlyph, useBranding } from '../branding'
 import DocFilePreview from '../DocFilePreview'
@@ -41,10 +41,39 @@ function SharedFile({ token }: { token: string }) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const access = useLoad(() => api<DocFileAccess>({ url: path, headers: fileSessionHeaders(session) }),
-    null as DocFileAccess | null, [session, sessionVerified])
+  const access = useLoad(async () => ({
+    ...await api<DocFileAccess>({ url: path, headers: fileSessionHeaders(session) }),
+    checkedSession: session,
+  }), null, [session, sessionVerified])
   const data = access.data
   const file = data?.file
+  const version = access.loading || access.error ? undefined : data?.version
+  const reload = access.reload
+  const rejected = !!session && data?.checkedSession === session && !file
+
+  useEffect(() => {
+    if (!version) return
+    const controller = new AbortController()
+    let timer: number
+    // 收到权限变更后重新鉴权，已失效的预览票据不能继续使用。
+    const watch = async () => {
+      try {
+        const changed = await api<boolean>({
+          url: `${path}/changes`, params: { version }, signal: controller.signal, timeout: 35_000,
+        })
+        if (controller.signal.aborted) return
+        if (changed) void reload()
+        else timer = window.setTimeout(watch, 0)
+      } catch {
+        if (!controller.signal.aborted) timer = window.setTimeout(watch, 3000)
+      }
+    }
+    void watch()
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [path, version, reload])
 
   useEffect(() => {
     if (!session || data?.byMember) return
@@ -57,11 +86,11 @@ function SharedFile({ token }: { token: string }) {
       }
       storeFileSession(token, null)
       setSession(null)
-      setError('验证已过期，请重新输入分享密码')
+      setError('验证已失效，请重新输入分享密码')
     }
-    const timer = window.setTimeout(expire, Math.max(0, session.expiresAtMs - Date.now()))
+    const timer = window.setTimeout(expire, rejected ? 0 : Math.max(0, session.expiresAtMs - Date.now()))
     return () => window.clearTimeout(timer)
-  }, [session, token, data?.byMember])
+  }, [session, token, data?.byMember, rejected])
 
   const unlock = async () => {
     if (busy || !password.trim()) return
@@ -87,7 +116,7 @@ function SharedFile({ token }: { token: string }) {
       const signed = await api<DocFileDownload>({
         method: 'POST', url: `${path}/download`, headers: fileSessionHeaders(session),
       })
-      startBrowserDownload(signed.downloadUrl)
+      startBrowserDownload(new URL(signed.downloadUrl, new URL(http.getUri(), window.location.href)).href)
     } catch (reason) {
       message.error((reason as Error).message)
       if (reason instanceof ApiError && [403, 404].includes(reason.status ?? 0)) void access.reload()
@@ -132,7 +161,7 @@ function SharedFile({ token }: { token: string }) {
     </div>
     {file.description && <Typography.Paragraph>{file.description}</Typography.Paragraph>}
     {file.previewType
-      ? <DocFilePreview path={path} file={file} session={data.byMember ? null : session} allowDownload={file.allowDownload} />
+      ? <DocFilePreview key={data.version} path={path} file={file} session={data.byMember ? null : session} allowDownload={file.allowDownload} />
       : <Typography.Text type="secondary">此格式不支持在线预览，请下载后打开。</Typography.Text>}
   </section>
 }

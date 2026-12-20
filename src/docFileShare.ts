@@ -1,4 +1,4 @@
-import type { DocAudienceOptions, DocFileTicket } from './types'
+import type { DocAudienceOptions, DocFileShare, DocFileTicket } from './types'
 
 type ShareUser = DocAudienceOptions['users'][number]
 
@@ -6,6 +6,23 @@ export interface ShareSelection {
   groupIds: string[]
   userIds: string[]
   excludedUserIds: string[]
+}
+
+export function shareSelection(share: DocFileShare): ShareSelection {
+  return {
+    groupIds: share.readerGroupIds.map(String),
+    userIds: share.readerUserIds.map(String),
+    excludedUserIds: share.readerGroupIds.length ? share.excludedUserIds.map(String) : [],
+  }
+}
+
+// 已有密码不回填。留空保留原密码，只有取消勾选才移除。
+export function sharePassword(enabled: boolean, input: string, hasPassword: boolean) {
+  if (!enabled) return { password: null, removePassword: hasPassword }
+  if (hasPassword && !input) return { password: null, removePassword: false }
+  const password = input.trim()
+  if (password.length < 6 || password.length > 64 || new TextEncoder().encode(password).length > 72) return null
+  return { password, removePassword: false }
 }
 
 export function filterShareUsers(users: ShareUser[], keyword: string, groups: string[]) {

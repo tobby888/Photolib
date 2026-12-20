@@ -96,12 +96,26 @@ public class DocFileController {
     @PreAuthorize("hasAuthority('FILE_UPLOAD')")
     @PostMapping("/{id}/shares")
     ApiResponse<DocFileShareService.Share> share(@PathVariable long id,
-                                                @Valid @RequestBody DocFileShareService.CreateRequest request,
+                                                @Valid @RequestBody DocFileShareService.ShareRequest request,
                                                 @AuthenticationPrincipal AuthenticatedUser user,
                                                 HttpServletRequest http) {
         var share = shares.create(id, request, DocReader.of(user));
         http.setAttribute(AuditInterceptor.DETAIL_ATTRIBUTE, Map.of(
                 "shareId", share.id(), "allowDownload", share.allowDownload()));
+        return ApiResponse.ok(share);
+    }
+
+    @AuditAction("修改文件分享权限")
+    @PreAuthorize("hasAuthority('FILE_UPLOAD')")
+    @PutMapping("/{id}/shares/{shareId}")
+    ApiResponse<DocFileShareService.Share> updateShare(@PathVariable long id, @PathVariable long shareId,
+            @Valid @RequestBody DocFileShareService.ShareRequest request,
+            @AuthenticationPrincipal AuthenticatedUser user, HttpServletRequest http) {
+        var share = shares.update(id, shareId, request, DocReader.of(user));
+        http.setAttribute(AuditInterceptor.DETAIL_ATTRIBUTE, Map.of(
+                "shareId", share.id(), "version", share.version(), "allowDownload", share.allowDownload(),
+                "hasPassword", share.hasPassword(), "readerGroups", share.readerGroupIds().size(),
+                "readerUsers", share.readerUserIds().size(), "excludedUsers", share.excludedUserIds().size()));
         return ApiResponse.ok(share);
     }
 

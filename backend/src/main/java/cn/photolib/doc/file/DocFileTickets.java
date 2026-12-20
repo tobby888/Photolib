@@ -51,9 +51,22 @@ public class DocFileTickets {
         if (previewType(file.getFileName()) == null) {
             throw new BusinessException(ErrorCode.UNSUPPORTED_FILE_TYPE, "此文件不支持在线预览");
         }
+        return contentTicket("PREVIEW", file, reader, shareId, sessionExpiry);
+    }
+
+    Ticket download(DocFileEntity file, DocReader reader, long shareId, Long sessionExpiry) {
+        return contentTicket("DOWNLOAD", file, reader, shareId, sessionExpiry);
+    }
+
+    private Ticket contentTicket(String purpose, DocFileEntity file, DocReader reader, Long shareId, Long sessionExpiry) {
         traffic.recordDownload(reader, file.getSize());
         long expiry = clock.millis() + 1000 * limits.value(UploadLimit.FILE_DOWNLOAD_LINK_TTL_SECONDS);
-        return issue("PREVIEW", file.getId(), shareId, sessionExpiry == null ? expiry : Math.min(expiry, sessionExpiry));
+        return issue(purpose, file.getId(), shareId, sessionExpiry == null ? expiry : Math.min(expiry, sessionExpiry));
+    }
+
+    void invalidate(long shareId, boolean includePassword) {
+        jdbc.sql("DELETE FROM doc_file_ticket WHERE share_id=:id AND (purpose<>'PASSWORD' OR :reset)")
+                .param("id", shareId).param("reset", includePassword).update();
     }
 
     private Ticket issue(String purpose, long fileId, Long shareId, long expiry) {
@@ -66,16 +79,17 @@ public class DocFileTickets {
         return new Ticket(token, expiry);
     }
 
-    Content resolvePreview(String token) {
+    Content resolve(String token, boolean download) {
         return jdbc.sql("""
                 SELECT f.object_key, f.file_name, f.size FROM doc_file_ticket t
                 JOIN doc_file f ON f.id=t.file_id AND f.deleted=FALSE
-                WHERE t.token_hash=:hash AND t.purpose='PREVIEW' AND t.expires_at_ms>:now
+                WHERE t.token_hash=:hash AND t.purpose=:purpose AND t.expires_at_ms>:now
                 """).param("hash", TokenSupport.hash(token)).param("now", clock.millis())
-                .query((rs, row) -> new Content(rs.getString(1), previewType(rs.getString(2)), rs.getLong(3)))
-                .optional().orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "文件不存在或预览已过期"));
+                .param("purpose", download ? "DOWNLOAD" : "PREVIEW")
+                .query((rs, row) -> new Content(rs.getString(1), rs.getString(2), rs.getLong(3)))
+                .optional().orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "文件不存在或访问凭证已失效"));
     }
 
     public record Ticket(String token, long expiresAtMs) {}
-    record Content(String objectKey, String contentType, long size) {}
+    record Content(String objectKey, String fileName, long size) {}
 }

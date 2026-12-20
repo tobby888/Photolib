@@ -24,6 +24,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -145,6 +146,16 @@ class DocFileShareHttpTests {
         String path = PUBLIC + share.path("token").asString();
         mvc.perform(get(path).header("Authorization", "Bearer last")).andExpect(jsonPath("$.data.byMember").value(true));
         mvc.perform(get(path).header("Authorization", "Bearer other")).andExpect(jsonPath("$.data.file").doesNotExist());
+        String edit = shares + "/" + share.path("id").asLong();
+        jdbc.sql("UPDATE app_user SET enabled=FALSE WHERE id=:id").param("id", ids.getFirst()).update();
+        String stale = JSON.writeValueAsString(Map.of("version", 1, "memberVisibility", "RESTRICTED", "userIds", ids));
+        mvc.perform(putShare(edit, stale, "owner")).andExpect(status().isBadRequest());
+        List<Long> active = new ArrayList<>(ids.subList(1, ids.size()));
+        active.add(9982L);
+        JsonNode updated = ok(putShare(edit, JSON.writeValueAsString(Map.of(
+                "version", 1, "memberVisibility", "RESTRICTED", "userIds", active)), "owner"));
+        assertThat(updated.path("readerUserIds").size()).isEqualTo(active.size());
+        mvc.perform(get(path).header("Authorization", "Bearer other")).andExpect(jsonPath("$.data.byMember").value(true));
     }
 
     @Test
@@ -203,11 +214,103 @@ class DocFileShareHttpTests {
     }
 
     @Test
+    void editKeepsTheUrlAndReplacesGrantsAndOutstandingFileTicketsForOnlyThisLink() throws Exception {
+        JsonNode share = create("""
+                {"memberVisibility":"MEMBERS","allowDownload":true,"password":"not-public"}
+                """);
+        String edit = shares + "/" + share.path("id").asLong();
+        String path = PUBLIC + share.path("token").asString();
+        String other = PUBLIC + create("{\"memberVisibility\":\"MEMBERS\"}").path("token").asString();
+        String otherTicket = ok(post(other + "/preview").header("Authorization", "Bearer group")).path("token").asString();
+        String session = ok(json(path + "/session", PASSWORD)).path("token").asString();
+        String ticket = ok(post(path + "/preview").header("Authorization", "Bearer group")).path("token").asString();
+        String download = ok(post(path + "/download").header(SESSION, session)).path("downloadUrl").asString();
+        mvc.perform(get(download).header("Range", "bytes=1-3")).andExpect(status().isPartialContent())
+                .andExpect(content().contentType("application/octet-stream"))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.startsWith("attachment;")))
+                .andExpect(content().string("123"));
+        mvc.perform(get(PREVIEWS + download.substring(download.lastIndexOf('/') + 1))).andExpect(status().isNotFound());
+        String body = """
+                {"version":1,"memberVisibility":"RESTRICTED","userIds":[9983],"groupIds":[2],
+                 "excludedUserIds":[9982],"allowDownload":false}
+                """;
+        JsonNode updated = ok(putShare(edit, body, "owner"));
+        assertThat(updated.path("token")).isEqualTo(share.path("token"));
+        assertThat(updated.path("createdAt")).isEqualTo(share.path("createdAt"));
+        assertThat(updated.path("version").asInt()).isEqualTo(2);
+        assertThat(updated.path("hasPassword").asBoolean()).isTrue();
+        mvc.perform(get(PREVIEWS + ticket)).andExpect(status().isNotFound());
+        mvc.perform(get(download)).andExpect(status().isNotFound());
+        mvc.perform(get(PREVIEWS + otherTicket)).andExpect(status().isOk());
+        for (String removed : List.of("group", "other")) {
+            mvc.perform(post(path + "/preview").header("Authorization", "Bearer " + removed)).andExpect(status().isForbidden());
+        }
+        for (String allowed : List.of("owner", "named")) {
+            mvc.perform(post(path + "/preview").header("Authorization", "Bearer " + allowed)).andExpect(status().isOk());
+            mvc.perform(post(path + "/download").header("Authorization", "Bearer " + allowed)).andExpect(status().isForbidden());
+        }
+        mvc.perform(post(path + "/preview").header(SESSION, session)).andExpect(status().isOk());
+        mvc.perform(post(path + "/download").header(SESSION, session)).andExpect(status().isForbidden());
+        mvc.perform(putShare(edit, body, "owner")).andExpect(status().isConflict());
+        mvc.perform(get(shares).header("Authorization", "Bearer owner"))
+                .andExpect(jsonPath("$.data[1].excludedUserIds[0]").value(9982))
+                .andExpect(jsonPath("$.data[1].version").value(2));
+    }
+
+    @Test
+    void changingAndRemovingPasswordsInvalidatesProofsAndCannotRemoveTheLastGate() throws Exception {
+        JsonNode share = create(PASSWORD);
+        String edit = shares + "/" + share.path("id").asLong();
+        String path = PUBLIC + share.path("token").asString();
+        String old = ok(json(path + "/session", PASSWORD)).path("token").asString();
+        for (String invalid : List.of("{\"version\":1,\"removePassword\":true}",
+                "{\"version\":1,\"password\":\"new-secret\",\"removePassword\":true}",
+                "{\"version\":1,\"password\":\"bad\"}", "{\"version\":1,\"memberVisibility\":\"PUBLIC\"}",
+                "{\"version\":1,\"memberVisibility\":\"RESTRICTED\"}", "{\"memberVisibility\":\"MEMBERS\"}")) {
+            mvc.perform(putShare(edit, invalid, "owner")).andExpect(status().isBadRequest());
+        }
+        mvc.perform(post(path + "/preview").header(SESSION, old)).andExpect(status().isOk());
+        String change = "{\"version\":1,\"password\":\"replacement\",\"allowDownload\":true}";
+        mvc.perform(putShare(edit, change, "both")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.passwordHash").doesNotExist())
+                .andExpect(jsonPath("$.data.password").doesNotExist());
+        mvc.perform(json(path + "/session", PASSWORD)).andExpect(status().isForbidden());
+        mvc.perform(post(path + "/preview").header(SESSION, old)).andExpect(status().isForbidden());
+        String session = ok(json(path + "/session", "{\"password\":\"replacement\"}")).path("token").asString();
+        String download = ok(post(path + "/download").header(SESSION, session)).path("downloadUrl").asString();
+        mvc.perform(get(download)).andExpect(status().isOk()).andExpect(content().string("0123456789"));
+        ok(putShare(edit, "{\"version\":2,\"memberVisibility\":\"MEMBERS\",\"removePassword\":true}", "owner"));
+        mvc.perform(get(download)).andExpect(status().isNotFound());
+        mvc.perform(get(path).header(SESSION, session)).andExpect(jsonPath("$.data.file").doesNotExist())
+                .andExpect(jsonPath("$.data.hasPassword").value(false));
+        mvc.perform(post(path + "/preview").header("Authorization", "Bearer group")).andExpect(status().isOk());
+        ok(putShare(edit, "{\"version\":3,\"password\":\"new-password\"}", "owner"));
+        mvc.perform(post(path + "/preview").header(SESSION, session)).andExpect(status().isForbidden());
+        mvc.perform(post(path + "/preview").header("Authorization", "Bearer group")).andExpect(status().isForbidden());
+        mvc.perform(json(path + "/session", "{\"password\":\"new-password\"}")).andExpect(status().isOk());
+    }
+
+    @Test
+    void editingRequiresUploadAndManagementOfTheMatchingFile() throws Exception {
+        String id = "/" + create(PASSWORD).path("id").asLong();
+        String body = "{\"version\":1,\"memberVisibility\":\"MEMBERS\"}";
+        for (String user : List.of("manager", "other", "group")) {
+            mvc.perform(putShare(shares + id, body, user)).andExpect(status().isForbidden());
+        }
+        String wrongFile = API + "doc-files/" + upload("another.pdf").id() + "/shares";
+        mvc.perform(putShare(wrongFile + id, body, "owner")).andExpect(status().isNotFound());
+        mvc.perform(delete(shares + id).header("Authorization", "Bearer owner")).andExpect(status().isOk());
+        mvc.perform(putShare(shares + id, body, "owner")).andExpect(status().isNotFound());
+    }
+
+    @Test
     void unpreviewableFilesAlwaysAllowDownloadButOnlyAfterAuthorization() throws Exception {
         file = upload("说明.html");
         shares = API + "doc-files/" + file.id() + "/shares";
         JsonNode share = create("{\"password\":\"not-public\",\"allowDownload\":false}");
         assertThat(share.path("allowDownload").asBoolean()).isTrue();
+        mvc.perform(putShare(shares + "/" + share.path("id").asLong(), "{\"version\":1,\"allowDownload\":false}", "owner"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.allowDownload").value(true));
         String path = PUBLIC + share.path("token").asString();
         mvc.perform(post(path + "/download")).andExpect(status().isForbidden());
         String session = ok(json(path + "/session", PASSWORD)).path("token").asString();
@@ -280,6 +383,10 @@ class DocFileShareHttpTests {
 
     private MockHttpServletRequestBuilder json(String path, String body) {
         return post(path).contentType("application/json").content(body);
+    }
+
+    private MockHttpServletRequestBuilder putShare(String path, String body, String user) {
+        return put(path).contentType("application/json").content(body).header("Authorization", "Bearer " + user);
     }
 
     private JsonNode ok(MockHttpServletRequestBuilder request) throws Exception {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   fileSessionHeaders, filterShareUsers, readFileSession, selectedShareUsers, setShareGroups, setShareUsers,
-  storeFileSession,
+  sharePassword, shareSelection, storeFileSession,
 } from '../src/docFileShare.ts'
 
 const users = [
@@ -12,6 +12,31 @@ const users = [
   { id: '4', displayName: '张六', username: 'Liu', permissionGroupId: null },
 ]
 const empty = { groupIds: [], userIds: [], excludedUserIds: [] }
+
+test('编辑时按原链接回填整组、单人和排除名单，筛选后勾选不会丢掉其他账号', () => {
+  const link = {
+    id: '8', version: 2, token: 'existing', memberVisibility: 'RESTRICTED' as const,
+    readerGroupIds: ['10'], readerUserIds: ['4'], excludedUserIds: ['2'],
+    hasPassword: true, allowDownload: false, createdAt: '2026-01-01',
+  }
+  const selection = shareSelection(link)
+  assert.deepEqual([...selectedShareUsers(selection, users)], ['1', '4'])
+  const updated = setShareUsers(selection, filterShareUsers(users, 'Li', []), true)
+  assert.deepEqual(updated, { groupIds: ['10'], userIds: ['4'], excludedUserIds: [] })
+  assert.deepEqual(selection.excludedUserIds, ['2'])
+  assert.deepEqual(shareSelection({ ...link, readerGroupIds: [] }), { ...empty, userIds: ['4'] })
+})
+
+test('编辑时空输入保留已有密码，取消勾选才移除，新密码仍需通过长度校验', () => {
+  assert.deepEqual(sharePassword(true, '', true), { password: null, removePassword: false })
+  assert.deepEqual(sharePassword(false, 'ignored', true), { password: null, removePassword: true })
+  assert.deepEqual(sharePassword(false, '', false), { password: null, removePassword: false })
+  assert.deepEqual(sharePassword(true, ' new-secret ', true), { password: 'new-secret', removePassword: false })
+  assert.equal(sharePassword(true, '', false), null)
+  for (const input of ['     ', '12345', 'a'.repeat(65), '密'.repeat(25)]) {
+    assert.equal(sharePassword(true, input, true), null)
+  }
+})
 
 test('姓名、账号和多权限组组合筛选，勾选与取消只作用于命中的账号', () => {
   const matches = filterShareUsers(users, ' 张 ', ['10', '20'])

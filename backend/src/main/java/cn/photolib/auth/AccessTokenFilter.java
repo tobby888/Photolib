@@ -173,7 +173,8 @@ public class AccessTokenFilter extends OncePerRequestFilter {
         if (path.startsWith("/api/v1/public/doc-file-shares/")) {
             return "GET".equals(method) || "POST".equals(method);
         }
-        if (path.startsWith("/api/v1/public/doc-files/previews/")) {
+        if (path.startsWith("/api/v1/public/doc-files/previews/")
+                || path.startsWith("/api/v1/public/doc-files/downloads/")) {
             return "GET".equals(method) || "HEAD".equals(method);
         }
         if ("GET".equals(method)) {

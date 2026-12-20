@@ -87,8 +87,11 @@ public class SecurityConfig {
                                 // DocFileService 按读者身份判定。
                                 "/api/v1/public/doc-files",
                                 "/api/v1/public/doc-files/previews/*",
+                                "/api/v1/public/doc-files/downloads/*",
+                                "/api/v1/public/doc-file-shares/*/changes",
                                 "/api/v1/public/doc-file-shares/*").permitAll()
-                        .requestMatchers(HttpMethod.HEAD, "/api/v1/public/doc-files/previews/*").permitAll()
+                        .requestMatchers(HttpMethod.HEAD, "/api/v1/public/doc-files/previews/*",
+                                "/api/v1/public/doc-files/downloads/*").permitAll()
                         // 文件库下载：签一个短命直链。谁能下载、每天匿名流量多少，都在
                         // DocFileService / DocFileTraffic 里判，这里只放行"不带令牌也能调"。
                         .requestMatchers(HttpMethod.POST, "/api/v1/public/doc-files/*/download",
