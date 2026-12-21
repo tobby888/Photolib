@@ -9,7 +9,6 @@ import cn.photolib.photo.model.PhotoEntity;
 import cn.photolib.photo.model.PhotoStatus;
 import cn.photolib.photo.batch.*;
 import cn.photolib.statistics.StatisticsCache;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import cn.photolib.storage.ObjectStorageService;
 import cn.photolib.storage.StorageProperties;
@@ -100,14 +99,14 @@ public class PhotoProcessingService {
 
     /** 不知道来源时（恢复任务重提交）：属于某个批次就按批量排队，否则按单张。 */
     CompletableFuture<Void> submit(Long photoId) {
-        return submit(photoId, findBatchItem(photoId) == null
+        return submit(photoId, batchItemMapper.findForProcessing(photoId) == null
                 ? ProcessingPriority.INTERACTIVE : ProcessingPriority.BATCH);
     }
 
     CompletableFuture<Void> submit(Long photoId, ProcessingPriority priority) {
         inFlight.add(photoId);
         CompletableFuture<Void> task = nativeTasks.submit(compressor -> {
-            process(photoId, compressor);
+            process(photoId, compressor, batchItemMapper.findForProcessing(photoId));
             return null;
         }, priority);
         // 被执行器拒绝（队列满）时 future 立刻以异常结束，同样要放掉，让恢复任务之后接手。
@@ -119,10 +118,13 @@ public class PhotoProcessingService {
         return inFlight.contains(photoId);
     }
 
-    private void process(Long photoId, ImageCompressor compressor) {
+    private void process(Long photoId, ImageCompressor compressor, PhotoUploadItemEntity batchItem) {
         PhotoEntity photo = photoMapper.selectById(photoId);
-        if (photo == null || photo.getStatus() != PhotoStatus.PROCESSING) return;
-        PhotoUploadItemEntity batchItem = findBatchItem(photoId);
+        if (photo == null) {
+            finishDeletedItem(batchItem);
+            return;
+        }
+        if (photo.getStatus() != PhotoStatus.PROCESSING) return;
         Path batchSource = null;
         Path taskDirectory = null;
         OssThumbnailJobs.Pending pending = null;
@@ -216,29 +218,26 @@ public class PhotoProcessingService {
                     LocalDateTime.now().plus(properties.originalRetention());
             String storedFileName = fileName(uploader.getDisplayName(),
                     photo.getPhotographerName(), photo.getTakenAt(), extension);
-            completeProcessing(photo, result, thumbnail, thumbnailKey, storedFileName,
+            completeProcessing(photo, batchItem, result, thumbnail, thumbnailKey, storedFileName,
                     originalDeleteAfter, previewPermit,
                     PhotoMetadataReader.uploaded(source, sourceSize, result, animation));
             if (pending != null) pending.publish(
                     new OssThumbnailJobs.Source(photo.getObjectKey(), result.contentType(), result.size()));
         } catch (Exception ex) {
-            photo = markProcessingFailed(photo, ex);
+            photo = markProcessingFailed(photo, batchItem, ex);
         } catch (Error error) {
             // 以前只接 Exception：一个 Error（原生组件抛出的 LinkageError、断言、栈溢出……）
             // 会让照片永远停在 PROCESSING。先照常标失败、更新批次，再原样抛出去——
             // 吞掉 Error 会掩盖真正的故障。标失败本身也失败的话（比如 OOM），
             // 这一行仍停在 PROCESSING，由 StalledProcessingRecoveryJob 接手。
             fatal = error;
-            photo = markProcessingFailed(photo, error);
+            photo = markProcessingFailed(photo, batchItem, error);
         } finally {
             if (pending != null) pending.discard();
-            if (batchSource != null && batchItem != null && cleanupBatchSource(batchSource)) {
-                batchItem.setTempLocalPath(null);
-                batchItemMapper.clearTempLocalPath(batchItem.getId(), LocalDateTime.now());
-            }
+            // 事务没能提交时原片是恢复任务唯一可靠的输入，不能随任务目录一起删。
+            if (photo.getStatus() != PhotoStatus.PROCESSING) cleanupBatchSource(batchItem);
             cleanupTaskDirectory(taskDirectory);
         }
-        updateBatch(photo, batchItem);
         if (fatal != null) throw fatal;
     }
 
@@ -254,25 +253,12 @@ public class PhotoProcessingService {
         PhotoEntity photo = photoMapper.selectById(photoId);
         if (photo != null) {
             recordProcessingFailureAudit(photo, failureReason, null, "STALLED_PROCESSING");
-            PhotoUploadItemEntity batchItem = findBatchItem(photoId);
-            if (batchItem != null && StringUtils.hasText(batchItem.getTempLocalPath())) {
-                try {
-                    Path batchSource = workspace.resolveStoredPath(batchItem.getTempLocalPath());
-                    if (cleanupBatchSource(batchSource)) {
-                        batchItem.setTempLocalPath(null);
-                        batchItemMapper.clearTempLocalPath(batchItem.getId(), LocalDateTime.now());
-                    }
-                } catch (RuntimeException exception) {
-                    log.warn("清理卡死图片本地临时文件失败: photoId={}, path={}",
-                            photoId, batchItem.getTempLocalPath(), exception);
-                }
-            }
-            updateBatch(photo, batchItem);
+            finishBatchItem(batchItemMapper.findForProcessing(photoId), BatchItemStatus.FAILED, failureReason);
         }
         return true;
     }
 
-    void completeProcessing(PhotoEntity photo,
+    void completeProcessing(PhotoEntity photo, PhotoUploadItemEntity batchItem,
                             ImageCompressor.FileResult result,
                             ImageCompressor.FileResult thumbnail,
                             String thumbnailKey,
@@ -286,7 +272,7 @@ public class PhotoProcessingService {
         Long previewSize = thumbnail == null ? null : thumbnail.size();
         Integer updated = transactions.execute(status -> {
             if (!previewProfiles.lockAndValidateForCommit(permit)) return 0;
-            return photoMapper.completeProcessingWithProfileGuard(
+            int saved = photoMapper.completeProcessingWithProfileGuard(
                     photo.getId(), photo.getVersion(), storedFileName, info.toJson(),
                     result.size(), result.width(), result.height(),
                     Boolean.TRUE.equals(photo.getAnimated()),
@@ -295,6 +281,8 @@ public class PhotoProcessingService {
                     permit.bootstrappingFlag(), permit.observedDatabaseProfileFlag(),
                     permit.observedCompressionRatioOrTarget(),
                     permit.observedGeneratorFingerprintOrTarget(), LocalDateTime.now());
+            if (saved == 1) finishBatchItem(batchItem, BatchItemStatus.SUCCEEDED, null);
+            return saved;
         });
         if (updated == null || updated != 1) {
             throw new IllegalStateException(
@@ -322,7 +310,7 @@ public class PhotoProcessingService {
      * 所以只有"图片本身的毛病"照原样给出去，其余换成通用提示、原文进日志，
      * 理由见 {@link UploadFailureMessage}。
      */
-    PhotoEntity markProcessingFailed(PhotoEntity photo, Throwable exception) {
+    PhotoEntity markProcessingFailed(PhotoEntity photo, PhotoUploadItemEntity batchItem, Throwable exception) {
         if (UploadFailureMessage.isInternal(exception)) {
             log.error("图片处理因非校验类错误失败，对外只回通用提示: photoId={}", photo.getId(), exception);
         } else {
@@ -332,9 +320,13 @@ public class PhotoProcessingService {
         }
         String failureReason = UploadFailureMessage.forUploader(exception,
                 "这张图片没能处理完成。请确认是完整的 JPG / PNG / GIF 后重新上传；如果反复失败，请联系管理员。");
-        int failed = photoMapper.failProcessing(photo.getId(), photo.getVersion(),
-                failureReason, LocalDateTime.now());
-        if (failed == 1) {
+        Boolean failed = transactions.execute(status -> {
+            if (photoMapper.failProcessing(photo.getId(), photo.getVersion(),
+                    failureReason, LocalDateTime.now()) != 1) return false;
+            finishBatchItem(batchItem, BatchItemStatus.FAILED, failureReason);
+            return true;
+        });
+        if (Boolean.TRUE.equals(failed)) {
             photo.setVersion(photo.getVersion() + 1);
             photo.setStatus(PhotoStatus.UPLOADING);
             photo.setFailureReason(failureReason);
@@ -345,6 +337,7 @@ public class PhotoProcessingService {
         }
 
         PhotoEntity current = photoMapper.selectById(photo.getId());
+        if (current == null) finishDeletedItem(batchItem);
         log.warn("图片处理失败后状态已并发变化，未覆盖当前记录: photoId={}", photo.getId());
         return current == null ? photo : current;
     }
@@ -406,19 +399,29 @@ public class PhotoProcessingService {
         return trimmed.length() > maxLength ? trimmed.substring(0, maxLength - 1) + "…" : trimmed;
     }
 
-    private PhotoUploadItemEntity findBatchItem(Long photoId) {
-        return batchItemMapper.selectOne(
-                Wrappers.<PhotoUploadItemEntity>lambdaQuery()
-                        .eq(PhotoUploadItemEntity::getPhotoId, photoId));
+    /** 软删除不会触发外键级联，也不会被卡单恢复扫到。用户删除后仍要结束对应的批次条目。 */
+    private void finishDeletedItem(PhotoUploadItemEntity item) {
+        if (item == null || item.getStatus() != BatchItemStatus.PROCESSING) return;
+        transactions.executeWithoutResult(tx ->
+                finishBatchItem(item, BatchItemStatus.FAILED, "照片在处理完成前已被删除"));
+        cleanupBatchSource(item);
     }
 
-    private void updateBatch(PhotoEntity photo, PhotoUploadItemEntity item) {
+    /** 与照片 CAS 同事务。否则照片一旦离开 PROCESSING，重启后卡单恢复就不再看它。 */
+    private void finishBatchItem(PhotoUploadItemEntity item, BatchItemStatus status, String failureReason) {
         if (item == null) return;
-        item.setStatus(photo.getStatus() == PhotoStatus.AVAILABLE
-                ? BatchItemStatus.SUCCEEDED : BatchItemStatus.FAILED);
-        item.setFailureReason(photo.getFailureReason());
-        batchItemMapper.updateById(item);
-        batchMapper.refreshCounters(item.getBatchId(), LocalDateTime.now());
+        LocalDateTime now = LocalDateTime.now();
+        int success = status == BatchItemStatus.SUCCEEDED ? 1 : 0;
+        boolean advanced = batchMapper.advanceZipProgress(item.getBatchId(), success, 1 - success, now) == 1;
+        if (!advanced && batchMapper.lockForItemUpdate(item.getBatchId()) == null) {
+            throw new IllegalStateException("批次已不存在，无法提交图片处理结果");
+        }
+        if (batchItemMapper.finish(item.getId(), status, failureReason, now) != 1) {
+            throw new IllegalStateException("批次或条目状态已变化，无法提交图片处理结果");
+        }
+        if (!advanced && batchMapper.refreshCounters(item.getBatchId(), now) != 1) {
+            throw new IllegalStateException("无法核准批次处理结果");
+        }
     }
 
     private String fileName(String uploader, String photographer, LocalDateTime takenAt, String extension) {
@@ -493,13 +496,18 @@ public class PhotoProcessingService {
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private boolean cleanupBatchSource(Path source) {
+    void cleanupStalledSource(long photoId) {
+        PhotoUploadItemEntity item = batchItemMapper.findForProcessing(photoId);
+        if (item != null && item.getStatus() == BatchItemStatus.FAILED) cleanupBatchSource(item);
+    }
+
+    private void cleanupBatchSource(PhotoUploadItemEntity item) {
+        if (item == null || !StringUtils.hasText(item.getTempLocalPath())) return;
         try {
-            workspace.deleteBatchFile(source);
-            return true;
+            workspace.deleteBatchFile(workspace.resolveStoredPath(item.getTempLocalPath()));
+            batchItemMapper.clearTempLocalPath(item.getId(), LocalDateTime.now());
         } catch (RuntimeException exception) {
-            log.warn("清理 ZIP 图片临时文件失败: {}", source, exception);
-            return false;
+            log.warn("清理 ZIP 本地文件或路径失败: itemId={}", item.getId(), exception);
         }
     }
 

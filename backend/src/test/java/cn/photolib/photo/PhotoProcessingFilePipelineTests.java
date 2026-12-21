@@ -150,6 +150,43 @@ class PhotoProcessingFilePipelineTests {
     }
 
     @Test
+    void staleBatchItemRollsBackThePhotoAndKeepsTheSourceForRecovery() throws Exception {
+        Path source = workspace.createBatchFile(BATCH_ID, ".jpg");
+        writeJpeg(source);
+        insertRows(source, Files.size(source));
+        try {
+            // 在照片 CAS 成功后，条目 CAS 会失败。成功和失败两条提交路径都必须回滚。
+            jdbc.sql("UPDATE photo_upload_batch SET total_count=2 WHERE id=:id").param("id", BATCH_ID).update();
+            jdbc.sql("UPDATE photo_upload_item SET status='FAILED' WHERE batch_id=:id")
+                    .param("id", BATCH_ID).update();
+            assertThatThrownBy(() -> processing.submit(PHOTO_ID).get(30, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasRootCauseInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("批次或条目");
+
+            var photo = photoMapper.selectById(PHOTO_ID);
+            assertThat(photo.getStatus()).isEqualTo(cn.photolib.photo.model.PhotoStatus.PROCESSING);
+            assertThat(photo.getVersion()).isEqualTo(1);
+            assertThat(photo.getFailureReason()).isNull();
+            assertThat(batchMapper.selectById(BATCH_ID).getSuccessCount()).isZero();
+            assertThat(batchMapper.selectById(BATCH_ID).getFailureCount()).isZero();
+            assertThat(jdbc.sql("SELECT temp_local_path FROM photo_upload_item WHERE batch_id=:id")
+                    .param("id", BATCH_ID).query(String.class).single()).isEqualTo(source.toString());
+            assertThat(source).isRegularFile();
+            assertThat(processing.isInFlight(PHOTO_ID)).isFalse();
+        } finally {
+            deleteObject(THUMBNAIL_KEY);
+            deleteObject(PHOTO_KEY);
+            deleteObject(ORIGINAL_KEY);
+            jdbc.sql("DELETE FROM photo_upload_item WHERE batch_id=:id").param("id", BATCH_ID).update();
+            jdbc.sql("DELETE FROM photo_upload_batch WHERE id=:id").param("id", BATCH_ID).update();
+            jdbc.sql("DELETE FROM photo WHERE id=:id").param("id", PHOTO_ID).update();
+            jdbc.sql("DELETE FROM app_user WHERE id=:id").param("id", USER_ID).update();
+            if (Files.exists(source)) workspace.deleteBatchFile(source);
+        }
+    }
+
+    @Test
     void ossUploadSchedulesPreviewBeforeNativeCompressionAndPublishesWithoutWaiting() throws Exception {
         Path source = workspace.createBatchFile(BATCH_ID, ".jpg");
         writeJpeg(source);

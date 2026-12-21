@@ -83,4 +83,22 @@ public interface PhotoUploadBatchMapper extends BaseMapper<PhotoUploadBatchEntit
             WHERE b.id = #{id}
             """)
     int refreshCounters(@Param("id") String id, @Param("now") LocalDateTime now);
+
+    /** 先锁批次再更新条目，和提交元数据的锁顺序一致。 */
+    @Select("SELECT id FROM photo_upload_batch WHERE id = #{id} FOR UPDATE")
+    String lockForItemUpdate(@Param("id") String id);
+
+    /**
+     * 中间进度只需加一，同时锁住批次。和条目 CAS 同一事务，CAS 失败会回滚计数。
+     * 第一份计数由整理事务统计（含重复项）。收尾、逐项整理中的批次仍用 refreshCounters 全量核准。
+     */
+    @Update("""
+            UPDATE photo_upload_batch
+            SET success_count = success_count + #{success}, failure_count = failure_count + #{failure},
+                updated_at = #{now}
+            WHERE id = #{id} AND mode = 'ZIP' AND status = 'PROCESSING'
+              AND success_count + failure_count + 1 < total_count
+            """)
+    int advanceZipProgress(@Param("id") String id, @Param("success") int success,
+                           @Param("failure") int failure, @Param("now") LocalDateTime now);
 }

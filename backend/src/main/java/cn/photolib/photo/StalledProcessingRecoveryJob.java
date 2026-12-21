@@ -134,6 +134,8 @@ public class StalledProcessingRecoveryJob {
                         });
                     }
                 } else if (fail(photo)) {
+                    // 照片、条目、计数和审计全部提交成功后才能删掉恢复输入。
+                    processing.cleanupStalledSource(photo.id());
                     failed++;
                     log.warn("图片停在处理中且已重试 {} 次，标为处理失败: photoId={}",
                             photo.recoveries(), photo.id());

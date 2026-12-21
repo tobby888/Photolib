@@ -213,6 +213,8 @@ public class BatchUploadService {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "当前图片不能填写元数据");
         }
         List<String> tags = allowedTags(batch, metadata.tags());
+        // 与整批整理和后台压图保持相同锁顺序，避免一边写条目、一边重算整批时相互等待。
+        batchMapper.lockForItemUpdate(batchId);
         transitionItem(itemId, BatchItemStatus.WAITING_METADATA, BatchItemStatus.PROCESSING);
         Long campusId = batch.getRequestId() == null
                 ? requireGalleryUploadCampus(user)
