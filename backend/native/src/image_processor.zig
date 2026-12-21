@@ -87,9 +87,10 @@ const Pixels = struct {
 const Encoded = struct {
     data: [*]u8,
     length: usize,
+    turbojpeg: bool = false,
 
     fn deinit(self: Encoded) void {
-        c.free(self.data);
+        if (self.turbojpeg) c.tj3Free(self.data) else c.free(self.data);
     }
 };
 
@@ -155,11 +156,7 @@ export fn photolib_process_file(input_path: ?[*:0]const u8, output_path: ?[*:0]c
         return vipsProcess(source_path, destination_path, format, output_format, operation, target_bytes, max_dimension, quality, out);
     }
 
-    const source = readFile(source_path) catch |err|
-        return fail(&out.error_message, err);
-    defer source.deinit();
-
-    const processed = process(source.data[0..source.length], format, operation, target_bytes, max_dimension, quality) catch |err|
+    const processed = process(source_path, format, operation, target_bytes, max_dimension, quality, dimensions) catch |err|
         return fail(&out.error_message, err);
     defer processed.encoded.deinit();
     if (c.pl_file_write_utf8(destination_path, processed.encoded.data, processed.encoded.length) == 0)
@@ -299,24 +296,26 @@ fn readFile(path: [*:0]const u8) NativeError!FileSource {
     return .{ .data = data, .length = length };
 }
 
-fn process(source: []const u8, format: i32, operation: i32, target_bytes: u64, max_dimension: i32, quality: f64) NativeError!Processed {
-    _ = try readDimensions(source.ptr, source.len, format);
-    return switch (operation) {
-        OP_COMPRESS => compress(source, format, target_bytes),
-        OP_THUMBNAIL => thumbnail(source, format, max_dimension, quality),
-        else => NativeError.InvalidInput,
+fn process(path: [*:0]const u8, format: i32, operation: i32, target_bytes: u64, max_dimension: i32, quality: f64, dimensions: Dimensions) NativeError!Processed {
+    var source_length: usize = 0;
+    // The encoded input can be up to 100 MiB. Release it before the first
+    // resize or quality probe allocates another frame or compressed buffer.
+    var pixels = if (format == FORMAT_PNG and operation == OP_COMPRESS)
+        try decodePngFile(path, dimensions, &source_length)
+    else decoded: {
+        const source = try readFile(path);
+        defer source.deinit();
+        const bytes = source.data[0..source.length];
+        if (operation == OP_THUMBNAIL) return thumbnail(bytes, format, max_dimension, quality);
+        _ = try readDimensions(bytes.ptr, bytes.len, format);
+        break :decoded try decode(bytes, format, null);
     };
-}
-
-fn compress(source: []const u8, format: i32, target_bytes: u64) NativeError!Processed {
-    if (target_bytes == 0) return NativeError.InvalidInput;
-    var pixels = try decode(source, format, null);
     defer pixels.deinit();
 
     const encoded = if (format == FORMAT_JPEG)
         try compressJpeg(&pixels, target_bytes)
     else
-        try compressPng(&pixels, target_bytes, source.len);
+        try compressPng(&pixels, target_bytes, source_length);
     return .{ .encoded = encoded, .width = pixels.width, .height = pixels.height };
 }
 
@@ -449,14 +448,13 @@ fn decodeCmykJpeg(handle: c.tjhandle, source: []const u8, pixel_count: usize,
     const cmyk_length = std.math.mul(usize, pixel_count, 4) catch return NativeError.InvalidDimensions;
     const cmyk_memory = c.malloc(cmyk_length) orelse return NativeError.OutOfMemory;
     const cmyk_pixels: [*]u8 = @ptrCast(cmyk_memory);
-    defer c.free(cmyk_memory);
+    errdefer c.free(cmyk_memory);
     if (c.tj3Decompress8(handle, source.ptr, source.len, cmyk_pixels, 0, c.TJPF_CMYK) != 0)
         return NativeError.DecodeFailed;
 
-    const rgb_length = std.math.mul(usize, pixel_count, 3) catch return NativeError.InvalidDimensions;
-    const rgb_memory = c.malloc(rgb_length) orelse return NativeError.OutOfMemory;
-    const rgb_pixels: [*]u8 = @ptrCast(rgb_memory);
-    errdefer c.free(rgb_memory);
+    // RGB uses one fewer byte per pixel. Moving forwards never overwrites
+    // the next CMYK sample and avoids a second full-size pixel allocation.
+    const rgb_pixels = cmyk_pixels;
     var index: usize = 0;
     while (index < pixel_count) : (index += 1) {
         const black = cmyk_pixels[index * 4 + 3];
@@ -464,12 +462,32 @@ fn decodeCmykJpeg(handle: c.tjhandle, source: []const u8, pixel_count: usize,
         rgb_pixels[index * 3 + 1] = cmykChannelToRgb(cmyk_pixels[index * 4 + 1], black);
         rgb_pixels[index * 3 + 2] = cmykChannelToRgb(cmyk_pixels[index * 4 + 2], black);
     }
-    return .{ .data = rgb_pixels, .width = width, .height = height, .channels = 3 };
+    const compact = c.realloc(cmyk_memory, pixel_count * 3) orelse cmyk_memory;
+    return .{ .data = @ptrCast(compact), .width = width, .height = height, .channels = 3 };
 }
 
 fn cmykChannelToRgb(channel: u8, black: u8) u8 {
     const scaled = @as(f64, @floatFromInt(channel)) * @as(f64, @floatFromInt(black)) / 255.0 + 0.5;
     return @intFromFloat(@min(255.0, @max(0.0, scaled)));
+}
+
+fn decodePngFile(path: [*:0]const u8, dimensions: Dimensions, source_length: *usize) NativeError!Pixels {
+    _ = try checkedPixelCount(dimensions.width, dimensions.height);
+    const file = c.pl_open_utf8(path, "rb") orelse return NativeError.ReadFailed;
+    var channels: c_int = 0;
+    const memory = c.pl_png_decode_file(file, dimensions.width, dimensions.height, MAX_INPUT_BYTES, source_length, &channels);
+    if (c.fclose(file) != 0) {
+        c.pl_stb_free(memory);
+        return NativeError.ReadFailed;
+    }
+    if (source_length.* == 0) return NativeError.ReadFailed;
+    if (source_length.* > MAX_INPUT_BYTES) return NativeError.InvalidInput;
+    return .{
+        .data = memory orelse return NativeError.DecodeFailed,
+        .width = dimensions.width,
+        .height = dimensions.height,
+        .channels = channels,
+    };
 }
 
 fn decodePng(source: []const u8) NativeError!Pixels {
@@ -604,14 +622,11 @@ fn encodeJpeg(pixels: Pixels, quality: i32) NativeError!Encoded {
 
     var jpeg_buffer: [*c]u8 = null;
     var jpeg_length: usize = 0;
+    errdefer if (jpeg_buffer != null) c.tj3Free(jpeg_buffer);
     if (c.tj3Compress8(handle, pixels.data, pixels.width, 0, pixels.height, c.TJPF_RGB, &jpeg_buffer, &jpeg_length) != 0) return NativeError.EncodeFailed;
-    defer c.tj3Free(jpeg_buffer);
     if (c.pl_output_length_allowed(jpeg_length, MAX_OUTPUT_BYTES) == 0)
         return NativeError.OutputTooLarge;
-    const memory = c.malloc(jpeg_length) orelse return NativeError.OutOfMemory;
-    const output: [*]u8 = @ptrCast(memory);
-    @memcpy(output[0..jpeg_length], jpeg_buffer[0..jpeg_length]);
-    return .{ .data = output, .length = jpeg_length };
+    return .{ .data = jpeg_buffer, .length = jpeg_length, .turbojpeg = true };
 }
 
 fn encodePng(pixels: Pixels) NativeError!Encoded {

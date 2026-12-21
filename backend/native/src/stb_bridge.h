@@ -2,6 +2,13 @@
 #define PHOTOLIB_STB_BRIDGE_H
 
 #include <stddef.h>
+#include <stdio.h>
+
+FILE *pl_open_utf8(const char *path, const char *mode);
+
+/* The caller supplies checked dimensions, owns the file and closes it. */
+unsigned char *pl_png_decode_file(FILE *file, int expected_width, int expected_height,
+                                  size_t input_limit, size_t *input_length, int *channels);
 
 int pl_png_info(const unsigned char *input, int input_length,
                 int *width, int *height, int *channels);

@@ -20,52 +20,35 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
-typedef struct {
-    unsigned char *data;
-    size_t length;
-    size_t capacity;
-    size_t maximum_length;
-    int failed;
-    int too_large;
-} output_buffer;
+/* The caller already checked the dimensions and pixel budget. Check the
+ * actual IHDR and the same STB metadata as the memory path before decoding.
+ * In particular, use STB's tRNS handling to select RGB vs RGBA. */
+unsigned char *pl_png_decode_file(FILE *file, int expected_width, int expected_height,
+                                  size_t input_limit, size_t *input_length, int *channels) {
+    if (fseek(file, 0, SEEK_END) != 0) return NULL;
+    long length = ftell(file);
+    if (length <= 0 || fseek(file, 0, SEEK_SET) != 0) return NULL;
+    *input_length = (size_t)length;
+    if (length < 24 || (size_t)length > input_limit) return NULL;
 
-static void append_output(void *context, void *data, int size) {
-    output_buffer *buffer = (output_buffer *)context;
-    if (buffer->failed || size < 0) return;
+    unsigned char header[16];
+    if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
+        memcmp(header + 12, "IHDR", 4) != 0 || fseek(file, 0, SEEK_SET) != 0)
+        return NULL;
 
-    size_t addition = (size_t)size;
-    if (addition > buffer->maximum_length - buffer->length) {
-        buffer->failed = 1;
-        buffer->too_large = 1;
-        return;
+    int width, height, components;
+    if (!stbi_info_from_file(file, &width, &height, &components) ||
+        width != expected_width || height != expected_height ||
+        fseek(file, 0, SEEK_SET) != 0)
+        return NULL;
+
+    *channels = components == 2 || components == 4 ? 4 : 3;
+    unsigned char *pixels = stbi_load_from_file(file, &width, &height, &components, *channels);
+    if (width != expected_width || height != expected_height || ferror(file)) {
+        stbi_image_free(pixels);
+        return NULL;
     }
-    size_t requested = buffer->length + addition;
-    if (requested > buffer->capacity) {
-        size_t capacity = buffer->capacity == 0 ? 4096 : buffer->capacity;
-        while (capacity < requested) {
-            if (capacity > buffer->maximum_length / 2) {
-                capacity = buffer->maximum_length;
-                break;
-            }
-            capacity *= 2;
-        }
-        if (capacity > buffer->maximum_length)
-            capacity = buffer->maximum_length;
-        if (capacity < requested) {
-            buffer->failed = 1;
-            buffer->too_large = 1;
-            return;
-        }
-        unsigned char *grown = (unsigned char *)realloc(buffer->data, capacity);
-        if (grown == NULL) {
-            buffer->failed = 1;
-            return;
-        }
-        buffer->data = grown;
-        buffer->capacity = capacity;
-    }
-    memcpy(buffer->data + buffer->length, data, (size_t)size);
-    buffer->length = requested;
+    return pixels;
 }
 
 int pl_png_info(const unsigned char *input, int input_length,
@@ -92,21 +75,23 @@ int pl_resize(const unsigned char *input, int input_width, int input_height,
 unsigned char *pl_png_encode(const unsigned char *pixels, int width, int height,
                              int channels, size_t maximum_output_length,
                              size_t *output_length, int *output_too_large) {
-    output_buffer buffer = {0};
-    buffer.maximum_length = maximum_output_length;
     if (output_length == NULL || output_too_large == NULL ||
         maximum_output_length == 0) return NULL;
     *output_length = 0;
     *output_too_large = 0;
-    int stride = width * channels;
-    if (!stbi_write_png_to_func(append_output, &buffer, width, height, channels,
-                                pixels, stride) || buffer.failed) {
-        free(buffer.data);
-        *output_too_large = buffer.too_large;
+    /* The callback encoder first builds this exact buffer. Keep it instead
+     * of copying the entire PNG into a second growable allocation. */
+    int length = 0;
+    unsigned char *encoded = stbi_write_png_to_mem(pixels, width * channels,
+                                                   width, height, channels, &length);
+    if (!encoded) return NULL;
+    if (length <= 0 || (size_t)length > maximum_output_length) {
+        STBIW_FREE(encoded);
+        *output_too_large = length > 0;
         return NULL;
     }
-    *output_length = buffer.length;
-    return buffer.data;
+    *output_length = (size_t)length;
+    return encoded;
 }
 
 int pl_output_length_allowed(size_t length, size_t maximum_length) {
@@ -117,7 +102,7 @@ void pl_stb_free(void *pointer) {
     stbi_image_free(pointer);
 }
 
-static FILE *open_utf8(const char *path, const char *mode) {
+FILE *pl_open_utf8(const char *path, const char *mode) {
 #ifdef _WIN32
     int path_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
                                           path, -1, NULL, 0);
@@ -151,7 +136,7 @@ static FILE *open_utf8(const char *path, const char *mode) {
 
 unsigned char *pl_file_read_utf8(const char *path, size_t *output_length) {
     if (path == NULL || output_length == NULL) return NULL;
-    FILE *file = open_utf8(path, "rb");
+    FILE *file = pl_open_utf8(path, "rb");
     if (file == NULL) return NULL;
     if (fseek(file, 0, SEEK_END) != 0) {
         fclose(file);
@@ -180,7 +165,7 @@ unsigned char *pl_file_read_utf8(const char *path, size_t *output_length) {
 
 int pl_file_write_utf8(const char *path, const unsigned char *data, size_t length) {
     if (path == NULL || data == NULL || length == 0) return 0;
-    FILE *file = open_utf8(path, "wb");
+    FILE *file = pl_open_utf8(path, "wb");
     if (file == NULL) return 0;
     size_t written = fwrite(data, 1, length, file);
     int close_result = fclose(file);
@@ -189,7 +174,7 @@ int pl_file_write_utf8(const char *path, const unsigned char *data, size_t lengt
 
 int pl_file_matches_format_utf8(const char *path, int format) {
     if (path == NULL) return 0;
-    FILE *file = open_utf8(path, "rb");
+    FILE *file = pl_open_utf8(path, "rb");
     if (file == NULL) return 0;
     unsigned char signature[8] = {0};
     size_t length = fread(signature, 1, sizeof(signature), file);
