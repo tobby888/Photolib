@@ -247,6 +247,16 @@ class BusinessFlowBehaviorIT {
         assertThat(worklog.path("shootingMinutes").asInt()).isEqualTo(75);
         worklog = api.post("/worklogs/" + worklogId + "/confirm", ministerToken, body("version", worklog.path("version").asLong()));
         assertThat(worklog.path("status").asString()).isEqualTo("CONFIRMED");
+        JsonNode mine = api.get("/worklogs/mine?projectId=" + projectId + "&status=CONFIRMED"
+                + "&dateField=WORK_DATE&from=" + workDate + "&to=" + workDate, campusToken);
+        JsonNode line = find(mine.path("records").path("items"), worklogId);
+        assertThat(mine.path("records").path("total").asInt()).isEqualTo(1);
+        assertThat(mine.path("totals").path(0).path("minutes").asInt()).isEqualTo(120);
+        assertThat(line.path("history").size()).isEqualTo(4);
+        assertThat(line.path("history").path(1).path("reason").asString()).isEqualTo("请重新核对工时");
+        assertThat(line.path("submittedAt")).isEqualTo(line.path("history").path(2).path("at"));
+        assertThat(api.get("/worklogs/mine?projectId=" + projectId, adminToken)
+                .path("records").path("total").asInt()).isZero();
         assertThat(api.status("POST", "/worklogs/" + worklogId + "/confirm", ministerToken,
                 body("version", worklog.path("version").asLong()))).isEqualTo(409);
     }

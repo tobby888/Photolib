@@ -1,0 +1,112 @@
+.my-worklogs { container-type: inline-size; }
+.mine-filters, .mine-range, .mine-totals, .mine-head, .mine-row {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+}
+.mine-filters { grid-template-columns: minmax(220px, 1.3fr) minmax(145px, 1fr) 370px auto; }
+.mine-range { grid-template-columns: 106px minmax(0, 1fr); gap: 6px; }
+.mine-mobile-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.mine-totals { grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 18px 0 20px; gap: 8px; }
+.mine-totals button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  height: 100%;
+  padding: 12px 16px;
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  color: var(--v2-muted);
+  background: var(--v2-subtle-2);
+  border: 1px solid transparent;
+  border-radius: var(--v2-radius);
+  cursor: pointer;
+}
+.mine-totals strong { font-size: 18px; color: var(--v2-ink); font-variant-numeric: tabular-nums; }
+.mine-totals button:hover { border-color: var(--v2-accent-border); }
+.mine-totals button[aria-pressed="true"] {
+  background: var(--v2-accent-soft);
+  border-color: var(--v2-accent);
+}
+.mine-totals button[aria-pressed="true"], .mine-totals button[aria-pressed="true"] strong {
+  color: var(--v2-accent-hover);
+}
+.mine-list { list-style: none; margin: 0; padding: 0; }
+.mine-head, .mine-row {
+  grid-template-columns: minmax(150px, 2fr) minmax(86px, 1fr) 174px minmax(158px, 1.3fr) 126px;
+  padding: 14px 12px;
+  overflow-wrap: anywhere;
+}
+.mine-head {
+  padding-block: 9px;
+  background: var(--v2-subtle-2);
+  font-size: 13px;
+  color: var(--v2-muted);
+}
+.mine-row { font-variant-numeric: tabular-nums; color: var(--v2-ink); }
+.mine-row + .mine-row { border-top: 1px solid var(--v2-border); }
+.mine-row > div { display: grid; gap: 4px; justify-items: start; }
+.mine-row[data-expanded="false"] .mine-project > *, .mine-row[data-expanded="false"] .mine-remark {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.mine-row > div > span:nth-child(2) { color: var(--v2-muted); font-size: 12px; }
+.mine-row .mine-remark, .mine-row .mine-reason {
+  grid-column: 1 / -1;
+  font-size: 13px;
+  color: var(--v2-muted);
+  white-space: pre-wrap;
+}
+.mine-row .mine-reason { color: var(--v2-danger); }
+.mine-row .mine-history {
+  grid-column: 1 / -1;
+  padding: 12px 16px;
+  font-size: 13px;
+  background: var(--v2-subtle-2);
+  border-radius: var(--v2-radius);
+}
+.mine-history ol { padding: 0; margin: 0; list-style: none; }
+.mine-history li { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
+.mine-history time { color: var(--v2-muted); min-width: 150px; }
+
+@container (max-width: 940px) {
+  .mine-filters { grid-template-columns: 1fr 1fr auto; }
+  .mine-filters > .ant-select { grid-column: span 2; }
+  .mine-range { grid-column: span 2; }
+  .mine-totals button { padding: 10px; }
+  .mine-totals strong { font-size: 16px; }
+}
+@container (max-width: 830px) {
+  .mine-head { display: none; }
+  .mine-row { grid-template-columns: 1fr 1fr; padding-inline: 0; gap: 10px; }
+  .mine-project { grid-column: 1 / -1; }
+  .mine-row .mine-status { grid-area: 2 / 2; justify-items: end; }
+  .mine-row .mine-duration { justify-items: end; text-align: end; }
+  .mine-dates > span:first-child::before { content: '最近申报 '; color: var(--v2-muted); font-size: 12px; }
+}
+@container (max-width: 660px) {
+  .my-worklogs .mine-panel .ant-card-body { padding: 14px; }
+  .mine-filters { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .mine-filters > .ant-input-affix-wrapper { grid-column: span 2; }
+  .mine-filters > .ant-select { grid-column: span 1; }
+  .mine-range { grid-row: 3; grid-template-columns: 102px minmax(0, 1fr); }
+  .mine-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 12px 0 6px; }
+  .mine-totals button:first-child {
+    grid-column: span 2;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    padding-block: 6px;
+  }
+  .mine-row { grid-template-columns: 1fr auto; }
+  .mine-row .mine-dates, .mine-row .mine-duration { grid-column: 1 / -1; justify-items: start; }
+  .mine-row .mine-duration { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+}
+@container (max-width: 470px) {
+  .mine-range { grid-template-columns: 1fr; }
+}

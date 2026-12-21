@@ -58,6 +58,7 @@ class SpaForwardHttpTests {
             "/favorites",
             "/favorites/42",
             "/worklogs",
+            "/my-worklogs",
             "/directory",
             "/featured",
             "/featured/42",

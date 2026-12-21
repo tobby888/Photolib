@@ -1580,6 +1580,7 @@ UPLOADING -> PROCESSING -> WAITING_METADATA -> PROCESSING
 | `POST /requests/{requestId}/worklogs` | A/C | `WorklogRequest` | `WorklogEntity` |
 | `POST /worklogs` | 持有 `WORKLOG_SUBMIT_ANY` 且不限校区（默认管理员） | `WorklogRequest`，`customProjectTitle` 必填 | `WorklogEntity`（不关联需求） |
 | `GET /worklogs` | A/M/C | 分页和筛选 | `PageData<WorklogEntity>` |
+| `GET /worklogs/mine` | `WORKLOG_SUBMIT` 或 `PROJECT_OPEN_UPLOAD` | 个人申报筛选（§11.2） | `{ records, totals, projects }` |
 | `PUT /worklogs/{id}?version=1` | 本人或 A | `WorklogRequest` | `WorklogEntity`，状态重置为 `DRAFT` |
 | `POST /worklogs/{id}/submit` | 本人或 A | `{ version }` | `WorklogEntity` |
 | `POST /worklogs/{id}/confirm` | A/M | `{ version }` | `WorklogEntity` |
@@ -1661,6 +1662,23 @@ GET /worklogs?page=1&pageSize=20
 ```
 
 C 的 `userId` 会被强制为本人。日期按 `workDate >= from AND workDate <= to`。默认按 `workDate` 倒序。
+
+### 11.2 我的工时
+
+`GET /worklogs/mine` 仅查当前登录账号填报且未删除的记录。持有 `WORKLOG_SUBMIT` 可查站内填报（含代他人填报，仍受校区范围限制），持有 `PROJECT_OPEN_UPLOAD` 可查本人在开放项目上传页的申报（包括已结束选题）。两种权限都有时合并显示。审核和导出权限不会扩大结果范围。访客工时的 `user_id` 是链接创建者，因此访客仍在原上传链接内查询自己的申报。
+
+| 查询参数 | 说明 |
+| --- | --- |
+| `page`、`pageSize` | 默认第 1 页，每页 20 条。每页可取 1～100 条。 |
+| `dateField`、`from`、`to` | 默认按最近申报时间 `SUBMITTED_AT`，可选工作日期 `WORK_DATE`。起止日期均可省略，格式 `YYYY-MM-DD`，两端均含。按所选时间、工时 ID 倒序。按申报时间限定区间时不含从未提交的草稿。 |
+| `keyword` | 姓名、学号、选题名、需求标题、说明的子串，最多 100 字，`%` 和 `_` 按字面匹配。 |
+| `projectId` 或 `customProjectTitle` | 精确选择真实选题或自定义选题（最多 200 字）。同名的两类选题分开。 |
+| `status` | 可选 `DRAFT`、`SUBMITTED`、`CONFIRMED`、`REJECTED`。 |
+
+- `records` 为标准分页。每条包含工时 ID、`source`（`IN_APP` 或 `OPEN_PROJECT`）、选题、需求、校区、工作人员快照、工作日期、拍摄与修图分钟数、说明、当前状态、最近申报时间 `submittedAt`、审核时间 `reviewedAt` 和当前退回原因 `rejectReason`。
+- `history` 按时间顺序列出每次提交、确认和退回，以及提交时的时长、退回原因。没有提交流水时 `submittedAt` 为空。记录和流水上的 `backfilled=true` 表示回填的近似时间。
+- `totals` 按状态返回 `{ status, count, minutes }`。日期、关键词、选题筛选生效，状态和分页不影响各状态合计。重交不重复计数。
+- `projects` 只列当前账号有记录的选题 `{ id, title }`，独立于筛选条件。自定义选题的 `id` 为空。
 
 ## 12. 统计、导出与批量下载
 

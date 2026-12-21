@@ -74,6 +74,7 @@ export const notifications: Notification[] = requests.slice(0, 3).map((item, i) 
 export const worklogs = requests.map((item, i) => ({
   ...base, id: item.id, requestId: item.id, requestTitle: item.title, projectId: item.projectId,
   projectTitle: projects.find(project => project.id === item.projectId)?.title,
+  submittedAt: i === 0 ? null : date(-i, 9 + i), customProjectTitle: '',
   userId: user.id, memberName: user.displayName, userDisplayName: user.displayName,
   memberStudentId: members[0].studentId, workDate: date(-i - 1).slice(0, 10),
   shootingMinutes: 60 + i * 15, retouchingMinutes: 45, remark: '', status: i === 0 ? 'DRAFT' : i < 3 ? 'SUBMITTED' : 'CONFIRMED',

@@ -21,6 +21,7 @@ export interface Destination {
 const synonyms: Record<string, string> = {
   '/': '首页 工作区 home', '/photos': '图库 相册 照片 gallery', '/favorites': '星标 喜欢 收藏夹',
   '/notifications': '通知 站内信', '/directory': '联系人', '/worklogs': '工作量',
+  '/my-worklogs': '我的申报 工时查询 工时明细 申报记录 审核状态',
   '/admin': '后台 管理员面板 概览 仪表盘 运行状态', '/admin/users': '用户 成员 帐号 账号 账号管理 同步',
   '/admin/audit-logs': '审计 记录', '/admin/permissions': '角色 权限组',
   '/admin/two-factor': '双重认证 MFA 2FA', '/admin/backups': '数据库 恢复',

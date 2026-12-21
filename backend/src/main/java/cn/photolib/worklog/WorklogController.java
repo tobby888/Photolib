@@ -25,6 +25,7 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class WorklogController {
     private final WorklogService service;
+    private final MyWorklogService myWorklogs;
 
     @AuditAction("填写工时")
     @PostMapping("/requests/{requestId}/worklogs")
@@ -60,6 +61,13 @@ public class WorklogController {
             @AuthenticationPrincipal AuthenticatedUser user) {
         return ApiResponse.ok(service.list(page, pageSize, new WorklogService.ListFilter(
                 requestId, projectId, campusId, userId, status, from, to, keyword, source), user));
+    }
+
+    @GetMapping("/worklogs/mine")
+    @PreAuthorize("hasAnyAuthority('WORKLOG_SUBMIT','PROJECT_OPEN_UPLOAD')")
+    ApiResponse<MyWorklogService.Result> mine(@Valid @ModelAttribute MyWorklogService.Filter filter,
+                                               @AuthenticationPrincipal AuthenticatedUser user) {
+        return ApiResponse.ok(myWorklogs.list(user, filter));
     }
 
     /** 工时记录页搜索提示：列出当前账号可见的全部工时成员（学号 + 姓名）配对。 */
