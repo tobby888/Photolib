@@ -199,6 +199,19 @@ public class BatchUploadService {
         return view(requireOwned(id, user));
     }
 
+    /** 轮询只需要计数。确认文件夹标签和展示失败原因时才读条目，始终走完整的批次鉴权。 */
+    public BatchProgress progress(String id, AuthenticatedUser user) {
+        PhotoUploadBatchEntity batch = requireOwned(id, user);
+        List<ProgressItem> items = switch (batch.getStatus()) {
+            case WAITING_METADATA -> waitingNames(id);
+            case PARTIALLY_SUCCEEDED -> itemMapper.progressItems(id, BatchItemStatus.FAILED);
+            default -> List.of();
+        };
+        return new BatchProgress(new ProgressSummary(id, batch.getMode(), batch.getStatus(),
+                batch.getTotalCount(), batch.getSuccessCount(), batch.getFailureCount(), batch.getFailureReason()),
+                items);
+    }
+
     @Transactional
     public BatchView setMetadata(String batchId, Long itemId, ItemMetadata metadata, AuthenticatedUser user) {
         PhotoUploadBatchEntity batch = requireOwned(batchId, user);
@@ -231,6 +244,12 @@ public class BatchUploadService {
 
     @Transactional
     public BatchView setMetadataForAll(String batchId, BatchMetadata metadata, AuthenticatedUser user) {
+        return setMetadataForAll(batchId, metadata, user, false);
+    }
+
+    @Transactional
+    public BatchView setMetadataForAll(String batchId, BatchMetadata metadata, AuthenticatedUser user,
+                                        boolean compact) {
         PhotoUploadBatchEntity batch = requireOwned(batchId, user);
         if (batch.getRequestId() == null && batch.getProjectId() != null) {
             requireProjectUploadAccess(batch.getProjectId(), user);
@@ -241,9 +260,10 @@ public class BatchUploadService {
         var photographer = PublicPhoto.resolve(metadata.publicPhoto(), metadata.photographerContactId(),
                 campusId, campusMemberService);
         projectService.requireAcceptsPhotographer(batch.getProjectId(), photographer.isPublic());
-        return finishAllWithSnapshot(batchId, new PhotoSnapshot(
+        PhotoUploadBatchEntity updated = finishAllWithSnapshot(batchId, new PhotoSnapshot(
                 photographer.studentId(), photographer.name(), campusId, user.id(), null,
                 metadata.takenAt(), metadata.description(), metadata.tags(), metadata.itemTags()));
+        return compact ? new BatchView(updated, List.of()) : view(updated);
     }
 
     // ------------------------------------------------------------------ 中立接口
@@ -314,7 +334,7 @@ public class BatchUploadService {
         return transactions.execute(status -> {
             transitionBatch(batchId, BatchStatus.UPLOADING, BatchStatus.PROCESSING);
             events.publishEvent(new BatchProcessingService.ZipProcessRequested(batchId));
-            return view(batchMapper.selectById(batchId));
+            return new BatchView(batchMapper.selectById(batchId), List.of());
         });
     }
 
@@ -327,7 +347,7 @@ public class BatchUploadService {
      * 状态迁移之前**——被拒时批次原样留在待整理状态，可以改完再来一次。</p>
      */
     @Transactional
-    public BatchView finishAllWithSnapshot(String batchId, PhotoSnapshot snapshot) {
+    public PhotoUploadBatchEntity finishAllWithSnapshot(String batchId, PhotoSnapshot snapshot) {
         PhotoUploadBatchEntity batch = batchMapper.selectById(batchId);
         if (batch == null) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "上传批次不存在");
         if (batch.getStatus() != BatchStatus.WAITING_METADATA) {
@@ -356,12 +376,26 @@ public class BatchUploadService {
         if (!write.zipPhotoIds.isEmpty()) enqueueZipPhotos(write.zipPhotoIds);
         if (photoFilterCache != null) photoFilterCache.invalidateAll();
         refreshBatch(batchId);
-        return view(batchMapper.selectById(batchId));
+        return batchMapper.selectById(batchId);
+    }
+
+    public List<ProgressItem> waitingNames(String batchId) {
+        return itemMapper.progressItems(batchId, BatchItemStatus.WAITING_METADATA);
+    }
+
+    public int waitingCount(String batchId) {
+        return Math.toIntExact(itemMapper.selectCount(Wrappers.<PhotoUploadItemEntity>lambdaQuery()
+                .eq(PhotoUploadItemEntity::getBatchId, batchId)
+                .eq(PhotoUploadItemEntity::getStatus, BatchItemStatus.WAITING_METADATA)));
     }
 
     /** 等着被整理成照片的条目，按 id 升序（解包顺序）。 */
-    public List<PhotoUploadItemEntity> waitingItems(String batchId) {
+    private List<PhotoUploadItemEntity> waitingItems(String batchId) {
         return itemMapper.selectList(Wrappers.<PhotoUploadItemEntity>lambdaQuery()
+                .select(PhotoUploadItemEntity::getId, PhotoUploadItemEntity::getOriginalFileName,
+                        PhotoUploadItemEntity::getTempObjectKey, PhotoUploadItemEntity::getTempLocalPath,
+                        PhotoUploadItemEntity::getContentType, PhotoUploadItemEntity::getSize,
+                        PhotoUploadItemEntity::getSha256)
                 .eq(PhotoUploadItemEntity::getBatchId, batchId)
                 .eq(PhotoUploadItemEntity::getStatus, BatchItemStatus.WAITING_METADATA)
                 .orderByAsc(PhotoUploadItemEntity::getId));
@@ -780,4 +814,9 @@ public class BatchUploadService {
                              java.time.Instant expiresAt) {}
     public record BatchTicket(String batchId, BatchMode mode, List<ItemTicket> tickets) {}
     public record BatchView(PhotoUploadBatchEntity batch, List<PhotoUploadItemEntity> items) {}
+    public record BatchProgress(ProgressSummary batch, List<ProgressItem> items) {}
+    public record ProgressSummary(String id, BatchMode mode, BatchStatus status, int totalCount,
+                                  int successCount, int failureCount, String failureReason) {}
+    public record ProgressItem(Long id, String originalFileName, String folderPath, BatchItemStatus status,
+                               String failureReason) {}
 }

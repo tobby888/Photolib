@@ -52,6 +52,13 @@ public class BatchUploadController {
         return ApiResponse.ok(service.get(id, user));
     }
 
+    @GetMapping(value = "/batches/{id}", params = "compact=true")
+    @PreAuthorize("hasAnyAuthority('PHOTO_UPLOAD','REQUEST_PHOTO_MANAGE')")
+    ApiResponse<BatchUploadService.BatchProgress> progress(@PathVariable String id,
+                                                          @AuthenticationPrincipal AuthenticatedUser user) {
+        return ApiResponse.ok(service.progress(id, user));
+    }
+
     @AuditAction("修改批量上传的图片信息")
     @PutMapping("/batches/{batchId}/items/{itemId}/metadata")
     @PreAuthorize("hasAnyAuthority('PHOTO_UPLOAD','REQUEST_PHOTO_MANAGE')")
@@ -70,12 +77,13 @@ public class BatchUploadController {
     @PreAuthorize("hasAnyAuthority('PHOTO_UPLOAD','REQUEST_PHOTO_MANAGE')")
     ApiResponse<BatchUploadService.BatchView> batchMetadata(
             @PathVariable String batchId,
+            @RequestParam(defaultValue = "false") boolean compact,
             @Valid @RequestBody BatchMetadataRequest request,
             @AuthenticationPrincipal AuthenticatedUser user) {
         return ApiResponse.ok(service.setMetadataForAll(batchId,
                 new BatchUploadService.BatchMetadata(request.description(),
                         request.photographerContactId(), request.takenAt(), request.tags(),
-                        request.publicPhoto(), ItemTagsRequest.toMap(request.itemTags())), user));
+                        request.publicPhoto(), ItemTagsRequest.toMap(request.itemTags())), user, compact));
     }
 
     record CreateRequest(@NotNull BatchMode mode, Long requestId, Long projectId,

@@ -45,6 +45,13 @@ public interface PhotoUploadItemMapper extends BaseMapper<PhotoUploadItemEntity>
     @Delete("DELETE FROM photo_zip_queue WHERE photo_id = #{id}")
     int claimZipPhoto(@Param("id") Long id);
 
+    @Select("""
+            SELECT id, original_file_name, folder_path, status, failure_reason
+            FROM photo_upload_item WHERE batch_id = #{batchId} AND status = #{status} ORDER BY id
+            """)
+    List<BatchUploadService.ProgressItem> progressItems(@Param("batchId") String batchId,
+                                                       @Param("status") BatchItemStatus status);
+
     @Update("""
             UPDATE photo_upload_item SET status = #{next}, updated_at = #{now}
             WHERE id = #{id} AND status = #{expected}

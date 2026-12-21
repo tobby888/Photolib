@@ -496,11 +496,11 @@ public class OpenProjectUploadService {
         if (requestedItemTags != null) {
             requestedItemTags.forEach((itemId, value) -> itemTags.put(itemId, PhotoTags.uploaderTags(value)));
         }
-        BatchUploadService.BatchView view = batchService.finishAllWithSnapshot(batchId,
+        PhotoUploadBatchEntity updated = batchService.finishAllWithSnapshot(batchId,
                 new BatchUploadService.PhotoSnapshot(uploader.studentId(), uploader.name(), campusId,
                         uploader.userId(), null, takenAt == null ? LocalDateTime.now(clock) : takenAt, null,
                         tags, itemTags));
-        return view(view.batch());
+        return view(updated);
     }
 
     /** 批次必须是本人在开放项目上传页开的；站内批量上传开的批次不在这里继续，反之亦然。 */
@@ -515,8 +515,8 @@ public class OpenProjectUploadService {
 
     private OwnBatch view(PhotoUploadBatchEntity batch) {
         List<OwnBatchItem> items = batch.getStatus() != BatchStatus.WAITING_METADATA ? List.of()
-                : batchService.waitingItems(batch.getId()).stream()
-                        .map(item -> new OwnBatchItem(item.getId(), item.getOriginalFileName(), item.getFolderPath()))
+                : batchService.waitingNames(batch.getId()).stream()
+                        .map(item -> new OwnBatchItem(item.id(), item.originalFileName(), item.folderPath()))
                         .toList();
         return new OwnBatch(batch.getId(), batch.getStatus(),
                 batch.getTotalCount() == null ? 0 : batch.getTotalCount(),
