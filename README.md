@@ -61,7 +61,9 @@
 
 ### 原生图片处理
 
-成品图压缩、缩略图生成和后台预览图重建都在受控的串行/有界执行器中调用 `backend/native/` 的 Zig 原生组件：新上传走 `photoProcessingExecutor`，全库预览维护走独立的 `previewRegenerationExecutor`，避免互相占用队列。常规 JPEG 使用 libjpeg-turbo、PNG 使用固定版本的 stb 并保留透明通道；需要重新编码时，达到 100 MP、任一边达到 30,000 像素、按实际解码通道数估算的像素缓冲超过 128 MiB，或 EXIF Orientation 不为 1 的图片会改走 libvips 8.18.3 的文件式、顺序读取管线，所有缩略图也会按同一规则正确应用方向。小于成品图目标体积的文件仍只读头部并原样复制、保留 EXIF，不做完整像素解码；记录到数据库的宽高会按 EXIF 方向换算。libvips 的大图/方向分支使用 down-only、自动方向校正；JPEG 使用倍率换算质量、4:2:0、优化编码并去除元数据，PNG 使用无损 compression 9 并去除非像素元数据。原生层仍限制输入 100 MiB、输出 256 MiB、10 亿像素及单边 100,000 像素，并把 libvips 并发设为 1、关闭缓存；超阈值的隔行 PNG 会被拒绝，因为它不能保证顺序解码的有界内存；超阈值的渐进式 JPEG 仍走 libvips 的缩小加载，但 libjpeg 要把整幅图的 DCT 系数留在内存里，所以按"每个 8×8 块 × 分量 × 128 字节"（不计色度抽样的上界）估算，超过 512 MiB（RGB 约 8900 万像素）才拒绝，并提示上传者改用基线 JPEG 导出。所有 libvips 调用在原生层共用一把进程级互斥锁，所以无论 `PHOTO_PROCESSING_THREADS` 设多大，同一时刻最多只有一份这样的缓冲，但内存预算里要留出这 512 MiB。ZIP 条目会流式解压到临时目录，避免完整进入 Java 堆。
+成品图压缩、缩略图生成和后台预览图重建使用 `backend/native/` 的 Zig 原生组件。新上传走 `photoProcessingExecutor`，全库预览维护走独立的 `previewRegenerationExecutor`。小于或等于成品目标体积的文件保留原始字节和 EXIF，宽高会按 EXIF 方向换算。普通 JPEG 使用 libjpeg-turbo，优先尝试逐行编解码，超出目标体积时再走质量和尺寸搜索。普通 PNG 通过固定版本的 stb 从文件解码，保留透明通道。
+
+需要重新编码时，达到 100 MP、任一边达到 30,000 像素、按实际通道数估算的像素缓冲超过 128 MiB，或 EXIF Orientation 不为 1 的图片改走 libvips 8.18.3，按需缩小并校正方向。JPEG 使用 4:2:0，在释放解码器后单独优化霍夫曼表。PNG 使用无损 compression 9。所有本地缩略图也走 libvips。原生层仍限制输入 100 MiB、输出 256 MiB、10 亿像素及单边 100,000 像素，关闭 libvips 缓存，并串行执行 libvips 操作。超出流式处理阈值的隔行 PNG 会被拒绝。大幅渐进式 JPEG 需要整幅图的 DCT 系数，估算时考虑色度抽样，系数超过 384 MiB 时提示改用基线 JPEG。该限制只覆盖系数缓冲，运行时还要为其他内存留出空间。
 
 构建阶段会生成并打包以下 x86-64 组件：
 
@@ -75,6 +77,8 @@ native/linux-x86_64/libvips-cpp.so.8.18.3
 应用启动后按系统和架构加载对应组件。当前仅支持 Windows x86-64 和 Linux x86-64；Linux 运行环境需要 glibc 2.28+、`libstdc++.so.6`（至少提供 `GLIBCXX_3.4.22`）与 `libgcc_s.so.1`。首次原生构建需要联网下载并校验锁定版本的 libjpeg-turbo、stb 与 libvips 依赖包，后续可复用本地缓存；GPL/LGPL/MPL 许可正文改为随仓库分发在 `backend/native/licenses/`，构建时只按 SHA-256 校验、不再联网取回（gnu.org、mozilla.org 在部分构建网络上不可达，会让原生构建卡在连接超时）。Windows/Linux 发布流水线应分别在目标系统实际加载组件并运行图片处理测试，不能只检查另一平台资源是否存在。
 
 `PHOTO_PROCESSING_THREADS` 的取值范围是 1～32，默认 1。每个线程都可能持有一张高像素图片的原生像素缓冲，提高线程数前应先评估内存峰值并使用真实相机图片压测。
+
+**多人上传 ZIP** 时，图库、分享链接和开放项目共用一个串行解包线程，压图队列由数据库保存（Flyway V94）。解包和压图可同时进行，ZIP 调度器一次只向原生处理池提交一张图片，单张上传仍可优先处理。2 核 2 GiB 且 MySQL 同机时建议保留默认线程数，将 `PHOTO_PROCESSING_TEMPORARY_DIRECTORY` 指向重启后仍存在的磁盘目录，避免内存盘。标签确认前请保持上传页面打开。详见[并发压测、恢复行为和部署注意事项](docs/ZIP_UPLOAD_BENCHMARK.md)。
 
 ## 本地开发
 
