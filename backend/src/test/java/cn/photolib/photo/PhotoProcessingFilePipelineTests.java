@@ -160,16 +160,21 @@ class PhotoProcessingFilePipelineTests {
         PreviewProfilePolicy cloudPolicy = new PreviewProfilePolicy(cloud, new PreviewProfileRepository(jdbc));
         OssThumbnailJobs previewJobs = mock(OssThumbnailJobs.class);
         var pending = new OssThumbnailJobs.Pending(new CompletableFuture<>());
-        when(previewJobs.begin(eq(PHOTO_ID), any(Path.class), eq("image/jpeg"), eq(size), any()))
+        var original = new OssThumbnailJobs.Source(ORIGINAL_KEY, "image/jpeg", size);
+        when(previewJobs.beginZip(eq(PHOTO_ID), eq(original), any()))
                 .thenReturn(pending);
         ImageCompressor finishedEncoder = spy(compressor);
         doAnswer(call -> {
-            verify(previewJobs).begin(eq(PHOTO_ID), any(Path.class), eq("image/jpeg"), eq(size), any());
+            verify(previewJobs).beginZip(eq(PHOTO_ID), eq(original), any());
             assertThat(pending.committed()).isNotCompleted();
-            return call.callRealMethod();
-        }).when(finishedEncoder).compress(any(Path.class), any(Path.class), anyString(), anyLong());
+            var result = (ImageCompressor.FileResult) call.callRealMethod();
+            assertThat(result.path()).isEqualTo(source);
+            return result;
+        }).when(finishedEncoder).prepareZipEntry(any(), any(), anyString(), anyLong(), any());
+        ObjectStorageService serverStorage = spy(storage);
+        when(serverStorage.tryCopy(ORIGINAL_KEY, PHOTO_KEY)).thenReturn(true);
         PhotoProcessingService service = new PhotoProcessingService(
-                photoMapper, userMapper, storage, cloud,
+                photoMapper, userMapper, serverStorage, cloud,
                 new NativeImageTaskPool(processingExecutor, finishedEncoder), workspace,
                 batchItemMapper, batchMapper, cloudPolicy, transactions, previewJobs);
 
@@ -179,7 +184,10 @@ class PhotoProcessingFilePipelineTests {
             var photo = photoMapper.selectById(PHOTO_ID);
             assertThat(photo.getStatus()).isEqualTo(cn.photolib.photo.model.PhotoStatus.AVAILABLE);
             assertThat(photo.getThumbnailObjectKey()).isNull();
-            assertThat(pending.committed().join().key()).isEqualTo(PHOTO_KEY);
+            assertThat(pending.committed().get(5, TimeUnit.SECONDS).key()).isEqualTo(PHOTO_KEY);
+            verify(serverStorage).tryCopy(ORIGINAL_KEY, PHOTO_KEY);
+            verify(serverStorage, never()).put(eq(PHOTO_KEY), any(), anyLong(), anyString(), any());
+            verify(previewJobs, never()).begin(anyLong(), any(), anyString(), anyLong(), any());
             verify(finishedEncoder, never()).thumbnail(any(), any(), anyString(), anyInt(), anyDouble());
 
             String preview = OssAvifPreview.key("uploads", PHOTO_ID);
@@ -264,8 +272,7 @@ class PhotoProcessingFilePipelineTests {
 
         ImageCompressor brokenCompressor = spy(compressor);
         doThrow(new AssertionError("synthetic native failure"))
-                .when(brokenCompressor).compress(any(Path.class), any(Path.class),
-                        anyString(), anyLong());
+                .when(brokenCompressor).prepareZipEntry(any(), any(), anyString(), anyLong(), any());
         PhotoProcessingService isolated = new PhotoProcessingService(
                 photoMapper, userMapper, storage, properties,
                 new NativeImageTaskPool(processingExecutor, brokenCompressor),
@@ -316,8 +323,7 @@ class PhotoProcessingFilePipelineTests {
         doThrow(new UnprocessableImageException(
                 "这张图片是分辨率很高的渐进式 JPEG，超出了服务器的解码内存上限。",
                 "超大渐进式 JPEG 超出解码内存上限"))
-                .when(rejectingCompressor).compress(any(Path.class), any(Path.class),
-                        anyString(), anyLong());
+                .when(rejectingCompressor).prepareZipEntry(any(), any(), anyString(), anyLong(), any());
         PhotoProcessingService isolated = new PhotoProcessingService(
                 photoMapper, userMapper, storage, properties,
                 new NativeImageTaskPool(processingExecutor, rejectingCompressor),

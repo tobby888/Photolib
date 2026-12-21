@@ -158,16 +158,31 @@ public class PhotoProcessingService {
             PreviewProfilePolicy.CommitPermit cloudPermit = properties.usesOss()
                     ? previewProfiles.permitForNewPreview() : null;
             if (cloudPermit != null && cloudPermit.profile().cloud()) {
-                pending = ossThumbnails.begin(photoId, source, photo.getContentType(), sourceSize, cloudPermit);
+                // ZIP 只给整个压缩包签过 PUT，单张原片由服务端校验后写入，浏览器不能覆盖它。
+                pending = batchSource == null
+                        ? ossThumbnails.begin(photoId, source, photo.getContentType(), sourceSize, cloudPermit)
+                        : ossThumbnails.beginZip(photoId, new OssThumbnailJobs.Source(
+                                photo.getOriginalObjectKey(), photo.getContentType(), sourceSize), cloudPermit);
             }
-            ImageCompressor.FileResult result = animation.keepAsIs()
-                    ? compressor.keepAsIs(source, processedPath, photo.getContentType(), animation)
-                    : compressor.compress(source, processedPath, photo.getContentType(),
-                            properties.imageTargetBytes());
+            ImageCompressor.FileResult result;
+            if (batchSource != null) {
+                result = compressor.prepareZipEntry(source, processedPath, photo.getContentType(),
+                        properties.imageTargetBytes(), animation);
+            } else {
+                result = animation.keepAsIs()
+                        ? compressor.keepAsIs(source, processedPath, photo.getContentType(), animation)
+                        : compressor.compress(source, processedPath, photo.getContentType(),
+                                properties.imageTargetBytes());
+            }
             if (!animation.keepAsIs() && result.size() > properties.imageTargetBytes()) {
                 throw new IllegalArgumentException("图片无法在保留最低可用尺寸的同时压缩至 10 MiB");
             }
-            upload(photo.getObjectKey(), result.path(), result.size(), result.contentType());
+            boolean copiedInBucket = batchSource != null && batchSource.equals(result.path())
+                    && properties.usesOss()
+                    && storage.tryCopy(photo.getOriginalObjectKey(), photo.getObjectKey());
+            if (!copiedInBucket) {
+                upload(photo.getObjectKey(), result.path(), result.size(), result.contentType());
+            }
 
             PreviewProfilePolicy.CommitPermit previewPermit = cloudPermit == null
                     ? previewProfiles.permitForNewPreview() : cloudPermit;

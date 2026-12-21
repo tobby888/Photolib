@@ -74,6 +74,37 @@ class OssThumbnailJobsTests {
     }
 
     @Test
+    void zipUsesTheVerifiedOriginalWithoutRestagingOrDeletingIt() throws Exception {
+        start();
+        var original = new OssThumbnailJobs.Source("temporary/batches/zip/1.jpg", TYPE, 10);
+        when(encoder.generate(eq(42L), eq(original.key()), eq(TYPE), eq(10L), anyString()))
+                .thenAnswer(call -> new OssAvifPreview.Thumbnail(call.getArgument(4), 731));
+        when(photos.attachCloudThumbnail(eq(42L), eq(FINISHED), anyString(), eq(731L), any()))
+                .thenReturn(1);
+        var pending = jobs.beginZip(42, original, permit);
+        verify(encoder, timeout(5000)).generate(eq(42L), eq(original.key()), eq(TYPE), eq(10L), anyString());
+        verifyNoInteractions(photos);
+        pending.publish(new OssThumbnailJobs.Source(FINISHED, TYPE, 5));
+        verify(photos, timeout(5000)).attachCloudThumbnail(eq(42L), eq(FINISHED), anyString(), eq(731L), any());
+        verifyNoInteractions(storage);
+        verify(encoder, never()).delete(original.key());
+    }
+
+    @Test
+    void unusableZipOriginalFallsBackToTheCommittedFinishedKey() throws Exception {
+        start();
+        var original = new OssThumbnailJobs.Source("temporary/batches/zip/1.jpg", TYPE, 10);
+        when(encoder.generate(eq(42L), eq(original.key()), eq(TYPE), eq(10L), anyString()))
+                .thenThrow(new OssAvifPreview.UnusableImage("unsupported"));
+        when(encoder.generate(eq(42L), eq(FINISHED), eq(TYPE), eq(5L), anyString()))
+                .thenAnswer(call -> new OssAvifPreview.Thumbnail(call.getArgument(4), 731));
+        jobs.beginZip(42, original, permit).publish(new OssThumbnailJobs.Source(FINISHED, TYPE, 5));
+        verify(photos, timeout(5000)).attachCloudThumbnail(eq(42L), eq(FINISHED), anyString(), eq(731L), any());
+        verify(encoder, never()).delete(original.key());
+        verifyNoInteractions(storage);
+    }
+
+    @Test
     void oversizedOriginalUsesTheFinishedObjectWithoutRestagingTheInput() throws Exception {
         start();
         when(encoder.generate(eq(42L), eq(FINISHED), eq(TYPE), eq(12L), anyString()))

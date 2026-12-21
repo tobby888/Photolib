@@ -37,13 +37,23 @@ class OssThumbnailJobs {
     /** Start cloud I/O now; only the virtual thread waits for publication. */
     Pending begin(long photoId, Path validatedFile, String contentType, long size,
                   PreviewProfilePolicy.CommitPermit permit) {
+        return begin(photoId, validatedFile, new Source(null, contentType, size), permit);
+    }
+
+    /** Only the server-created ZIP entry is immutable. Never pass a browser PUT key here. */
+    Pending beginZip(long photoId, Source verifiedOriginal, PreviewProfilePolicy.CommitPermit permit) {
+        return begin(photoId, null, verifiedOriginal, permit);
+    }
+
+    private Pending begin(long photoId, Path validatedFile, Source original,
+                          PreviewProfilePolicy.CommitPermit permit) {
         Pending pending = new Pending(new CompletableFuture<>());
         if (!queued.tryAcquire()) return pending; // Reconciliation can repair the absent preview.
-        Path snapshot = snapshot(photoId, validatedFile, size);
+        Path snapshot = validatedFile == null ? null : snapshot(photoId, validatedFile, original.size());
         try {
             workers.execute(() -> {
                 try {
-                    generate(photoId, snapshot, contentType, size, permit, pending);
+                    generate(photoId, snapshot, original, permit, pending);
                 } finally {
                     removeSnapshot(snapshot);
                     queued.release();
@@ -71,15 +81,17 @@ class OssThumbnailJobs {
         }
     }
 
-    private void generate(long photoId, Path snapshot, String contentType, long size,
+    private void generate(long photoId, Path snapshot, Source original,
                           PreviewProfilePolicy.CommitPermit permit, Pending pending) {
         String key = OssAvifPreview.key("uploads", photoId);
         OssAvifPreview.Thumbnail saved = null;
         boolean attached = false;
         try {
-            if (snapshot != null) {
+            if (snapshot != null || original.eligible()) {
                 try {
-                    saved = generateFromSnapshot(photoId, snapshot, contentType, size, key);
+                    saved = snapshot != null
+                            ? generateFromSnapshot(photoId, snapshot, original.contentType(), original.size(), key)
+                            : encoder.generate(photoId, original.key(), original.contentType(), original.size(), key);
                 } catch (OssAvifPreview.UnusableImage unsupportedOriginal) {
                     // A large or unusual source may become eligible after finished-image compression.
                 }
