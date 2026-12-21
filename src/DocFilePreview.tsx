@@ -1,6 +1,6 @@
 import { Alert, Button, Skeleton } from 'antd'
 import { useEffect, useRef, useState, type SyntheticEvent } from 'react'
-import { api, http } from './api'
+import { fileReaderApi, http } from './api'
 import { fileSessionHeaders } from './docFileShare'
 import type { DocFile, DocFileTicket } from './types'
 
@@ -21,7 +21,7 @@ export default function DocFilePreview({ path, file, session, allowDownload = tr
     const controller = new AbortController()
     // 严格模式初次挂载会立即卸载再挂载。延后签发，避免重复扣流量。
     const start = window.setTimeout(() => {
-      void api<DocFileTicket>({
+      void fileReaderApi<DocFileTicket>({
         method: 'POST', url: `${path}/preview`, headers: fileSessionHeaders(session), signal: controller.signal,
       }).then(setTicket).catch(reason => {
         if (!controller.signal.aborted) setError((reason as Error).message)
@@ -37,6 +37,7 @@ export default function DocFilePreview({ path, file, session, allowDownload = tr
     action={<Button size="small" onClick={() => setAttempt(n => n + 1)}>重试</Button>} />
   if (!ticket) return <Skeleton active paragraph={{ rows: 4 }} />
 
+  // 浏览器凭短期票据分段读取文件，登录令牌和分享密码会话只放在签票请求头里。
   const src = http.getUri({ url: `/public/doc-files/previews/${ticket.token}` })
   if (file.previewType === 'application/pdf') {
     return <iframe className="docs-pdf-frame" style={{ height: '70vh' }} title={file.fileName}

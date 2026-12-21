@@ -2,7 +2,7 @@ import { DownloadOutlined, LinkOutlined, LoginOutlined } from '@ant-design/icons
 import { Alert, App, Button, Form, Input, Skeleton, Space, Tag, Typography } from 'antd'
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
-import { api, ApiError, http } from '../api'
+import { api, ApiError, fileReaderApi, http } from '../api'
 import { useAuth } from '../auth'
 import { BrandGlyph, useBranding } from '../branding'
 import DocFilePreview from '../DocFilePreview'
@@ -42,7 +42,8 @@ function SharedFile({ token }: { token: string }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const access = useLoad(async () => ({
-    ...await api<DocFileAccess>({ url: path, headers: fileSessionHeaders(session) }),
+    ...await fileReaderApi<DocFileAccess>({ url: path, headers: fileSessionHeaders(session) },
+      access => access.membersEnabled && !access.file),
     checkedSession: session,
   }), null, [session, sessionVerified])
   const data = access.data
@@ -119,7 +120,7 @@ function SharedFile({ token }: { token: string }) {
   const download = async () => {
     setBusy(true)
     try {
-      const signed = await api<DocFileDownload>({
+      const signed = await fileReaderApi<DocFileDownload>({
         method: 'POST', url: `${path}/download`, headers: fileSessionHeaders(session),
       })
       startBrowserDownload(new URL(signed.downloadUrl, new URL(http.getUri(), window.location.href)).href)
