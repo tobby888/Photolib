@@ -2,6 +2,7 @@ package cn.photolib.photo;
 
 import cn.photolib.photo.batch.BatchUploadService;
 import cn.photolib.storage.ObjectStorageService;
+import cn.photolib.storage.StorageProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,6 +17,8 @@ import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 /**
  * "传了一半就走"留下的临时对象的回收。
@@ -155,6 +158,52 @@ class AbandonedUploadCleanupJobTests {
         // 标成 FAILED，界面上才看得出这一包没成，而不是永远"上传中"。
         assertThat(batch[0]).isEqualTo("FAILED");
         assertThat(batch[1]).isNull();
+    }
+
+    @Test
+    void claimsExpiredZipFilesBeforeDeletingAndRetriesStorageFailures(
+            @Autowired StorageProperties properties) throws Exception {
+        String batchId = "cleanup-zip-retry";
+        String key = "temporary/batches/" + batchId + "/archive.zip";
+        storage.put(key, new ByteArrayInputStream(new byte[]{1}), 1, "application/zip");
+        var old = LocalDateTime.now(clock).minusDays(3);
+        var file = workspace.createBatchFile("cleanup-file-retry", ".jpg");
+        java.nio.file.Files.writeString(file, "extracted");
+        jdbc.sql("""
+                INSERT INTO photo_upload_batch (id, mode, created_by, archive_object_key, status,
+                                               total_count, upload_url_expires_at, updated_at)
+                VALUES (:id, 'ZIP', :uploader, :key, 'UPLOADING', 0, :old, :old),
+                       ('cleanup-file-retry', 'ZIP', :uploader, NULL, 'WAITING_METADATA', 1, :old, :old)
+                """).param("id", batchId).param("uploader", UPLOADER_ID)
+                .param("key", key).param("old", old).update();
+        jdbc.sql("""
+                INSERT INTO photo_upload_item
+                    (batch_id, original_file_name, temp_object_key, temp_local_path, content_type, size, status)
+                VALUES ('cleanup-file-retry', 'one.jpg', 'temp/one.jpg', :path, 'image/jpeg', 9, 'WAITING_METADATA')
+                """).param("path", file.toString()).update();
+        var failingStorage = spy(storage);
+        var failingWorkspace = spy(workspace);
+        doAnswer(call -> {
+            assertThat(jdbc.sql("SELECT status FROM photo_upload_batch WHERE id=:id")
+                    .param("id", batchId).query(String.class).single()).isEqualTo("FAILED");
+            throw new IllegalStateException("storage unavailable");
+        }).when(failingStorage).delete(key);
+        doAnswer(call -> {
+            assertThat(jdbc.sql("SELECT status FROM photo_upload_item WHERE batch_id='cleanup-file-retry'")
+                    .query(String.class).single()).isEqualTo("FAILED");
+            throw new IllegalStateException("file busy");
+        }).when(failingWorkspace).deleteBatchFile(file);
+        try {
+            new AbandonedUploadCleanupJob(failingStorage, properties, failingWorkspace, jdbc, clock).cleanup();
+            assertThat(file).isRegularFile();
+            assertThat(objectExists(key)).isTrue();
+            job.cleanup();
+            assertThat(file).doesNotExist();
+            assertThat(objectExists(key)).isFalse();
+        } finally {
+            if (java.nio.file.Files.exists(file)) workspace.deleteBatchFile(file);
+            if (objectExists(key)) storage.delete(key);
+        }
     }
 
     @Test
