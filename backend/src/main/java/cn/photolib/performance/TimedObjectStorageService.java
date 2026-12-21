@@ -141,6 +141,11 @@ public class TimedObjectStorageService implements ObjectStorageService, AutoClos
     }
 
     @Override
+    public boolean tryCopy(String sourceKey, String destinationKey) {
+        return timed("tryCopy", destinationKey, null, () -> delegate.tryCopy(sourceKey, destinationKey));
+    }
+
+    @Override
     public void delete(String objectKey) {
         timed("delete", objectKey, null, () -> {
             delegate.delete(objectKey);

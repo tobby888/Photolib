@@ -44,6 +44,20 @@ class TimedObjectStorageServiceTests {
     }
 
     @Test
+    void forwardsBucketCopiesAndPreservesTheFallbackSignal() {
+        ObjectStorageService delegate = mock(ObjectStorageService.class);
+        SnapshotRecorder recorder = mock(SnapshotRecorder.class);
+        when(recorder.active()).thenReturn(false, true, true);
+        when(delegate.tryCopy("original", "finished")).thenReturn(true, true, false);
+        var storage = new TimedObjectStorageService(delegate, recorder);
+        assertThat(storage.tryCopy("original", "finished")).isTrue();
+        verify(recorder, never()).storage(anyString(), anyString(), anyLong(), anyBoolean(), any(), any());
+        assertThat(storage.tryCopy("original", "finished")).isTrue();
+        verify(recorder).storage(eq("tryCopy"), eq("finished"), anyLong(), eq(true), eq(null), eq(null));
+        assertThat(storage.tryCopy("original", "finished")).isFalse();
+    }
+
+    @Test
     void openIsRecordedWhenTheStreamIsClosedWithTheBytesActuallyRead() throws Exception {
         ObjectStorageService delegate = mock(ObjectStorageService.class);
         SnapshotRecorder recorder = mock(SnapshotRecorder.class);
