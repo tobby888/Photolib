@@ -2,6 +2,7 @@ package cn.photolib.common.upload;
 
 import org.springframework.stereotype.Component;
 
+import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -27,6 +28,7 @@ import java.util.zip.ZipInputStream;
  */
 @Component
 public class SafeImageZipExtractor {
+    private static final int BUFFER_BYTES = 64 * 1024;
 
     /** Legacy encoding of names in archives zipped by Chinese Windows, absent on a trimmed JDK. */
     private static final Charset LEGACY_CHINESE_CHARSET = legacyChineseCharset();
@@ -75,23 +77,31 @@ public class SafeImageZipExtractor {
                                          Integer maxDisplayNameCodePoints,
                                          boolean acceptGif) throws IOException {
         List<ExtractedImage> extracted = new ArrayList<>();
-        long expandedTotal = 0;
+        byte[] buffer = new byte[BUFFER_BYTES];
+        long remaining = limits.maxExpandedBytes();
         // ISO-8859-1 keeps non-UTF-8 entry names as raw bytes for decodeEntryName instead of
         // letting ZipInputStream reject the archive; UTF-8-flagged names bypass this charset.
-        try (ZipInputStream zip = new ZipInputStream(source, StandardCharsets.ISO_8859_1)) {
+        try (ZipInputStream zip = new ZipInputStream(
+                new BufferedInputStream(source, BUFFER_BYTES), StandardCharsets.ISO_8859_1)) {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
                 String entryName = validateEntryPath(decodeEntryName(entry.getName()));
-                if (entry.isDirectory() || entryName.endsWith("/")) continue;
-                if (isMacOsMetadata(entryName)) continue;
-                String baseName = baseName(entryName);
-                String originalFileName = maxDisplayNameCodePoints == null
-                        ? ImageUploadPolicy.safeDisplayFileName(baseName)
-                        : ImageUploadPolicy.safeDisplayFileName(baseName, maxDisplayNameCodePoints);
-                String contentType = acceptGif
-                        ? ImageUploadPolicy.galleryContentTypeFromFileName(originalFileName)
-                        : ImageUploadPolicy.contentTypeFromFileName(originalFileName);
-                if (contentType == null) continue;
+                String originalFileName = null;
+                String contentType = null;
+                if (!entry.isDirectory() && !entryName.endsWith("/") && !isMacOsMetadata(entryName)) {
+                    String baseName = baseName(entryName);
+                    originalFileName = maxDisplayNameCodePoints == null
+                            ? ImageUploadPolicy.safeDisplayFileName(baseName)
+                            : ImageUploadPolicy.safeDisplayFileName(baseName, maxDisplayNameCodePoints);
+                    contentType = acceptGif
+                            ? ImageUploadPolicy.galleryContentTypeFromFileName(originalFileName)
+                            : ImageUploadPolicy.contentTypeFromFileName(originalFileName);
+                }
+                if (contentType == null) {
+                    // getNextEntry() would inflate skipped data too, without checking the budget.
+                    remaining -= transferEntry(zip, null, buffer, remaining, limits);
+                    continue;
+                }
                 if (extracted.size() >= limits.maxImageCount()) {
                     throw new IllegalArgumentException(
                             "ZIP 内图片超过 " + limits.maxImageCount() + " 张");
@@ -99,18 +109,10 @@ public class SafeImageZipExtractor {
 
                 Path destination = destinations.create(ImageUploadPolicy.extension(contentType));
                 try {
-                    CopiedFile copied = copyLimited(zip, destination, limits);
-                    expandedTotal = Math.addExact(expandedTotal, copied.size());
-                    if (expandedTotal > limits.maxExpandedBytes()) {
-                        throw new IllegalArgumentException(
-                                "ZIP 解压总大小超过 " + ImageUploadPolicy.describe(limits.maxExpandedBytes()));
-                    }
+                    CopiedFile copied = copyLimited(zip, destination, buffer, remaining, limits);
+                    remaining -= copied.size();
                     extracted.add(new ExtractedImage(originalFileName, destination,
                             contentType, copied.size(), copied.sha256(), folderPath(entryName)));
-                } catch (ArithmeticException exception) {
-                    deleteQuietly(destination);
-                    throw new IllegalArgumentException(
-                            "ZIP 解压总大小超过 " + ImageUploadPolicy.describe(limits.maxExpandedBytes()), exception);
                 } catch (IOException | RuntimeException exception) {
                     deleteQuietly(destination);
                     throw exception;
@@ -251,7 +253,8 @@ public class SafeImageZipExtractor {
         return result;
     }
 
-    private CopiedFile copyLimited(InputStream input, Path destination, Limits limits)
+    private CopiedFile copyLimited(InputStream input, Path destination, byte[] buffer,
+                                   long remaining, Limits limits)
             throws IOException {
         MessageDigest digest;
         try {
@@ -259,22 +262,31 @@ public class SafeImageZipExtractor {
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException("JVM 不支持 SHA-256", impossible);
         }
-        byte[] buffer = new byte[64 * 1024];
-        long total = 0;
-        try (OutputStream file = Files.newOutputStream(destination);
-             DigestOutputStream output = new DigestOutputStream(file, digest)) {
-            int read;
-            while ((read = input.read(buffer)) >= 0) {
-                if (read == 0) continue;
-                total += read;
-                if (total > limits.maxImageBytes()) {
-                    throw new IllegalArgumentException(
-                            "单张图片超过 " + ImageUploadPolicy.describe(limits.maxImageBytes()));
-                }
-                output.write(buffer, 0, read);
-            }
+        try (var output = new DigestOutputStream(Files.newOutputStream(destination), digest)) {
+            long size = transferEntry(input, output, buffer, remaining, limits);
+            return new CopiedFile(size, HexFormat.of().formatHex(digest.digest()));
         }
-        return new CopiedFile(total, HexFormat.of().formatHex(digest.digest()));
+    }
+
+    // A DEFLATED JPEG produces many short reads. Coalesce them before hashing and writing,
+    // reusing one buffer throughout the archive. A null destination discards a non-image.
+    private long transferEntry(InputStream input, OutputStream destination, byte[] buffer,
+                               long remaining, Limits limits) throws IOException {
+        long total = 0;
+        int read;
+        while ((read = input.readNBytes(buffer, 0, buffer.length)) > 0) {
+            if (destination != null && read > limits.maxImageBytes() - total) {
+                throw new IllegalArgumentException(
+                        "单张图片超过 " + ImageUploadPolicy.describe(limits.maxImageBytes()));
+            }
+            if (read > remaining - total) {
+                throw new IllegalArgumentException(
+                        "ZIP 解压总大小超过 " + ImageUploadPolicy.describe(limits.maxExpandedBytes()));
+            }
+            if (destination != null) destination.write(buffer, 0, read);
+            total += read;
+        }
+        return total;
     }
 
     /**

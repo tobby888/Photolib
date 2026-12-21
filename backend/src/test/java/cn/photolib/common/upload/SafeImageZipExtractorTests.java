@@ -27,6 +27,64 @@ class SafeImageZipExtractorTests {
     private final SafeImageZipExtractor extractor = new SafeImageZipExtractor();
 
     @Test
+    void joinsShortDeflateReadsWithoutMixingConsecutiveEntriesAtBufferBoundaries() throws Exception {
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        var random = new java.util.Random(7788);
+        for (int size : new int[]{65536, 65537, 17, 196607}) {
+            byte[] bytes = new byte[size];
+            random.nextBytes(bytes);
+            entries.put(size + ".jpg", bytes);
+        }
+        long expanded = entries.values().stream().mapToLong(bytes -> bytes.length).sum();
+        byte[] archive = zip(entries);
+        var source = new ByteArrayInputStream(archive) {
+            int reads;
+            @Override public int read(byte[] b, int off, int len) {
+                reads++;
+                return super.read(b, off, len);
+            }
+        };
+        var images = extractor.extract(source, suffix -> Files.createTempFile(temporaryDirectory, "pic", suffix),
+                new SafeImageZipExtractor.Limits(4, 196607, expanded, 255));
+        assertThat(source.reads).isLessThan(12);
+        assertThat(images).hasSize(4);
+        for (var image : images) {
+            var original = entries.get(image.originalFileName());
+            assertThat(Files.readAllBytes(image.localFile())).isEqualTo(original);
+            assertThat(image.sha256()).isEqualTo(HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(original)));
+        }
+    }
+
+    @Test
+    void enforcesIndividualLimitsAndCleansUpAShortLastEntry() throws Exception {
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        entries.put("first.jpg", new byte[8]);
+        entries.put("second.png", new byte[65537]);
+        byte[] archive = zip(entries);
+        assertThatThrownBy(() -> extractor.extract(new ByteArrayInputStream(archive),
+                suffix -> Files.createTempFile(temporaryDirectory, "photo", suffix),
+                new SafeImageZipExtractor.Limits(2, 65536, 100000, 255)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("单张图片超过");
+        assertThat(temporaryDirectory).isEmptyDirectory();
+    }
+
+    @Test
+    void enforcesExpandedLimitDuringSkippedEntriesAndDeletesEarlierFiles() throws Exception {
+        for (String name : new String[]{"notes.txt", "__MACOSX/._photo.jpg", "folder/", "photo.jpg"}) {
+            Map<String, byte[]> entries = new LinkedHashMap<>();
+            entries.put("first.jpg", new byte[10]);
+            entries.put(name, new byte[131072]);
+            var source = new ByteArrayInputStream(zip(entries));
+            assertThatThrownBy(() -> extractor.extract(source,
+                    suffix -> Files.createTempFile(temporaryDirectory, "photo", suffix),
+                    new SafeImageZipExtractor.Limits(2, 131072, 131081, 255)))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("ZIP 解压总大小");
+            assertThat(temporaryDirectory).isEmptyDirectory();
+        }
+    }
+
+    @Test
     void extractsOnlySupportedImagesAndKeepsOriginalBytesAndHash() throws Exception {
         byte[] jpeg = {(byte) 0xff, (byte) 0xd8, (byte) 0xff, 1, 2, 3, 4};
         byte[] png = {(byte) 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9};
