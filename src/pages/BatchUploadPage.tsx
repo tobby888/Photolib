@@ -22,6 +22,7 @@ import {
 import TagSelect from '../TagSelect'
 import { normalizeTags, tagRules } from '../photoTags'
 import ZipTagReviewModal from '../ZipTagReviewModal'
+import { pollZipBatch, useZipUploadSignal } from '../zipUploadPolling'
 import { hasFolderTags, itemTagsPayload } from '../zipFolderTags'
 import type { ArchiveItem, ItemTags } from '../zipFolderTags'
 
@@ -50,10 +51,9 @@ type TagReview = {
 /** 上传者在对话框里放弃了这一包：不是错误，不弹红色提示。 */
 class ReviewCancelled extends Error {}
 
-const wait = (milliseconds: number) => new Promise(resolve => window.setTimeout(resolve, milliseconds))
-
 export default function BatchUploadPage() {
   const navigate = useNavigate()
+  const startZipUpload = useZipUploadSignal()
   const [searchParams] = useSearchParams()
   const { user } = useAuth()
   const { message } = App.useApp()
@@ -114,20 +114,10 @@ export default function BatchUploadPage() {
     return 0
   }, [phase])
 
-  const pollBatch = async (batchId: string, expected: (status: BatchUploadStatus) => boolean) => {
-    const deadline = Date.now() + 10 * 60_000
-    let latest: BatchUploadView | null = null
-    while (Date.now() < deadline) {
-      latest = await api<BatchUploadView>({ url: `/photos/batches/${batchId}` })
-      setBatch(latest)
-      if (expected(latest.batch.status)) return latest
-      await wait(2000)
-    }
-    throw new Error('后台处理时间较长，请稍后返回图片库查看结果')
-  }
-
   const submit = async () => {
+    const signal = startZipUpload()
     const values = await form.validateFields()
+    if (signal.aborted) return
     const file = values.archive?.[0]?.originFileObj
     if (!file) return
     if (!file.name.toLowerCase().endsWith('.zip')) {
@@ -165,8 +155,11 @@ export default function BatchUploadPage() {
       await api<BatchUploadView>({
         method: 'POST', url: `/photos/batches/${ticket.batchId}/complete-upload`,
       })
-      const extracted = await pollBatch(ticket.batchId,
-        status => status === 'WAITING_METADATA' || status === 'FAILED')
+      const loadBatch = () => api<BatchUploadView>({
+        url: `/photos/batches/${ticket.batchId}`, params: { compact: true }, signal,
+      })
+      const extracted = await pollZipBatch(loadBatch, setBatch, signal,
+        view => view.batch.status === 'WAITING_METADATA' || view.batch.status === 'FAILED')
       if (extracted.batch.status === 'FAILED') {
         throw new Error(extracted.batch.failureReason
           || '压缩包没能解开。请确认它是完整的 .zip，且里面有 JPG / PNG / GIF 图片，然后重新上传。')
@@ -177,6 +170,7 @@ export default function BatchUploadPage() {
         setBatch(await api<BatchUploadView>({
           method: 'PUT',
           url: `/photos/batches/${ticket.batchId}/metadata`,
+          params: { compact: true },
           data: {
             ...resolveUploadPhotographerPayload(publicPhotosOnly || values.publicPhoto, values.photographerContactId),
             takenAt: values.takenAt.format('YYYY-MM-DDTHH:mm:ss'),
@@ -212,7 +206,11 @@ export default function BatchUploadPage() {
       }
 
       setPhase('processing')
-      const finished = await pollBatch(ticket.batchId, status => TERMINAL_STATUSES.includes(status))
+      const finished = await pollZipBatch(loadBatch, setBatch, signal,
+        view => TERMINAL_STATUSES.includes(view.batch.status), 10 * 60_000)
+      if (!TERMINAL_STATUSES.includes(finished.batch.status)) {
+        throw new Error('后台处理时间较长，请稍后返回图片库查看结果')
+      }
       setPhase('finished')
       if (finished.batch.status === 'SUCCEEDED') {
         message.success(`批量上传完成，共整理 ${finished.batch.successCount} 张图片`)
@@ -224,6 +222,7 @@ export default function BatchUploadPage() {
           || '这批图片没能全部处理完成。先回图片库看看已经入库的部分，剩下的重新传一次。')
       }
     } catch (error) {
+      if (signal.aborted) return
       if (error instanceof ReviewCancelled) {
         setPhase('ready')
         setBatch(null)
@@ -233,7 +232,7 @@ export default function BatchUploadPage() {
       setPhase('finished')
       message.error((error as Error).message)
     } finally {
-      setSubmitting(false)
+      if (!signal.aborted) setSubmitting(false)
     }
   }
 
@@ -305,7 +304,7 @@ export default function BatchUploadPage() {
             status="active" />
           <Typography.Text type="secondary">
             {phase === 'uploading' && `正在上传 ZIP… ${uploadPercent}%`}
-            {phase === 'extracting' && '上传完成，后台正在安全解压并筛选图片…'}
+            {phase === 'extracting' && '上传完成，正在排队或解压，请保持页面打开，等待确认图片信息。'}
             {phase === 'reviewing' && '已按压缩包里的文件夹识别出标签，请在弹出的对话框里确认'}
             {phase === 'organizing' && `已找到 ${batch?.batch.totalCount || 0} 张图片，正在按文件名生成标题…`}
             {phase === 'processing' && `正在生成成品图和缩略图：${processed}/${batch?.batch.totalCount || 0}`}
