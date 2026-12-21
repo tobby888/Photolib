@@ -4,6 +4,7 @@ import cn.photolib.permission.DataScope;
 import cn.photolib.permission.PermissionCode;
 import cn.photolib.user.model.UserRole;
 import jakarta.servlet.FilterChain;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -19,6 +20,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class AccessTokenFilterPermissionTests {
+    @AfterEach
+    void clearAuthentication() {
+        // 这里直接调用过滤器，没有外层 Spring Security 过滤器在请求结束时清空线程身份。
+        SecurityContextHolder.clearContext();
+    }
+
     @Test
     void noAccessAccountIsBlockedFromSystemApisWithAdministratorGuidance() throws Exception {
         AuthService auth = mock(AuthService.class);
@@ -55,6 +62,29 @@ class AccessTokenFilterPermissionTests {
             verify(chain).doFilter(request, response);
             assertThat(response.getStatus()).isEqualTo(200);
         }
+    }
+
+    @Test
+    void personalWorklogExceptionIsGetOnlyAndStillRequiresChangingTheInitialPassword() throws Exception {
+        AuthService auth = mock(AuthService.class);
+        AccessTokenFilter filter = new AccessTokenFilter(auth);
+        String path = "/api/v1/worklogs/mine";
+        when(auth.authenticate("token")).thenReturn(new AuthService.SessionAuthentication(93L, noAccessUser()));
+        for (String method : List.of("POST", "PUT", "DELETE")) {
+            MockHttpServletRequest request = request(path);
+            request.setMethod(method);
+            var response = new MockHttpServletResponse();
+            FilterChain chain = mock(FilterChain.class);
+            filter.doFilterInternal(request, response, chain);
+            assertThat(response.getStatus()).isEqualTo(403);
+            verify(chain, never()).doFilter(request, response);
+        }
+        var fresh = new AuthenticatedUser(8L, "fresh", "新同学", UserRole.CAMPUS_MANAGER, null, true);
+        when(auth.authenticate("token")).thenReturn(new AuthService.SessionAuthentication(94L, fresh));
+        var response = new MockHttpServletResponse();
+        filter.doFilterInternal(request(path), response, mock(FilterChain.class));
+        assertThat(response.getStatus()).isEqualTo(403);
+        assertThat(response.getContentAsString()).contains("首次登录必须先修改密码");
     }
 
     @Test

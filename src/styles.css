@@ -2362,6 +2362,16 @@ body {
   padding: 24px;
   background: var(--app-background, #f5f8fb);
 }
+@media (max-width: 520px) {
+  .access-pending-page .ant-result { padding: 16px 0; }
+  .access-pending-page .ant-result-image { zoom: .7; }
+  .access-pending-page .ant-result-extra .ant-space {
+    display: grid;
+    max-width: 300px;
+    margin-inline: auto;
+  }
+  .access-pending-page .ant-btn { width: 100%; }
+}
 
 /* 图片快捷键设置（src/PhotoCardShortcutsModal.tsx） */
 .shortcut-settings { display: grid; gap: 10px; margin-bottom: 12px; }

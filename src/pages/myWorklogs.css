@@ -1,4 +1,17 @@
 .my-worklogs { container-type: inline-size; }
+.mine-tabs .ant-tabs-nav { margin-top: -10px; }
+.mine-review-filter { margin-bottom: 14px; max-width: 100%; }
+.mine-row .mine-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  color: var(--v2-muted);
+  font-size: 12px;
+}
+.mine-actions > span { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.mine-row [data-action="CONFIRMED"] { color: var(--v2-accent-hover); }
+.mine-row [data-action="REJECTED"] { color: var(--v2-danger); }
 .mine-filters, .mine-range, .mine-totals, .mine-head, .mine-row {
   display: grid;
   align-items: center;

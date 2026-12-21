@@ -718,7 +718,7 @@ export interface Worklog extends BaseEntity {
 
 export interface MyWorklog {
   id: EntityId
-  source: 'IN_APP' | 'OPEN_PROJECT'
+  source: 'IN_APP' | 'OPEN_PROJECT' | 'SHARE_LINK'
   projectTitle: string
   customProject: boolean
   requestTitle?: string | null
@@ -737,6 +737,7 @@ export interface MyWorklog {
   rejectReason?: string | null
   history: {
     action: 'SUBMITTED' | 'CONFIRMED' | 'REJECTED'
+    reviewedByMe: boolean
     at: string
     backfilled: boolean
     reason?: string | null
@@ -746,9 +747,11 @@ export interface MyWorklog {
 }
 
 export interface MyWorklogResult {
+  studentId: string | null
+  studentIdProblem?: string | null
   records: PageData<MyWorklog>
   totals: { status: Worklog['status']; count: number; minutes: number }[]
-  /** 只包含当前账号申报过的选题，自定义选题没有 id。 */
+  /** 只包含当前视图下有工时的选题，自定义选题没有 id。 */
   projects: { id: EntityId | null; title: string }[]
 }
 

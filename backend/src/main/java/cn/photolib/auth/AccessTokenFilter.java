@@ -80,7 +80,7 @@ public class AccessTokenFilter extends OncePerRequestFilter {
                             "{\"code\":\"FORBIDDEN\",\"message\":\"首次登录必须先修改密码\",\"details\":[]}");
                     return;
                 }
-                if (!user.hasSystemAccess() && !isAllowedWithoutSystemAccess(applicationPath(request))) {
+                if (!user.hasSystemAccess() && !isAllowedWithoutSystemAccess(request)) {
                     response.setStatus(HttpServletResponse.SC_FORBIDDEN);
                     response.setContentType("application/json;charset=UTF-8");
                     response.getWriter().write(
@@ -139,8 +139,12 @@ public class AccessTokenFilter extends OncePerRequestFilter {
         return path.equals("/api/v1/auth/mfa") || path.startsWith("/api/v1/auth/mfa/");
     }
 
-    private boolean isAllowedWithoutSystemAccess(String path) {
-        return path.equals("/api/v1/auth/me")
+    private boolean isAllowedWithoutSystemAccess(HttpServletRequest request) {
+        String path = applicationPath(request);
+        // 外链申报人完成首次改密和两步验证后，可按本人学号查工时。只放行两个只读接口。
+        return ("GET".equals(request.getMethod())
+                && (path.equals("/api/v1/worklogs/mine") || path.equals("/api/v1/worklogs/mine/availability")))
+                || path.equals("/api/v1/auth/me")
                 || path.equals("/api/v1/auth/idp/config")
                 || path.equals("/api/v1/auth/initial-password")
                 || path.equals("/api/v1/auth/password")

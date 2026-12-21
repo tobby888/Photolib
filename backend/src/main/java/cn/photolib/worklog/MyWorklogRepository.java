@@ -1,13 +1,16 @@
 package cn.photolib.worklog;
 
+import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.common.api.PageResponse;
 import cn.photolib.common.util.LikeFilter;
+import cn.photolib.permission.PermissionCode;
 import cn.photolib.worklog.MyWorklogService.*;
 import cn.photolib.worklog.model.WorklogSource;
 import cn.photolib.worklog.model.WorklogStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.sql.ResultSet;
@@ -18,18 +21,18 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 @Repository
 @RequiredArgsConstructor
 class MyWorklogRepository {
     private final JdbcClient jdbc;
 
-    // 这里查申报入口。开放项目即使后来被挂上需求，仍只展示本人交图的选题，不暴露需求和校区。
+    // 展示原申报入口。链接撤销不抹去工时；链接和开放项目事后挂上内部需求也不展示该需求。
     private static final String ORIGIN = """
             FROM worklog w
-            LEFT JOIN photo_request r ON r.id = w.request_id AND w.open_project_id IS NULL
-            LEFT JOIN project p ON p.id = COALESCE(w.open_project_id, r.project_id)
+            LEFT JOIN photo_request r ON r.id = w.request_id AND w.open_project_id IS NULL AND w.share_link_id IS NULL
+            LEFT JOIN project_share_link l ON l.id = w.share_link_id
+            LEFT JOIN project p ON p.id = COALESCE(w.open_project_id, l.project_id, r.project_id)
                 AND w.custom_project_title IS NULL
             """;
     private static final String TITLE = WorklogProjectSql.title("w", "p");
@@ -41,36 +44,50 @@ class MyWorklogRepository {
                 ORDER BY h.created_at DESC, h.id DESC LIMIT 1)
             """;
 
-    Result list(long userId, boolean inApp, Set<Long> campuses, boolean openProject, Filter filter) {
+    @Transactional(readOnly = true)
+    public Result list(AuthenticatedUser user, String studentId, Filter filter) {
         Map<String, Object> params = new HashMap<>();
-        params.put("userId", userId);
-        params.put("inApp", inApp);
-        params.put("openProject", openProject);
-        // 链接工时的 user_id 是链接创建者，不能据此归为本人申报。校区限制只适用于站内填报；
-        // 开放项目与 /open-project-uploads/worklogs 一致，凭本人账号查询，不要求有需求或校区。
-        String campus = "";
-        if (!campuses.isEmpty()) {
-            campus = " AND r.deleted = 0 AND r.campus_id IN (:campuses)";
-            params.put("campuses", campuses);
+        boolean reviews = filter.scope() == Scope.REVIEWED;
+        String scope = " WHERE w.deleted = 0";
+        if (reviews) {
+            params.put("userId", user.id());
+            // 审核记录仍遵守当前校区授权，与工时审核页一致。
+            if (user.isCampusScoped()) {
+                scope += " AND w.request_id IN (SELECT id FROM photo_request WHERE deleted=0 AND campus_id IN (:campuses))";
+                params.put("campuses", user.scopedCampusIds());
+            }
+        } else {
+            // user_id 可能是代填人或开链接的人。个人工时只认学号，站内、开放项目、外链同一口径。
+            scope += " AND w.member_student_id = :studentId";
+            params.put("studentId", studentId);
         }
-        String scope = """
-                WHERE w.deleted = 0 AND w.user_id = :userId AND w.share_link_id IS NULL
-                  AND ((:inApp AND w.open_project_id IS NULL%s)
-                    OR (:openProject AND w.open_project_id IS NOT NULL))
-                """.formatted(campus);
-        // 只列出本人有记录的选题，包含已结束和自定义选题，不需要浏览选题库的权限。
+        // 选题候选只跟随当前视图，不受日期、状态、审核动作等筛选影响。
         List<Project> projects = jdbc.sql("SELECT DISTINCT p.id, " + TITLE + " AS project_title "
-                        + ORIGIN + scope + " ORDER BY project_title, p.id")
+                        + ORIGIN + (reviews ? reviewJoin("") : "") + scope + " ORDER BY project_title, p.id")
                 .params(params)
                 .query((rs, row) -> new Project(rs.getObject(1, Long.class), rs.getString(2))).list();
 
-        boolean workDate = filter.dateField() == DateField.WORK_DATE;
-        String date = workDate ? "w.work_date" : "s.created_at";
-        String where = scope + conditions(filter, date, params);
+        String date = switch (filter.dateField()) {
+            case WORK_DATE -> "w.work_date";
+            case SUBMITTED_AT -> "s.created_at";
+            case REVIEWED_AT -> "mine.reviewed_at";
+        };
+        String reviewFilter = "";
+        if (filter.reviewAction() != null) {
+            reviewFilter = " AND action = :reviewAction";
+            params.put("reviewAction", filter.reviewAction().name());
+        }
+        String where = scope + conditions(filter, params);
+        if (filter.dateField() == DateField.REVIEWED_AT) {
+            reviewFilter += dateRange(filter, "created_at", params);
+        } else {
+            where += dateRange(filter, date, params);
+        }
+        String origin = ORIGIN + (reviews ? reviewJoin(reviewFilter) : "");
         // 没有按申报时间筛选时，状态汇总不需要查审核流水。
-        boolean needsSubmission = !workDate && (filter.from() != null || filter.to() != null);
+        boolean needsSubmission = filter.dateField() == DateField.SUBMITTED_AT && (filter.from() != null || filter.to() != null);
         List<Total> totals = jdbc.sql("SELECT w.status, COUNT(*), SUM(w.shooting_minutes + w.retouching_minutes) "
-                        + ORIGIN + (needsSubmission ? LAST_SUBMISSION : "") + where + " GROUP BY w.status")
+                        + origin + (needsSubmission ? LAST_SUBMISSION : "") + where + " GROUP BY w.status")
                 .params(params)
                 .query((rs, row) -> new Total(WorklogStatus.valueOf(rs.getString(1)), rs.getLong(2), rs.getLong(3)))
                 .list();
@@ -83,20 +100,31 @@ class MyWorklogRepository {
         int page = filter.page();
         int pageSize = filter.pageSize();
         List<Entry> items = jdbc.sql("""
-                        SELECT w.id, w.open_project_id, %s AS project_title, w.custom_project_title,
+                        SELECT w.id, w.open_project_id, w.share_link_id, %s AS project_title, w.custom_project_title,
                                r.title AS request_title, c.name AS campus_name, w.member_name, w.member_student_id,
                                w.work_date, w.shooting_minutes, w.retouching_minutes, w.remark, w.status,
                                s.created_at AS submitted_at, s.backfilled, w.confirmed_at, w.reject_reason
-                        """.formatted(TITLE) + ORIGIN + LAST_SUBMISSION + " LEFT JOIN campus c ON c.id = r.campus_id "
+                        """.formatted(TITLE) + origin + LAST_SUBMISSION + " LEFT JOIN campus c ON c.id = r.campus_id "
                         + where + " ORDER BY " + date + " DESC, w.id DESC LIMIT :size OFFSET :offset")
                 .params(params).param("size", pageSize).param("offset", (long) (page - 1) * pageSize)
                 .query(MyWorklogRepository::entry).list();
-        attachHistory(items);
-        return new Result(new PageResponse<>(items, page, pageSize, total, (total + pageSize - 1) / pageSize),
+        attachHistory(items, user);
+        return new Result(studentId, null, new PageResponse<>(items, page, pageSize, total, (total + pageSize - 1) / pageSize),
                 totals, projects);
     }
 
-    private static String conditions(Filter filter, String date, Map<String, Object> params) {
+    // 先按本人、动作和审核时间筛选，再按工时归并。先退回再批准的工时两种筛选都能找到，
+    // 在全部结果中只计一次。不能只查 worklog.confirmed_by，重交或再次审核会覆盖它。
+    private static String reviewJoin(String conditions) {
+        return """
+                JOIN (SELECT worklog_id, MAX(created_at) AS reviewed_at
+                      FROM worklog_review_log
+                      WHERE actor_id = :userId AND action IN ('CONFIRMED','REJECTED')%s
+                      GROUP BY worklog_id) mine ON mine.worklog_id = w.id
+                """.formatted(conditions);
+    }
+
+    private static String dateRange(Filter filter, String date, Map<String, Object> params) {
         boolean workDate = filter.dateField() == DateField.WORK_DATE;
         String where = "";
         if (filter.from() != null) {
@@ -108,6 +136,11 @@ class MyWorklogRepository {
             LocalDate until = filter.to().plusDays(1);
             params.put("until", workDate ? until : until.atStartOfDay());
         }
+        return where;
+    }
+
+    private static String conditions(Filter filter, Map<String, Object> params) {
+        String where = "";
         if (filter.projectId() != null) {
             where += " AND p.id = :projectId";
             params.put("projectId", filter.projectId());
@@ -128,17 +161,21 @@ class MyWorklogRepository {
     }
 
     /** 仅批量读取本页已鉴权的记录，不接受客户端传来的工时 ID。 */
-    private void attachHistory(List<Entry> items) {
+    private void attachHistory(List<Entry> items, AuthenticatedUser user) {
         if (items.isEmpty()) return;
+        boolean canReview = user.hasSystemAccess() && user.hasPermission(PermissionCode.WORKLOG_CONFIRM);
         Map<Long, List<Event>> history = new HashMap<>();
         items.forEach(item -> history.put(item.id(), item.history()));
         jdbc.sql("""
-                SELECT worklog_id, action, created_at, backfilled, reason, shooting_minutes, retouching_minutes
+                SELECT worklog_id, action, created_at, backfilled, reason, shooting_minutes, retouching_minutes, actor_id
                 FROM worklog_review_log WHERE worklog_id IN (:ids)
                 ORDER BY worklog_id, created_at, id
                 """).param("ids", history.keySet()).query(rs -> {
-                    history.get(rs.getLong(1)).add(new Event(WorklogStatus.valueOf(rs.getString(2)),
-                            rs.getObject(3, LocalDateTime.class), rs.getBoolean(4), rs.getString(5),
+                    WorklogStatus action = WorklogStatus.valueOf(rs.getString("action"));
+                    boolean reviewedByMe = canReview && (action == WorklogStatus.CONFIRMED || action == WorklogStatus.REJECTED)
+                            && user.id().equals(rs.getObject("actor_id", Long.class));
+                    history.get(rs.getLong(1)).add(new Event(action,
+                            rs.getObject(3, LocalDateTime.class), rs.getBoolean(4), reviewedByMe, rs.getString(5),
                             rs.getObject(6, Integer.class), rs.getObject(7, Integer.class)));
                 });
     }
@@ -146,8 +183,9 @@ class MyWorklogRepository {
     private static Entry entry(ResultSet rs, int row) throws SQLException {
         WorklogStatus status = WorklogStatus.valueOf(rs.getString("status"));
         boolean reviewed = status == WorklogStatus.CONFIRMED || status == WorklogStatus.REJECTED;
-        return new Entry(rs.getLong("id"),
-                rs.getObject("open_project_id") == null ? WorklogSource.IN_APP : WorklogSource.OPEN_PROJECT,
+        WorklogSource source = rs.getObject("share_link_id") != null ? WorklogSource.SHARE_LINK
+                : rs.getObject("open_project_id") != null ? WorklogSource.OPEN_PROJECT : WorklogSource.IN_APP;
+        return new Entry(rs.getLong("id"), source,
                 rs.getString("project_title"), rs.getString("custom_project_title") != null,
                 rs.getString("request_title"), rs.getString("campus_name"),
                 rs.getString("member_name"), rs.getString("member_student_id"), rs.getObject("work_date", LocalDate.class),

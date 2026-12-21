@@ -282,7 +282,40 @@ function PreviewGenerationBanner({ shellPollingEnabled }: { shellPollingEnabled:
   return null
 }
 
-function Shell() {
+// 没有工作台权限或任何工时权限的成员也可能从外链申报过。只检查登记状态，
+// 不为渲染菜单加载整页工时；从认证中心补录回来时重新检查。
+function useMyWorklogsEntry() {
+  const { user, sessionVerified } = useAuth()
+  const regular = hasSystemAccess(user) && hasAnyPermission(user,
+    'WORKLOG_SUBMIT', 'PROJECT_OPEN_UPLOAD', 'WORKLOG_CONFIRM', 'WORKLOG_EXPORT')
+  const checkFor = !regular && sessionVerified && !user?.mustChangePassword && !user?.mfa?.enrollmentRequired
+    ? user?.id : undefined
+  const [registeredFor, setRegisteredFor] = useState<string>()
+  useEffect(() => {
+    if (!checkFor) return
+    let current: AbortController | undefined
+    const check = () => {
+      if (document.hidden) return
+      current?.abort()
+      current = new AbortController()
+      const { signal } = current
+      void api<boolean>({ url: '/worklogs/mine/availability', signal }).then(available => {
+        if (!signal.aborted) setRegisteredFor(available ? checkFor : undefined)
+      }).catch(() => {
+        if (!signal.aborted) setRegisteredFor(undefined)
+      })
+    }
+    check()
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      current?.abort()
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [checkFor])
+  return regular || (!!checkFor && registeredFor === checkFor)
+}
+
+function Shell({ showMyWorklogs }: { showMyWorklogs: boolean }) {
   const { user, logout } = useAuth()
   const { message } = AntApp.useApp()
   const navigate = useNavigate()
@@ -319,15 +352,21 @@ function Shell() {
     return <Navigate to={`/two-factor?next=${encodeURIComponent(`${location.pathname}${location.search}`)}`} replace />
   }
   if (user.mustChangePassword) return <Navigate to="/initial-password" replace />
-  // 还没分配权限组的账号进不了工作台，但文档中心要留一个入口：新同学登录后
-  // 第一件事往往就是读"要求登录才能看"的入部须知，而后端已经把这类会话当成
-  // 已登录的成员来判可见范围（见 AccessTokenFilter）。
+  // 未分配权限组的成员也可能通过外链交过图。只给个人查询单独的入口，不加载工作台。
+  if (!hasSystemAccess(user) && location.pathname === '/my-worklogs') return <main className="content">
+    <Button type="link" onClick={() => navigate('/')}>返回</Button>
+    <MyWorklogsPage />
+    <SiteFooter />
+  </main>
   if (!hasSystemAccess(user)) return <div className="access-pending-page">
     <Result status="403" title="账号暂未分配可用权限"
-      subTitle="原权限组可能已被删除。您仍可登录账号，但暂时无法进入系统，请联系管理员重新分配权限组。文档中心仍然可以正常查看。"
-      extra={<Space>
+      subTitle={showMyWorklogs ? '请联系管理员分配工作台权限。你仍可查看文档中心和本人学号下的工时。'
+        : '请联系管理员分配工作台权限。你仍可查看文档中心，在统一认证中心登记学号后也可查询工时。'}
+      extra={<Space wrap>
         <Button type="primary" icon={<ReadOutlined />}
           onClick={() => navigate('/docs')}>查看文档中心</Button>
+        {showMyWorklogs && <Button icon={<ClockCircleOutlined />}
+          onClick={() => navigate('/my-worklogs')}>我的工时</Button>}
         <Button onClick={async () => {
           await logout(); navigate('/login')
         }}>退出登录</Button>
@@ -428,10 +467,10 @@ function Shell() {
             <Route path="/photos/:photoId" element={hasPermission(user, 'PHOTO_VIEW') ? <PhotoDetailPage /> : <Navigate to="/" />} />
             <Route path="/favorites" element={hasPermission(user, 'PHOTO_VIEW') ? <PhotosPage favoritesOnly /> : <Navigate to="/" />} />
             <Route path="/favorites/:photoId" element={hasPermission(user, 'PHOTO_VIEW') ? <PhotoDetailPage favoritesOnly /> : <Navigate to="/" />} />
-            {/* 工时通知指向 /worklogs。只持有开放项目上传权限的申报人从这里回到个人记录。 */}
+            {/* 工时通知指向 /worklogs。没有工时管理入口的成员从这里回到个人记录。 */}
             <Route path="/worklogs" element={hasAnyPermission(user, 'WORKLOG_SUBMIT', 'WORKLOG_CONFIRM', 'WORKLOG_EXPORT')
-              ? <WorklogsPage /> : <Navigate to={hasPermission(user, 'PROJECT_OPEN_UPLOAD') ? '/my-worklogs' : '/'} replace />} />
-            <Route path="/my-worklogs" element={hasAnyPermission(user, 'WORKLOG_SUBMIT', 'PROJECT_OPEN_UPLOAD') ? <MyWorklogsPage /> : <Navigate to="/" />} />
+              ? <WorklogsPage /> : <Navigate to="/my-worklogs" replace />} />
+            <Route path="/my-worklogs" element={<MyWorklogsPage />} />
             <Route path="/directory" element={hasAnyPermission(user, 'DIRECTORY_VIEW', 'DIRECTORY_MANAGE') ? <DirectoryPage /> : <Navigate to="/" />} />
             <Route path="/featured" element={<FeaturedCollectionsPage />} />
             <Route path="/featured/:collectionId" element={<FeaturedCollectionDetailPage />} />
@@ -484,6 +523,7 @@ function Shell() {
 
 export default function App() {
   const { user, sessionVerified } = useAuth()
+  const showMyWorklogs = useMyWorklogsEntry()
   const branding = useBranding()
   const location = useLocation()
   const sections = useMemo(() => {
@@ -498,7 +538,7 @@ export default function App() {
     if (hasPermission(user, 'PHOTO_VIEW')) common.push(
       { key: '/photos', icon: <CameraOutlined />, label: '图片库', section: '影像' },
       { key: '/favorites', icon: <StarOutlined />, label: '收藏图片', section: '影像' })
-    if (hasAnyPermission(user, 'WORKLOG_SUBMIT', 'PROJECT_OPEN_UPLOAD')) common.push(
+    if (showMyWorklogs) common.push(
       { key: '/my-worklogs', icon: <ClockCircleOutlined />, label: '我的工时', section: '工作空间' })
     if (hasAnyPermission(user, 'WORKLOG_SUBMIT', 'WORKLOG_CONFIRM', 'WORKLOG_EXPORT')) common.push(
       { key: '/worklogs', icon: <BookOutlined />, label: '工时记录', section: '工作空间' })
@@ -528,7 +568,7 @@ export default function App() {
       key: label, label, type: 'group' as const,
       children: common.filter(item => item.section === label).map(({ key, icon, label }) => ({ key, icon, label })),
     })).filter(group => group.children.length)
-  }, [user])
+  }, [user, showMyWorklogs])
   const storageKey = `photolib.appearance.v1.${user?.id ?? 'guest'}.${user?.permissionGroupCode ?? ''}`
   return <WorkspaceNav value={sections}><Suspense fallback={<div className="route-loading">正在进入{branding.title}…</div>}><Routes>
     <Route path="/login" element={user ? <Navigate to={afterLoginRoute(user, location.state)} replace /> : <LoginPage />} />
@@ -575,7 +615,7 @@ export default function App() {
     {/* 管理员面板：登录、两步验证、首次改密和「是不是系统管理员」的守卫都在 AdminShell 里。 */}
     <Route element={<Personalization key={storageKey} storageKey={storageKey}><Outlet /></Personalization>}>
       <Route path="/admin/*" element={<AdminShell />} />
-      <Route path="/*" element={<Shell />} />
+      <Route path="/*" element={<Shell showMyWorklogs={showMyWorklogs} />} />
     </Route>
   </Routes></Suspense></WorkspaceNav>
 }
