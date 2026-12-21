@@ -10,6 +10,15 @@ import java.time.LocalDateTime;
 
 @Mapper
 public interface PhotoUploadBatchMapper extends BaseMapper<PhotoUploadBatchEntity> {
+    // 开始解压和整理后压图都叫 PROCESSING。后者一定有条目，不能再解一次。
+    @Select("""
+            SELECT id FROM photo_upload_batch
+            WHERE mode = 'ZIP' AND status = 'PROCESSING' AND total_count = 0
+              AND archive_object_key IS NOT NULL
+            ORDER BY updated_at, id LIMIT 1
+            """)
+    String nextArchive();
+
     // 与招募共用 batches/。仅重试时看到遗留文件才查，连其他批次误指本目录的路径也保留。
     @Select("""
             SELECT COUNT(*) FROM photo_upload_batch b

@@ -353,6 +353,7 @@ public class BatchUploadService {
                     snapshot.campusId(), snapshot.uploadedBy(), snapshot.shareLinkId(), write);
         }
         insertProjectLinks(write.projectLinks());
+        if (!write.zipPhotoIds.isEmpty()) enqueueZipPhotos(write.zipPhotoIds);
         if (photoFilterCache != null) photoFilterCache.invalidateAll();
         refreshBatch(batchId);
         return view(batchMapper.selectById(batchId));
@@ -425,8 +426,21 @@ public class BatchUploadService {
         item.setPhotoId(photo.getId());
         item.setStatus(BatchItemStatus.PROCESSING);
         itemMapper.updateById(item);
-        events.publishEvent(new PhotoProcessingService.PhotoProcessRequested(
-                photo.getId(), ProcessingPriority.BATCH));
+        if (batch.getMode() == BatchMode.ZIP) {
+            if (write == null) enqueueZipPhotos(List.of(photo.getId()));
+            else write.zipPhotoIds.add(photo.getId());
+        } else {
+            events.publishEvent(new PhotoProcessingService.PhotoProcessRequested(
+                    photo.getId(), ProcessingPriority.BATCH));
+        }
+    }
+
+    // 与照片和条目同一事务，提交后只需唤醒一次。回滚时不留下任务。
+    private void enqueueZipPhotos(List<Long> ids) {
+        for (int from = 0; from < ids.size(); from += 500) {
+            itemMapper.enqueueZipPhotos(ids.subList(from, Math.min(from + 500, ids.size())));
+        }
+        events.publishEvent(new PhotoProcessingService.ZipPhotosReady());
     }
 
     private String normalizedSha256(String value) {
@@ -687,6 +701,7 @@ public class BatchUploadService {
     private static final class BatchWrite {
         private final Map<String, ExistingPhoto> existing;
         private final List<ProjectLink> projectLinks = new ArrayList<>();
+        private final List<Long> zipPhotoIds = new ArrayList<>();
 
         BatchWrite(Map<String, ExistingPhoto> existing) {
             this.existing = existing;

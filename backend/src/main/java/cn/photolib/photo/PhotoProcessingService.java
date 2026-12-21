@@ -92,10 +92,27 @@ public class PhotoProcessingService {
      * <p>{@link StalledProcessingRecoveryJob} 靠它区分"真的卡住了"和"只是在排队"：处理池的
      * 队列能放 1000 个任务，活动当天积压超过任何固定阈值都很正常，单看 {@code updated_at}
      * 会把排着队的照片再提交一遍。JVM 重启后这个集合是空的，于是留在 {@code PROCESSING} 的
-     * 行都成了恢复对象——这正是它要处理的情况。前提是单实例部署（README）；多实例时
+     * 行（排除仍在 photo_zip_queue 中的）都成了恢复对象。前提是单实例部署（README）；多实例时
      * 别的实例的在途任务不在这里，只剩时间阈值一道保护。</p>
      */
     private final Set<Long> inFlight = ConcurrentHashMap.newKeySet();
+
+    /** 只有工作线程真正开始执行才领走任务。执行器满、进程重启均不丢排队中的照片。 */
+    boolean processNextZipPhoto(ImageCompressor compressor) {
+        PhotoUploadItemEntity item = batchItemMapper.nextZipPhoto();
+        if (item == null) return false;
+        Long photoId = item.getPhotoId();
+        // 先登记再删除队列行，卡单恢复任务始终能在两处之一看到它。
+        if (!inFlight.add(photoId)) return false;
+        try {
+            if (batchItemMapper.claimZipPhoto(photoId) == 1) {
+                process(photoId, compressor, item.getId() == null ? null : item);
+            }
+            return true;
+        } finally {
+            inFlight.remove(photoId);
+        }
+    }
 
     /** 不知道来源时（恢复任务重提交）：属于某个批次就按批量排队，否则按单张。 */
     CompletableFuture<Void> submit(Long photoId) {
@@ -524,6 +541,8 @@ public class PhotoProcessingService {
         if (AnimatedImages.GIF.equals(contentType)) return ".gif";
         return "image/png".equals(contentType) ? ".png" : ".jpg";
     }
+
+    public record ZipPhotosReady() {}
 
     /** @param priority 在处理池里的排队优先级，见 {@link ProcessingPriority} */
     public record PhotoProcessRequested(Long photoId, ProcessingPriority priority) {

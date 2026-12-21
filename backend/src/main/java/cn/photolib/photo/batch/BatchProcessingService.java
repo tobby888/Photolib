@@ -9,10 +9,7 @@ import cn.photolib.storage.ObjectStorageService;
 import cn.photolib.photo.PhotoProcessingWorkspace;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.event.TransactionPhase;
-import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -36,10 +33,11 @@ public class BatchProcessingService {
     private final TransactionTemplate transactions;
     private final UploadLimitService uploadLimits;
 
-    @Async("batchProcessingExecutor")
-    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
-    public void onZipRequested(ZipProcessRequested event) {
-        processZip(event.batchId());
+    public boolean processNextArchive() {
+        String batchId = batchMapper.nextArchive();
+        if (batchId == null) return false;
+        processZip(batchId);
+        return true;
     }
 
     // 调度器本身串行。直接调用也在同一把锁下重新读取状态，不能把另一轮正在解压的文件当作孤儿。

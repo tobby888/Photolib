@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.imageio.ImageIO;
@@ -23,6 +24,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -145,6 +147,39 @@ class PhotoProcessingFilePipelineTests {
             jdbc.sql("DELETE FROM photo_upload_batch WHERE id=:id").param("id", BATCH_ID).update();
             jdbc.sql("DELETE FROM photo WHERE id=:id").param("id", PHOTO_ID).update();
             jdbc.sql("DELETE FROM app_user WHERE id=:id").param("id", USER_ID).update();
+            if (Files.exists(source)) workspace.deleteBatchFile(source);
+        }
+    }
+
+    @Test
+    @Transactional
+    void softDeleteWhileQueuedFinishesThatItemAndContinuesTheBatch() throws Exception {
+        Path source = workspace.createBatchFile(BATCH_ID, ".jpg");
+        Files.writeString(source, "will be deleted before decoding");
+        try {
+            insertRows(source, Files.size(source));
+            jdbc.sql("UPDATE photo_upload_batch SET total_count=2 WHERE id=:id").param("id", BATCH_ID).update();
+            jdbc.sql("""
+                    INSERT INTO photo_upload_item
+                        (batch_id, original_file_name, temp_object_key, content_type, size, status)
+                    VALUES (:id, 'second.jpg', 'temp/second.jpg', 'image/jpeg', 234, 'PROCESSING')
+                    """).param("id", BATCH_ID).update();
+            batchItemMapper.enqueueZipPhotos(List.of(PHOTO_ID));
+            jdbc.sql("UPDATE photo SET deleted=1 WHERE id=:id").param("id", PHOTO_ID).update();
+
+            assertThat(processing.processNextZipPhoto(compressor)).isTrue();
+            assertThat(processing.processNextZipPhoto(compressor)).isFalse();
+            var item = batchItemMapper.findForProcessing(PHOTO_ID);
+            assertThat(item.getStatus().name()).isEqualTo("FAILED");
+            assertThat(item.getTempLocalPath()).isNull();
+            assertThat(source).doesNotExist();
+            var batch = batchMapper.selectById(BATCH_ID);
+            assertThat(batch.getFailureCount()).isOne();
+            assertThat(batch.getSuccessCount()).isZero();
+            assertThat(batch.getStatus().name()).isEqualTo("PROCESSING");
+            // 最后一张不能只加计数，必须按全量条目核准终态。
+            assertThat(batchMapper.advanceZipProgress(BATCH_ID, 1, 0, LocalDateTime.now())).isZero();
+        } finally {
             if (Files.exists(source)) workspace.deleteBatchFile(source);
         }
     }
