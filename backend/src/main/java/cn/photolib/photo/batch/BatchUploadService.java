@@ -353,6 +353,7 @@ public class BatchUploadService {
                     snapshot.campusId(), snapshot.uploadedBy(), snapshot.shareLinkId(), write);
         }
         insertProjectLinks(write.projectLinks());
+        if (photoFilterCache != null) photoFilterCache.invalidateAll();
         refreshBatch(batchId);
         return view(batchMapper.selectById(batchId));
     }
@@ -404,7 +405,7 @@ public class BatchUploadService {
         photo.setSha256(sha256 == null ? "0".repeat(64) : sha256);
         photo.setStatus(PhotoStatus.PROCESSING);
         photoMapper.insert(photo);
-        if (photoFilterCache != null) photoFilterCache.invalidateAll();
+        if (write == null && photoFilterCache != null) photoFilterCache.invalidateAll();
         // 归属链接：项目相册/计数以 photo_project 为准。新照片 id 全新，不会撞主键。
         if (photo.getProjectId() != null) {
             if (write != null) {
@@ -530,8 +531,7 @@ public class BatchUploadService {
     private Map<Long, List<String>> allowedItemTags(PhotoUploadBatchEntity batch,
                                                     Map<Long, List<String>> requested) {
         if (requested == null || requested.isEmpty()) return Map.of();
-        java.util.Set<Long> own = new java.util.HashSet<>(items(batch.getId()).stream()
-                .map(PhotoUploadItemEntity::getId).toList());
+        var own = itemMapper.itemIds(batch.getId());
         Map<Long, List<String>> result = new java.util.HashMap<>();
         requested.forEach((itemId, tags) -> {
             if (itemId == null || !own.contains(itemId)) {

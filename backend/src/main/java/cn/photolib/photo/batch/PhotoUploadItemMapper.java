@@ -7,9 +7,13 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDateTime;
+import java.util.Set;
 
 @Mapper
 public interface PhotoUploadItemMapper extends BaseMapper<PhotoUploadItemEntity> {
+    @Select("SELECT id FROM photo_upload_item WHERE batch_id = #{batchId}")
+    Set<Long> itemIds(@Param("batchId") String batchId);
+
     @Update("""
             UPDATE photo_upload_item SET status = #{status}, failure_reason = #{reason}, updated_at = #{now}
             WHERE id = #{id} AND status = 'PROCESSING'
