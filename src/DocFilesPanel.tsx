@@ -10,7 +10,7 @@ import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ApiError, api, emptyPage, largeUploadConfig } from './api'
+import { ApiError, api, emptyPage, fileReaderApi, largeUploadConfig } from './api'
 import { useAuth } from './auth'
 import DocAudiencePicker from './DocAudiencePicker'
 import DocFilePreview from './DocFilePreview'
@@ -65,20 +65,19 @@ export default function DocFilesPanel() {
   const [sharing, setSharing] = useState<DocFile | null>(null)
 
   const files = useLoad(
-    () => api<PageData<DocFile>>({
+    () => fileReaderApi<PageData<DocFile>>({
       url: '/public/doc-files',
       params: {
         page: filters.page, pageSize: filters.pageSize,
         keyword: filters.keyword || undefined, mine: filters.mine || undefined,
       },
-    }),
-    // 旧令牌失效时，公开列表会先返回匿名视图。自动续期成功后重新读取可分享的文件。
+    }, page => page.items.every(file => file.visibility === 'PUBLIC' && !file.canManage)),
     emptyPage<DocFile>(), [filters, user?.id, sessionVerified])
 
   const download = async (file: DocFile) => {
     setDownloading(file.publicId)
     try {
-      const signed = await api<DocFileDownload>({ method: 'POST', url: `/public/doc-files/${file.publicId}/download` })
+      const signed = await fileReaderApi<DocFileDownload>({ method: 'POST', url: `/public/doc-files/${file.publicId}/download` })
       startBrowserDownload(signed.downloadUrl)
       void files.refresh()
     } catch (reason) {

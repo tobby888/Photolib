@@ -8,7 +8,7 @@ import {
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import PreviewPhoto from '../PreviewPhoto'
 import TagSelect from '../TagSelect'
 import ZipTagReviewModal from '../ZipTagReviewModal'
@@ -482,7 +482,7 @@ export default function OpenProjectUploadPage() {
   const sameDayCount = worklogDate ? declaredCountOn(worklogs, worklogDate.format('YYYY-MM-DD')) : 0
 
   return <Space direction="vertical" size="large" style={{ width: '100%' }}>
-    <Card title="开放项目上传">
+    <Card title="开放项目上传" extra={<Link to="/my-worklogs">我的工时</Link>}>
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
         <Typography.Text>
           本人身份：{' '}

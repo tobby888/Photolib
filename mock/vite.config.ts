@@ -30,12 +30,13 @@ const mockApi: Connect.NextHandleFunction = async (req, res) => {
     for await (const chunk of req) parts.push(chunk)
     return JSON.parse(Buffer.concat(parts).toString())
   }
-  const page = (rows: unknown[]) => {
+  const paginate = (rows: unknown[]) => {
     const number = Number(params.get('page')) || 1
     const pageSize = Number(params.get('pageSize')) || 24
-    return send({ page: number, pageSize, total: rows.length, totalPages: Math.ceil(rows.length / pageSize),
-      items: rows.slice((number - 1) * pageSize, number * pageSize) })
+    return { page: number, pageSize, total: rows.length, totalPages: Math.ceil(rows.length / pageSize),
+      items: rows.slice((number - 1) * pageSize, number * pageSize) }
   }
+  const page = (rows: unknown[]) => send(paginate(rows))
   const matches = (key: string, value?: string) => !params.get(key) || params.get(key) === value
   const keyword = params.get('keyword')?.trim().toLowerCase() || ''
   const search = (item: Project | Photo) => [item.title, item.description, ...item.tags ?? [],
@@ -318,18 +319,52 @@ const mockApi: Connect.NextHandleFunction = async (req, res) => {
     if (photo && get) return send(photo)
   }
   if (path === '/worklogs/members') return send(members.map(member => ({ ...member, displayName: member.name })))
+  if (path === '/worklogs/mine' && get) {
+    const mine = worklogs.filter(item => item.userId === user.id).map(item => {
+      const request = requests.find(r => r.id === item.requestId)
+      const customProject = !!item.customProjectTitle
+      const projectTitle = item.customProjectTitle || projects.find(p => p.id === item.projectId)?.title
+      const submittedAt = item.submittedAt
+      const reviewedAt = item.status === 'CONFIRMED' ? item.updatedAt : null
+      const history = submittedAt ? [{ action: 'SUBMITTED', at: submittedAt, backfilled: false,
+        shootingMinutes: item.shootingMinutes, retouchingMinutes: item.retouchingMinutes }] : []
+      return { ...item, projectId: customProject ? null : item.projectId, projectTitle,
+        source: 'IN_APP', customProject, backfilled: false,
+        campusName: campuses.find(c => c.id === request?.campusId)?.name, submittedAt, reviewedAt,
+        history: reviewedAt ? [...history, { action: item.status, at: reviewedAt, backfilled: false }] : history }
+    })
+    const date = (item: typeof mine[number]) => params.get('dateField') === 'WORK_DATE'
+      ? item.workDate : item.submittedAt || ''
+    const rows = mine.filter(item => matches('projectId', item.projectId ?? undefined)
+      && matches('customProjectTitle', item.customProjectTitle)
+      && [item.memberName, item.memberStudentId, item.projectTitle, item.requestTitle, item.remark]
+        .some(text => text?.toLowerCase().includes(keyword))
+      && (!params.get('from') || date(item).slice(0, 10) >= params.get('from')!)
+      && (!params.get('to') || (date(item) && date(item).slice(0, 10) <= params.get('to')!)))
+      .sort((a, b) => date(b).localeCompare(date(a)) || Number(b.id) - Number(a.id))
+    const totals = [...new Set(rows.map(item => item.status))].map(status => {
+      const selected = rows.filter(item => item.status === status)
+      return { status, count: selected.length,
+        minutes: selected.reduce((sum, item) => sum + item.shootingMinutes + item.retouchingMinutes, 0) }
+    })
+    const options = new Map(mine.map(item => [item.projectId ?? 'custom:' + item.projectTitle,
+      { id: item.projectId, title: item.projectTitle }]))
+    return send({ records: paginate(rows.filter(item => matches('status', item.status))), totals,
+      projects: [...options.values()] })
+  }
   if (method === 'POST' && (path === '/worklogs' || (resource === 'requests' && action === 'worklogs'))) {
     const values = await read()
     const member = members.find(item => item.id === values.memberContactId)
     const request = requests.find(item => item.id === id)
     worklogs.unshift({ ...values, id: String(1000 + worklogs.length), createdAt: now,
+      submittedAt: values.status === 'DRAFT' ? null : now,
       memberName: member?.name, memberStudentId: member?.studentId, userId: user.id,
       requestId: request?.id, requestTitle: request?.title, projectId: request?.projectId })
     return send(null)
   }
   if (resource === 'worklogs' && method === 'POST' && action === 'submit') {
     const item = worklogs.find(item => item.id === id)
-    if (item) item.status = 'SUBMITTED'
+    if (item) Object.assign(item, { status: 'SUBMITTED', submittedAt: now })
     return send(item)
   }
   if (path === '/worklogs' && get) return page(worklogs.filter(item => matches('status', item.status)

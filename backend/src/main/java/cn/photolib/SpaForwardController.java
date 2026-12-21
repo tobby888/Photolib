@@ -35,6 +35,7 @@ public class SpaForwardController {
             "/favorites",
             "/favorites/{photoId}",
             "/worklogs",
+            "/my-worklogs",
             "/directory",
             "/featured",
             "/featured/{collectionId}",

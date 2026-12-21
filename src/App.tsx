@@ -4,7 +4,7 @@ import {
 } from 'antd'
 import {
   BarChartOutlined, BellOutlined, BookOutlined, CameraOutlined, CloudUploadOutlined, ContactsOutlined, ControlOutlined,
-  FormOutlined,
+  ClockCircleOutlined, FormOutlined,
   AppstoreOutlined, DownOutlined, EnvironmentOutlined, FilePdfOutlined, FolderOutlined, KeyOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
   SafetyCertificateOutlined,
   MessageOutlined, ReadOutlined, StarOutlined, TeamOutlined, TrophyOutlined,
@@ -45,6 +45,7 @@ const PhotosPage = lazy(() => import('./pages/PhotosPage'))
 const PhotoDetailPage = lazy(() => import('./pages/PhotoDetailPage'))
 const BatchUploadPage = lazy(() => import('./pages/BatchUploadPage'))
 const WorklogsPage = lazy(() => import('./pages/WorklogsPage'))
+const MyWorklogsPage = lazy(() => import('./pages/MyWorklogsPage'))
 const DirectoryPage = lazy(() => import('./pages/DirectoryPage'))
 const StatisticsPage = lazy(() => import('./pages/StatisticsPage'))
 const ManagerCampusesPage = lazy(() => import('./pages/ManagerCampusesPage'))
@@ -427,7 +428,10 @@ function Shell() {
             <Route path="/photos/:photoId" element={hasPermission(user, 'PHOTO_VIEW') ? <PhotoDetailPage /> : <Navigate to="/" />} />
             <Route path="/favorites" element={hasPermission(user, 'PHOTO_VIEW') ? <PhotosPage favoritesOnly /> : <Navigate to="/" />} />
             <Route path="/favorites/:photoId" element={hasPermission(user, 'PHOTO_VIEW') ? <PhotoDetailPage favoritesOnly /> : <Navigate to="/" />} />
-            <Route path="/worklogs" element={hasAnyPermission(user, 'WORKLOG_SUBMIT', 'WORKLOG_CONFIRM', 'WORKLOG_EXPORT') ? <WorklogsPage /> : <Navigate to="/" />} />
+            {/* 工时通知指向 /worklogs。只持有开放项目上传权限的申报人从这里回到个人记录。 */}
+            <Route path="/worklogs" element={hasAnyPermission(user, 'WORKLOG_SUBMIT', 'WORKLOG_CONFIRM', 'WORKLOG_EXPORT')
+              ? <WorklogsPage /> : <Navigate to={hasPermission(user, 'PROJECT_OPEN_UPLOAD') ? '/my-worklogs' : '/'} replace />} />
+            <Route path="/my-worklogs" element={hasAnyPermission(user, 'WORKLOG_SUBMIT', 'PROJECT_OPEN_UPLOAD') ? <MyWorklogsPage /> : <Navigate to="/" />} />
             <Route path="/directory" element={hasAnyPermission(user, 'DIRECTORY_VIEW', 'DIRECTORY_MANAGE') ? <DirectoryPage /> : <Navigate to="/" />} />
             <Route path="/featured" element={<FeaturedCollectionsPage />} />
             <Route path="/featured/:collectionId" element={<FeaturedCollectionDetailPage />} />
@@ -494,6 +498,8 @@ export default function App() {
     if (hasPermission(user, 'PHOTO_VIEW')) common.push(
       { key: '/photos', icon: <CameraOutlined />, label: '图片库', section: '影像' },
       { key: '/favorites', icon: <StarOutlined />, label: '收藏图片', section: '影像' })
+    if (hasAnyPermission(user, 'WORKLOG_SUBMIT', 'PROJECT_OPEN_UPLOAD')) common.push(
+      { key: '/my-worklogs', icon: <ClockCircleOutlined />, label: '我的工时', section: '工作空间' })
     if (hasAnyPermission(user, 'WORKLOG_SUBMIT', 'WORKLOG_CONFIRM', 'WORKLOG_EXPORT')) common.push(
       { key: '/worklogs', icon: <BookOutlined />, label: '工时记录', section: '工作空间' })
     if (hasAnyPermission(user, 'DIRECTORY_VIEW', 'DIRECTORY_MANAGE')) common.push(

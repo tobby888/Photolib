@@ -716,6 +716,42 @@ export interface Worklog extends BaseEntity {
   rejectReason?: string
 }
 
+export interface MyWorklog {
+  id: EntityId
+  source: 'IN_APP' | 'OPEN_PROJECT'
+  projectTitle: string
+  customProject: boolean
+  requestTitle?: string | null
+  campusName?: string | null
+  memberName?: string | null
+  memberStudentId?: string | null
+  workDate: string
+  shootingMinutes: number
+  retouchingMinutes: number
+  remark?: string | null
+  status: Worklog['status']
+  /** 最近一次提交时间。草稿可能从未提交，历史回填时间仅供参考。 */
+  submittedAt?: string | null
+  backfilled: boolean
+  reviewedAt?: string | null
+  rejectReason?: string | null
+  history: {
+    action: 'SUBMITTED' | 'CONFIRMED' | 'REJECTED'
+    at: string
+    backfilled: boolean
+    reason?: string | null
+    shootingMinutes?: number | null
+    retouchingMinutes?: number | null
+  }[]
+}
+
+export interface MyWorklogResult {
+  records: PageData<MyWorklog>
+  totals: { status: Worklog['status']; count: number; minutes: number }[]
+  /** 只包含当前账号申报过的选题，自定义选题没有 id。 */
+  projects: { id: EntityId | null; title: string }[]
+}
+
 export interface Campus extends BaseEntity {
   code: string
   name: string

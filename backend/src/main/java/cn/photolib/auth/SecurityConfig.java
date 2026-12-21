@@ -39,7 +39,7 @@ public class SecurityConfig {
                         .requestMatchers("/", "/index.html", "/assets/**", "/favicon.ico", "/favicon.svg",
                                 "/login", "/register", "/initial-password", "/projects/**", "/requests/**",
                                 "/photos", "/photos/**", "/favorites", "/favorites/**",
-                                "/worklogs", "/directory", "/featured", "/featured/**",
+                                "/worklogs", "/my-worklogs", "/directory", "/featured", "/featured/**",
                                 "/notifications/**", "/statistics", "/manager-campuses", "/admin", "/admin/*",
                                 "/recruitment", "/recruitments/**", "/recruitment-applications/**",
                                 "/docs", "/docs/**", "/documents", "/documents/**",

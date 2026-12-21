@@ -6,7 +6,7 @@ import {
   CheckOutlined, ClockCircleOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, StopOutlined,
 } from '@ant-design/icons'
 import { useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { api, emptyPage, qs } from '../api'
 import { useAuth } from '../auth'
@@ -29,6 +29,7 @@ import ListPagination from '../ListPagination'
 import WorklogCorrectionModal from '../WorklogCorrectionModal'
 import { TABLE_PAGE_SIZES, turnPage } from '../pagination'
 import { keepSelectedRows } from '../rowSelection'
+import { worklogDatePresets } from '../worklogFilters'
 
 interface ExportJobView {
   job: { status: 'PENDING' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED'; errorMessage?: string }
@@ -63,17 +64,6 @@ const SOURCE_OPTIONS = [
   { value: 'SHARE_LINK', label: '上传链接' },
   { value: 'OPEN_PROJECT', label: '开放项目' },
 ]
-
-const datePresets = (): { label: string; value: [dayjs.Dayjs, dayjs.Dayjs] }[] => {
-  const today = dayjs()
-  const lastMonth = today.subtract(1, 'month')
-  return [
-    { label: '最近 7 天', value: [today.subtract(6, 'day'), today] },
-    { label: '本月', value: [today.startOf('month'), today] },
-    { label: '上个月', value: [lastMonth.startOf('month'), lastMonth.endOf('month')] },
-    { label: '今年', value: [today.startOf('year'), today] },
-  ]
-}
 
 const wait = (milliseconds: number) => new Promise(resolve => window.setTimeout(resolve, milliseconds))
 
@@ -386,7 +376,8 @@ export default function WorklogsPage() {
   return <>
     <PageTitle
       title="工时记录"
-      extra={<Space>
+      extra={<Space wrap>
+        {canSubmit && <Link to="/my-worklogs">我的工时</Link>}
         {canExport && (
           <Button size="large" icon={<DownloadOutlined />} loading={exporting} onClick={() => setExportOpen(true)}>
             导出工时
@@ -418,7 +409,7 @@ export default function WorklogsPage() {
           options={SOURCE_OPTIONS} onChange={(source?: WorklogFilters['source']) => updateFilters({ source: source ?? '' })} />
         <DatePicker.RangePicker allowEmpty={[true, true]} placeholder={['开始日期', '结束日期']} style={{ width: 250 }}
           value={[filters.from ? dayjs(filters.from) : null, filters.to ? dayjs(filters.to) : null]}
-          presets={datePresets()}
+          presets={worklogDatePresets()}
           onChange={values => updateFilters({
             from: values?.[0]?.format('YYYY-MM-DD') || '',
             to: values?.[1]?.format('YYYY-MM-DD') || '',
