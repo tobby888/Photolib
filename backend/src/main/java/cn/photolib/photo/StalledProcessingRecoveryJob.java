@@ -25,8 +25,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 任务半路没了的几种情况：JVM 重启（部署、崩溃，包括原生组件段错误）、执行器队列满了
  * 拒收，以及处理过程中出现 Error 并且连标失败都没做完。</p>
  *
- * <p>判定"卡住"要同时满足两条：</p>
+ * <p>判定"卡住"要同时满足三条：</p>
  * <ul>
+ *   <li><b>不在持久化的 ZIP 待办中</b>。重启时未领取的条目仍由 ZIP 调度器处理，不消耗恢复次数。</li>
  *   <li><b>不在本进程的处理池里</b>（{@link PhotoProcessingService#isInFlight}）。处理池的
  *       队列能放 1000 个任务，活动当天排队超过任何固定阈值都很正常，只看时间会把排着队
  *       的照片再提交一遍。</li>
@@ -153,6 +154,7 @@ public class StalledProcessingRecoveryJob {
                         FROM photo
                         WHERE deleted = 0 AND status = 'PROCESSING'
                           AND updated_at <= :before
+                          AND NOT EXISTS (SELECT 1 FROM photo_zip_queue q WHERE q.photo_id = photo.id)
                         ORDER BY id
                         LIMIT :limit
                         """)

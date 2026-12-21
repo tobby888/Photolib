@@ -61,6 +61,22 @@ class StalledProcessingRecoveryJobTests {
     }
 
     @Test
+    void zipPhotosWaitingInTheDatabaseNeverConsumeARecoveryAttempt() {
+        insertPhoto(88_610L, "PROCESSING", 0, minutesAgo(180));
+        insertBatchItem(88_610L);
+        jdbc.sql("INSERT INTO photo_zip_queue (photo_id) VALUES (88610)").update();
+        var result = job(1).recover();
+        assertThat(result.failed()).isZero();
+        assertThat(result.resubmitted()).isZero();
+        assertThat(row(88_610L).recoveries()).isZero();
+        verify(processing, never()).submit(anyLong());
+        // A restart after claim still falls under the bounded recovery policy.
+        jdbc.sql("DELETE FROM photo_zip_queue WHERE photo_id=88610").update();
+        assertThat(job(1).recover().resubmitted()).isOne();
+        verify(processing).submit(88_610L);
+    }
+
+    @Test
     void aStalledPhotoIsClaimedAndResubmitted() {
         insertPhoto(88_611L, "PROCESSING", 0, minutesAgo(STALE_MINUTES + 1));
 
