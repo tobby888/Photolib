@@ -319,28 +319,40 @@ const mockApi: Connect.NextHandleFunction = async (req, res) => {
     if (photo && get) return send(photo)
   }
   if (path === '/worklogs/members') return send(members.map(member => ({ ...member, displayName: member.name })))
+  if (path === '/worklogs/mine/availability' && get) return send(true)
   if (path === '/worklogs/mine' && get) {
-    const mine = worklogs.filter(item => item.userId === user.id).map(item => {
-      const request = requests.find(r => r.id === item.requestId)
+    const studentId = members[0].studentId
+    const reviews = params.get('scope') === 'REVIEWED'
+    const mine = worklogs.filter(item => reviews ? item.confirmedBy === user.id : item.memberStudentId === studentId).map(item => {
+      const request = item.shareLinkId ? undefined : requests.find(r => r.id === item.requestId)
       const customProject = !!item.customProjectTitle
       const projectTitle = item.customProjectTitle || projects.find(p => p.id === item.projectId)?.title
       const submittedAt = item.submittedAt
       const reviewedAt = item.status === 'CONFIRMED' ? item.updatedAt : null
-      const history = submittedAt ? [{ action: 'SUBMITTED', at: submittedAt, backfilled: false,
-        shootingMinutes: item.shootingMinutes, retouchingMinutes: item.retouchingMinutes }] : []
+      const submission = { action: 'SUBMITTED', at: submittedAt, reviewedByMe: false, backfilled: false,
+        shootingMinutes: item.shootingMinutes, retouchingMinutes: item.retouchingMinutes }
+      const history = [
+        ...submittedAt ? [submission] : [],
+        ...item.rejectedAt ? [{ action: 'REJECTED', at: item.rejectedAt, backfilled: false, reviewedByMe: true,
+          reason: '请核对拍摄时长' }, { ...submission, at: item.rejectedAt.slice(0, 10) + 'T18:00:00' }] : [],
+        ...reviewedAt ? [{ action: 'CONFIRMED', at: reviewedAt, backfilled: false, reviewedByMe: item.confirmedBy === user.id }] : [],
+      ]
       return { ...item, projectId: customProject ? null : item.projectId, projectTitle,
-        source: 'IN_APP', customProject, backfilled: false,
-        campusName: campuses.find(c => c.id === request?.campusId)?.name, submittedAt, reviewedAt,
-        history: reviewedAt ? [...history, { action: item.status, at: reviewedAt, backfilled: false }] : history }
+        source: item.shareLinkId ? 'SHARE_LINK' : 'IN_APP', requestTitle: request?.title, customProject, backfilled: false,
+        campusName: campuses.find(c => c.id === request?.campusId)?.name,
+        submittedAt: history.findLast(event => event.action === 'SUBMITTED')?.at, reviewedAt, history }
     })
+    const inRange = (at: string) => (!params.get('from') || at.slice(0, 10) >= params.get('from')!)
+      && (!params.get('to') || (at && at.slice(0, 10) <= params.get('to')!))
+    const reviewDate = (item: typeof mine[number]) => item.history.findLast(event => event.reviewedByMe
+      && matches('reviewAction', event.action) && (params.get('dateField') !== 'REVIEWED_AT' || inRange(event.at || '')))?.at
     const date = (item: typeof mine[number]) => params.get('dateField') === 'WORK_DATE'
-      ? item.workDate : item.submittedAt || ''
-    const rows = mine.filter(item => matches('projectId', item.projectId ?? undefined)
+      ? item.workDate : (params.get('dateField') === 'REVIEWED_AT' ? reviewDate(item) : item.submittedAt) || ''
+    const rows = mine.filter(item => (!reviews || reviewDate(item)) && matches('projectId', item.projectId ?? undefined)
       && matches('customProjectTitle', item.customProjectTitle)
       && [item.memberName, item.memberStudentId, item.projectTitle, item.requestTitle, item.remark]
         .some(text => text?.toLowerCase().includes(keyword))
-      && (!params.get('from') || date(item).slice(0, 10) >= params.get('from')!)
-      && (!params.get('to') || (date(item) && date(item).slice(0, 10) <= params.get('to')!)))
+      && inRange(date(item)))
       .sort((a, b) => date(b).localeCompare(date(a)) || Number(b.id) - Number(a.id))
     const totals = [...new Set(rows.map(item => item.status))].map(status => {
       const selected = rows.filter(item => item.status === status)
@@ -349,7 +361,7 @@ const mockApi: Connect.NextHandleFunction = async (req, res) => {
     })
     const options = new Map(mine.map(item => [item.projectId ?? 'custom:' + item.projectTitle,
       { id: item.projectId, title: item.projectTitle }]))
-    return send({ records: paginate(rows.filter(item => matches('status', item.status))), totals,
+    return send({ studentId, records: paginate(rows.filter(item => matches('status', item.status))), totals,
       projects: [...options.values()] })
   }
   if (method === 'POST' && (path === '/worklogs' || (resource === 'requests' && action === 'worklogs'))) {

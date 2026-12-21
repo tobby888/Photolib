@@ -1,8 +1,10 @@
 package cn.photolib.behavior;
 
+import com.sun.net.httpserver.HttpServer;
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
@@ -64,6 +66,7 @@ final class PhotoLibArtifact implements AutoCloseable {
     private final String database;
     private final Api api;
     private Process process;
+    private HttpServer studentDirectory;
     private Duration startupTime;
     private AdminSession admin;
 
@@ -192,6 +195,7 @@ final class PhotoLibArtifact implements AutoCloseable {
 
         long started = System.nanoTime();
         try {
+            configureStudentDirectory(env);
             process = builder.start();
         } catch (IOException ex) {
             throw new IllegalStateException("无法启动 " + executable, ex);
@@ -200,6 +204,34 @@ final class PhotoLibArtifact implements AutoCloseable {
         startupTime = Duration.ofNanos(System.nanoTime() - started);
         System.out.printf("[behavior-it] %s 已启动：%s，端口 %d，耗时 %.1fs，数据库 %s，日志 %s%n",
                 kind, executable.getFileName(), port, startupTime.toMillis() / 1000.0, database, log);
+    }
+
+    /** 使用本机的测试学号目录。仅提供内部同步接口，保留原有的本地登录和账号管理流程。 */
+    private void configureStudentDirectory(Map<String, String> env) throws IOException {
+        studentDirectory = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        studentDirectory.createContext("/api/v1/oauth/users", exchange -> {
+            String data = switch (exchange.getRequestURI().getPath()) {
+                case "/api/v1/oauth/users" -> """
+                        [{"sub":"it-student","username":"it_campus_b","displayName":"IT校区负责人B",
+                          "email":"it-campus-b@example.test","studentId":"IT2026001"},
+                         {"sub":"it-reviewer","username":"it_minister","displayName":"IT部长",
+                          "email":"it-minister@example.test","studentId":"IT2026002"}]
+                        """;
+                case "/api/v1/oauth/users/it-student" -> "{\"studentId\":\"IT2026001\"}";
+                case "/api/v1/oauth/users/it-reviewer" -> "{\"studentId\":\"IT2026002\"}";
+                default -> "null";
+            };
+            byte[] response = ("{\"code\":\"OK\",\"data\":" + data + "}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            try (var output = exchange.getResponseBody()) {
+                output.write(response);
+            }
+        });
+        studentDirectory.start();
+        env.put("IDP_INTERNAL_URL", "http://127.0.0.1:" + studentDirectory.getAddress().getPort());
+        env.put("IDP_CLIENT_SECRET", HexFormat.of().formatHex(randomBytes(32)));
+        env.put("PHOTOLIB_IDP_USER_SYNC_ENABLED", "false");
     }
 
     private void awaitHealthy(Duration timeout) {
@@ -239,6 +271,7 @@ final class PhotoLibArtifact implements AutoCloseable {
 
     @Override
     public void close() {
+        if (studentDirectory != null) studentDirectory.stop(0);
         if (process != null && process.isAlive()) {
             process.descendants().forEach(ProcessHandle::destroy);
             process.destroy();

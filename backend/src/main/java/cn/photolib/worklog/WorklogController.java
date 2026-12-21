@@ -64,10 +64,16 @@ public class WorklogController {
     }
 
     @GetMapping("/worklogs/mine")
-    @PreAuthorize("hasAnyAuthority('WORKLOG_SUBMIT','PROJECT_OPEN_UPLOAD')")
+    @PreAuthorize("isAuthenticated()")
     ApiResponse<MyWorklogService.Result> mine(@Valid @ModelAttribute MyWorklogService.Filter filter,
                                                @AuthenticationPrincipal AuthenticatedUser user) {
         return ApiResponse.ok(myWorklogs.list(user, filter));
+    }
+
+    @GetMapping("/worklogs/mine/availability")
+    @PreAuthorize("isAuthenticated()")
+    ApiResponse<Boolean> mineAvailable(@AuthenticationPrincipal AuthenticatedUser user) {
+        return ApiResponse.ok(myWorklogs.available(user));
     }
 
     /** 工时记录页搜索提示：列出当前账号可见的全部工时成员（学号 + 姓名）配对。 */

@@ -124,6 +124,42 @@ class IdpStudentIdDirectoryTests {
     }
 
     @Test
+    void refreshingAfterRegisteringAStudentIdDoesNotReuseACachedBlank() {
+        answer(200, ok("{\"studentId\":\"\"}"));
+        assertThat(directory.lookupForAccess("u1").registered()).isFalse();
+        answer(200, ok("{\"studentId\":\"S2\"}"));
+        assertThat(directory.lookupForAccess("u1").studentId()).isEqualTo("S2");
+    }
+
+    @Test
+    void authorizingPersonalWorklogsNeverUsesAnExpiredOrRevokedIdentity() {
+        answer(200, ok("{\"studentId\":\"S1\"}"));
+        assertThat(directory.lookupForAccess("u1").studentId()).isEqualTo("S1");
+        answer(503, "{}");
+        assertThat(directory.lookupForAccess("u1").studentId()).isEqualTo("S1");
+        clock.advance(IdpStudentIdDirectory.CACHE_TTL.plusSeconds(1));
+        assertThatThrownBy(() -> directory.lookupForAccess("u1")).hasMessageContaining("暂时无法连接");
+        assertThat(directory.lookup("u1", true).studentId()).isEqualTo("S1");
+        answer(200, ok("{\"studentId\":\"S2\"}"));
+        directory.lookupForAccess("u1");
+        answer(403, "{}");
+        assertThatThrownBy(() -> directory.lookup("u1", true)).hasMessageContaining("不允许");
+        assertThatThrownBy(() -> directory.lookupForAccess("u1")).hasMessageContaining("不允许");
+    }
+
+    @Test
+    void aProfileThatStopsSharingTheStudentIdInvalidatesTheWorklogIdentityImmediately() {
+        ObjectMapper json = new ObjectMapper();
+        directory.remember("u1", json.readTree("{\"id\":\"u1\",\"studentId\":\"S9\"}"));
+        assertThat(directory.lookupForAccess("u1").studentId()).isEqualTo("S9");
+
+        directory.remember("u1", json.readTree("{\"id\":\"u1\"}"));
+        answer(200, ok("{\"id\":\"u1\"}"));
+        assertThatThrownBy(() -> directory.lookupForAccess("u1")).hasMessageContaining("没有向 PhotoLib 开放学号");
+        assertThat(requests).hasSize(1);
+    }
+
+    @Test
     void whenTheIdpIsDownAStaleValueIsUsedButNothingIsInvented() {
         answer(200, ok("{\"studentId\":\"S1\"}"));
         directory.lookup("u1", false);

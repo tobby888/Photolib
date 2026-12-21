@@ -247,14 +247,30 @@ class BusinessFlowBehaviorIT {
         assertThat(worklog.path("shootingMinutes").asInt()).isEqualTo(75);
         worklog = api.post("/worklogs/" + worklogId + "/confirm", ministerToken, body("version", worklog.path("version").asLong()));
         assertThat(worklog.path("status").asString()).isEqualTo("CONFIRMED");
+        // A 代填，学号属于 B。通过本地测试认证中心绑定学号后，只有 B 的个人列表包含工时。
+        api.post("/auth/idp/sync/refresh", adminToken, null);
+        assertThat(api.get("/worklogs/mine/availability", campusBToken).asBoolean()).isTrue();
+        assertThat(api.get("/worklogs/mine/availability", campusToken).asBoolean()).isFalse();
+        assertThat(api.get("/worklogs/mine", campusToken).path("studentIdProblem").asString()).isNotBlank();
+        assertThat(api.status("GET", "/worklogs/mine?scope=REVIEWED", campusBToken, null)).isEqualTo(403);
         JsonNode mine = api.get("/worklogs/mine?projectId=" + projectId + "&status=CONFIRMED"
-                + "&dateField=WORK_DATE&from=" + workDate + "&to=" + workDate, campusToken);
+                + "&dateField=WORK_DATE&from=" + workDate + "&to=" + workDate, campusBToken);
         JsonNode line = find(mine.path("records").path("items"), worklogId);
         assertThat(mine.path("records").path("total").asInt()).isEqualTo(1);
         assertThat(mine.path("totals").path(0).path("minutes").asInt()).isEqualTo(120);
         assertThat(line.path("history").size()).isEqualTo(4);
         assertThat(line.path("history").path(1).path("reason").asString()).isEqualTo("请重新核对工时");
         assertThat(line.path("submittedAt")).isEqualTo(line.path("history").path(2).path("at"));
+        assertThat(line.path("history").path(1).path("reviewedByMe").asBoolean()).isFalse();
+        assertThat(api.get("/worklogs/mine", ministerToken).path("records").path("total").asInt()).isZero();
+        for (String action : List.of("CONFIRMED", "REJECTED")) {
+            JsonNode reviewed = api.get("/worklogs/mine?scope=REVIEWED&reviewAction=" + action
+                    + "&status=CONFIRMED&projectId=" + projectId, ministerToken);
+            assertThat(reviewed.path("records").path("total").asInt()).isEqualTo(1);
+            JsonNode history = find(reviewed.path("records").path("items"), worklogId).path("history");
+            assertThat(history.path(1).path("reviewedByMe").asBoolean()).isTrue();
+            assertThat(history.path(3).path("reviewedByMe").asBoolean()).isTrue();
+        }
         assertThat(api.get("/worklogs/mine?projectId=" + projectId, adminToken)
                 .path("records").path("total").asInt()).isZero();
         assertThat(api.status("POST", "/worklogs/" + worklogId + "/confirm", ministerToken,

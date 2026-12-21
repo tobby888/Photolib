@@ -8,7 +8,7 @@ export const user: User = {
   permissionGroupId: '2', permissionGroupCode: 'MINISTER', permissionGroupName: '摄影部',
   avatarUrl: '/api/v1/users/me/avatar', enabled: true,
   permissions: ['PROJECT_VIEW_ALL', 'PROJECT_CREATE', 'PROJECT_ADOPT', 'REQUEST_VIEW', 'REQUEST_CREATE',
-    'PHOTO_VIEW', 'PHOTO_UPLOAD', 'PHOTO_DOWNLOAD', 'PROJECT_DOWNLOAD', 'WORKLOG_SUBMIT', 'DIRECTORY_VIEW'],
+    'PHOTO_VIEW', 'PHOTO_UPLOAD', 'PHOTO_DOWNLOAD', 'PROJECT_DOWNLOAD', 'WORKLOG_SUBMIT', 'WORKLOG_CONFIRM', 'DIRECTORY_VIEW'],
 }
 
 const date = (offset = 0, hour = 12) => dayjs().add(offset, 'day').startOf('day').hour(hour).format('YYYY-MM-DDTHH:mm:ss')
@@ -75,8 +75,10 @@ export const worklogs = requests.map((item, i) => ({
   ...base, id: item.id, requestId: item.id, requestTitle: item.title, projectId: item.projectId,
   projectTitle: projects.find(project => project.id === item.projectId)?.title,
   submittedAt: i === 0 ? null : date(-i, 9 + i), customProjectTitle: '',
-  userId: user.id, memberName: user.displayName, userDisplayName: user.displayName,
-  memberStudentId: members[0].studentId, workDate: date(-i - 1).slice(0, 10),
+  userId: i === 1 || i >= 4 ? members[1].id : user.id, userDisplayName: i === 1 || i >= 4 ? members[1].name : user.displayName,
+  memberName: i >= 4 ? members[1].name : user.displayName, memberStudentId: members[i >= 4 ? 1 : 0].studentId,
+  shareLinkId: i === 1 || i === 4 ? '21' : undefined, workDate: date(-i - 1).slice(0, 10),
+  confirmedBy: i >= 4 ? user.id : undefined, rejectedAt: i === 4 ? date(-3, 10) : undefined,
   shootingMinutes: 60 + i * 15, retouchingMinutes: 45, remark: '', status: i === 0 ? 'DRAFT' : i < 3 ? 'SUBMITTED' : 'CONFIRMED',
 }))
 export const featured = {

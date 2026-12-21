@@ -236,8 +236,8 @@ try {
         remark = "初次填报"; status = "DRAFT"
     }
     Assert-That "WORK-01" ($worklog.status -eq "DRAFT") "新增 60+30 分钟草稿工时"
-    $mine = Invoke-Api "GET" "/worklogs/mine?status=DRAFT" $campusToken
-    Assert-That "WORK-MINE-01" ($mine.records.items[0].id -eq $worklog.id -and !$mine.records.items[0].submittedAt) "我的工时中草稿没有申报时间"
+    $available = Invoke-Api "GET" "/worklogs/mine/availability" $campusToken
+    Assert-That "WORK-MINE-01" ($available -eq $false) "本地新建的账号未登记学号，个人工时不可用"
     $worklog = (Invoke-Api "GET" "/worklogs?requestId=$($request.id)" $campusToken).items |
         Where-Object { $_.id -eq $worklog.id } | Select-Object -First 1
     $worklog = Invoke-Api "POST" "/worklogs/$($worklog.id)/submit" $campusToken @{ version = $worklog.version }
@@ -260,10 +260,9 @@ try {
     $worklog = Invoke-Api "POST" "/worklogs/$($worklog.id)/confirm" $ministerToken @{ version = $worklog.version }
     Assert-That "WORK-08" ($worklog.status -eq "CONFIRMED") "部长确认工时"
     $mine = Invoke-Api "GET" "/worklogs/mine?projectId=$($project.id)&status=CONFIRMED" $campusToken
-    $line = $mine.records.items[0]
-    Assert-That "WORK-MINE-02" ($mine.records.total -eq 1 -and $mine.totals[0].minutes -eq 120 -and
-        $line.requestTitle -eq $request.title -and $line.submittedAt -eq $line.history[2].at -and
-        $line.history[1].reason -eq "请重新核对工时" -and !$line.rejectReason) "我的工时按最近申报计时，保留退回历程且不重复统计"
+    Assert-That "WORK-MINE-02" ($mine.studentIdProblem -and $mine.records.total -eq 0 -and
+        $mine.totals.Count -eq 0 -and $mine.projects.Count -eq 0) "没有学号时不按填报账号回退，汇总和选题也为空"
+    Expect-Status "WORK-MINE-04" 403 "GET" "/worklogs/mine?scope=REVIEWED" $campusToken
     $other = Invoke-Api "GET" "/worklogs/mine?projectId=$($project.id)" $adminToken
     Assert-That "WORK-MINE-03" ($other.records.total -eq 0) "管理员的个人面板不显示其他账号的工时"
     Expect-Status "WORK-09" 409 "POST" "/worklogs/$($worklog.id)/confirm" $ministerToken @{ version = $worklog.version }

@@ -377,7 +377,7 @@ export default function WorklogsPage() {
     <PageTitle
       title="工时记录"
       extra={<Space wrap>
-        {canSubmit && <Link to="/my-worklogs">我的工时</Link>}
+        <Link to="/my-worklogs">我的工时</Link>
         {canExport && (
           <Button size="large" icon={<DownloadOutlined />} loading={exporting} onClick={() => setExportOpen(true)}>
             导出工时

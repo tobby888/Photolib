@@ -110,9 +110,20 @@ public class IdpStudentIdDirectory {
      * @param fresh 为真时不用缓存，重新问一次认证中心（问不到再退回缓存里的旧值）
      */
     public StudentIdRecord lookup(String sub, boolean fresh) {
+        return lookup(sub, fresh, true);
+    }
+
+    /** 按学号读取其他账号提交的记录时，只接受有效期内的身份，不能用故障时的过期缓存授权。 */
+    public StudentIdRecord lookupForAccess(String sub) {
+        return lookup(sub, false, false);
+    }
+
+    private StudentIdRecord lookup(String sub, boolean fresh, boolean allowStale) {
         requireUsable(sub);
         Cached cached = cacheEnabled ? cache.getIfPresent(sub) : null;
-        if (!fresh && cached != null && cached.fetchedAt().plus(cacheTtl).isAfter(clock.instant())) {
+        // 个人工时页提示补录后应能立即刷新，不让空学号在缓存里挡住刚完成的登记。
+        if (!fresh && cached != null && (allowStale || cached.studentId() != null)
+                && cached.fetchedAt().plus(cacheTtl).isAfter(clock.instant())) {
             return new StudentIdRecord(cached.studentId());
         }
         try {
@@ -127,7 +138,11 @@ public class IdpStudentIdDirectory {
             return new StudentIdRecord(store(sub, data.path("studentId").asText("")));
         } catch (IdpUnavailable ex) {
             // 只在连不上时退回旧值；认证中心明确回答的（没开放学号、找不到账号）照实报出来。
-            if (cached != null) return new StudentIdRecord(cached.studentId());
+            if (allowStale && cached != null) return new StudentIdRecord(cached.studentId());
+            throw ex;
+        } catch (BusinessException ex) {
+            // 认证中心明确拒绝后，不能让下次按学号鉴权重新命中旧值。
+            cache.invalidate(sub);
             throw ex;
         }
     }
@@ -156,9 +171,13 @@ public class IdpStudentIdDirectory {
         return store(sub, stored);
     }
 
-    /** 登录或同步时认证中心返回的账号资料：带着学号字段（PhotoLib 被授权读取）就记进缓存。 */
+    /** 登录或同步的资料不再包含学号时，清除旧值，下次访问须重新核对。 */
     public void remember(String sub, JsonNode user) {
-        if (!StringUtils.hasText(sub) || user == null || !user.has("studentId")) return;
+        if (!StringUtils.hasText(sub) || user == null) return;
+        if (!user.has("studentId")) {
+            cache.invalidate(sub);
+            return;
+        }
         store(sub, user.path("studentId").asText(""));
     }
 
