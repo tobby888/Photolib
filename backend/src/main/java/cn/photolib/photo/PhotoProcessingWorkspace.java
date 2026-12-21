@@ -3,17 +3,28 @@ package cn.photolib.photo;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.DirectoryNotEmptyException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SecureDirectoryStream;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 @Component
 public class PhotoProcessingWorkspace {
+    // UUID.randomUUID() 只产生小写 v4 UUID，扩展名由 ImageUploadPolicy.extension 生成。
+    private static final Pattern BATCH_IMAGE = Pattern.compile(
+            "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.(jpg|png|gif)");
     private final Path root;
     private final Path batchesRoot;
     private final Path tasksRoot;
@@ -31,12 +42,54 @@ public class PhotoProcessingWorkspace {
     }
 
     public Path createBatchFile(String batchId, String extension) throws IOException {
+        Path directory = batchDirectory(batchId);
+        if (!Files.isDirectory(batchesRoot, NOFOLLOW_LINKS)) {
+            throw new IOException("批次临时目录不存在或已被替换");
+        }
+        Files.createDirectories(directory);
+        if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) {
+            throw new IOException("批次临时目录不允许链接到其他位置");
+        }
+        return requireManaged(directory.resolve(UUID.randomUUID() + normalizeExtension(extension)));
+    }
+
+    private Path batchDirectory(String batchId) {
         if (batchId == null || !batchId.matches("[A-Za-z0-9_-]+")) {
             throw new IllegalArgumentException("批次 ID 不能用于本地临时路径");
         }
-        Path directory = requireManaged(batchesRoot.resolve(batchId));
-        Files.createDirectories(directory);
-        return requireManaged(directory.resolve(UUID.randomUUID() + normalizeExtension(extension)));
+        return requireManaged(batchesRoot.resolve(batchId));
+    }
+
+    /**
+     * 仅在串行解包器重试同一批次之前调用。强杀留下的文件还没有条目可供常规清理任务查询。
+     * 仅对已打开目录的直接子文件操作，不递归，也不在缺少安全目录句柄时回退为按路径删除。
+     */
+    public int purgeInterruptedBatchFiles(String batchId, BooleanSupplier unreferenced) throws IOException {
+        Path directory = batchDirectory(batchId);
+        if (!Files.isDirectory(directory, NOFOLLOW_LINKS) || !Files.isDirectory(batchesRoot, NOFOLLOW_LINKS)
+                || !root.toRealPath().equals(root)) return 0;
+        Object rootKey = Files.readAttributes(root, BasicFileAttributes.class, NOFOLLOW_LINKS).fileKey();
+        try (DirectoryStream<Path> opened = Files.newDirectoryStream(root)) {
+            if (!(opened instanceof SecureDirectoryStream<Path> base) || rootKey == null
+                    || !rootKey.equals(base.getFileAttributeView(BasicFileAttributeView.class).readAttributes().fileKey())) {
+                return 0;
+            }
+            try (var batches = base.newDirectoryStream(batchesRoot.getFileName(), NOFOLLOW_LINKS);
+                 var files = batches.newDirectoryStream(directory.getFileName(), NOFOLLOW_LINKS)) {
+                int removed = 0;
+                for (Path path : files) {
+                    Path name = path.getFileName();
+                    if (!BATCH_IMAGE.matcher(name.toString()).matches()) continue;
+                    var attributes = files.getFileAttributeView(name, BasicFileAttributeView.class, NOFOLLOW_LINKS);
+                    if (attributes == null || !attributes.readAttributes().isRegularFile()) continue;
+                    // 只在确有遗留文件时查一次跨批次引用，正常解包不扫描条目表。
+                    if (removed == 0 && !unreferenced.getAsBoolean()) return 0;
+                    files.deleteFile(name);
+                    removed++;
+                }
+                return removed;
+            }
+        }
     }
 
     public Path createTaskDirectory(long photoId) throws IOException {

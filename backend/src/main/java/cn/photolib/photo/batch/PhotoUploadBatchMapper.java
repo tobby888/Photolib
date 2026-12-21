@@ -3,12 +3,25 @@ package cn.photolib.photo.batch;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDateTime;
 
 @Mapper
 public interface PhotoUploadBatchMapper extends BaseMapper<PhotoUploadBatchEntity> {
+    // 与招募共用 batches/。仅重试时看到遗留文件才查，连其他批次误指本目录的路径也保留。
+    @Select("""
+            SELECT COUNT(*) FROM photo_upload_batch b
+            WHERE b.id = #{id} AND b.mode = 'ZIP' AND b.status = 'PROCESSING'
+              AND b.total_count = 0 AND b.archive_object_key IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM recruitment_upload_batch r WHERE r.id = b.id)
+              AND NOT EXISTS (SELECT 1 FROM photo_upload_item i WHERE i.batch_id = b.id)
+              AND NOT EXISTS (SELECT 1 FROM photo_upload_item i WHERE i.temp_local_path IS NOT NULL
+                              AND LOCATE(LOWER(b.id), LOWER(i.temp_local_path)) > 0)
+            """)
+    int countUnreferencedArchive(@Param("id") String id);
+
     @Update("""
             UPDATE photo_upload_batch SET status = #{next}, updated_at = #{now}
             WHERE id = #{id} AND status = #{expected}
@@ -27,7 +40,7 @@ public interface PhotoUploadBatchMapper extends BaseMapper<PhotoUploadBatchEntit
             UPDATE photo_upload_batch
             SET status = 'WAITING_METADATA', total_count = #{totalCount},
                 failure_reason = NULL, updated_at = #{now}
-            WHERE id = #{id} AND status = 'PROCESSING'
+            WHERE id = #{id} AND status = 'PROCESSING' AND mode = 'ZIP' AND total_count = 0
             """)
     int finishExtraction(@Param("id") String id, @Param("totalCount") int totalCount,
                          @Param("now") LocalDateTime now);
@@ -35,7 +48,7 @@ public interface PhotoUploadBatchMapper extends BaseMapper<PhotoUploadBatchEntit
     @Update("""
             UPDATE photo_upload_batch
             SET status = 'FAILED', failure_reason = #{failureReason}, updated_at = #{now}
-            WHERE id = #{id} AND status = 'PROCESSING'
+            WHERE id = #{id} AND status = 'PROCESSING' AND mode = 'ZIP' AND total_count = 0
             """)
     int failExtraction(@Param("id") String id, @Param("failureReason") String failureReason,
                        @Param("now") LocalDateTime now);

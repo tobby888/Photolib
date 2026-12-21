@@ -4,7 +4,6 @@ import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.photo.PhotoProcessingWorkspace;
 import cn.photolib.photo.PhotoTags;
-import cn.photolib.photo.batch.BatchProcessingService;
 import cn.photolib.photo.batch.BatchStatus;
 import cn.photolib.photo.batch.BatchUploadService;
 import cn.photolib.project.ProjectService;
@@ -37,6 +36,7 @@ import java.util.zip.ZipOutputStream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.awaitility.Awaitility.await;
 
 /**
  * 上传链接的 ZIP 批量：解包这一步必须在事务之外跑（{@code BatchProcessingService.processZip}
@@ -53,7 +53,6 @@ class ProjectShareZipUploadTests {
 
     @Autowired private ProjectShareService shareService;
     @Autowired private ProjectShareUploadService uploadService;
-    @Autowired private BatchProcessingService processingService;
     @Autowired private ProjectService projectService;
     @Autowired private ObjectStorageService storage;
     @Autowired private PhotoProcessingWorkspace workspace;
@@ -141,6 +140,11 @@ class ProjectShareZipUploadTests {
         return shareService.resolveGuestContext(link.link().token(), session.sessionToken());
     }
 
+    private void awaitExtraction(ProjectShareService.GuestContext context, String batchId) {
+        await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(20))
+                .until(() -> uploadService.batchStatus(context, batchId).status() != BatchStatus.PROCESSING);
+    }
+
     private byte[] archive() throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
@@ -174,8 +178,7 @@ class ProjectShareZipUploadTests {
         storage.put(archiveKey, new ByteArrayInputStream(bytes), bytes.length, "application/zip");
 
         uploadService.completeZip(context, ticket.batchId());
-        // 站内是 @Async 的事件监听器接手，这里直接调同一个方法，省掉等异步。
-        processingService.processZip(ticket.batchId());
+        awaitExtraction(context, ticket.batchId());
 
         ProjectShareUploadService.GuestBatch extracted =
                 uploadService.batchStatus(context, ticket.batchId());
@@ -223,7 +226,7 @@ class ProjectShareZipUploadTests {
                 .param("id", ticket.batchId()).query(String.class).single();
         storage.put(archiveKey, new ByteArrayInputStream(bytes), bytes.length, "application/zip");
         uploadService.completeZip(context, ticket.batchId());
-        processingService.processZip(ticket.batchId());
+        awaitExtraction(context, ticket.batchId());
 
         // 待整理时访客拿得到条目：id、包内文件名和所在文件夹，前端靠它们识别标签、配缩略图。
         ProjectShareUploadService.GuestBatch extracted = uploadService.batchStatus(context, ticket.batchId());
@@ -268,7 +271,7 @@ class ProjectShareZipUploadTests {
                 "application/zip");
 
         uploadService.completeZip(context, ticket.batchId());
-        processingService.processZip(ticket.batchId());
+        awaitExtraction(context, ticket.batchId());
 
         ProjectShareUploadService.GuestBatch failed =
                 uploadService.batchStatus(context, ticket.batchId());
