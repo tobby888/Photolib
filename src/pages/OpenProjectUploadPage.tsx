@@ -12,6 +12,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import PreviewPhoto from '../PreviewPhoto'
 import TagSelect from '../TagSelect'
 import ZipTagReviewModal from '../ZipTagReviewModal'
+import { pollZipBatch, useZipUploadSignal } from '../zipUploadPolling'
 import { openUploadApi } from '../openProjectUpload'
 import {
   canDeclareOpenWorklog, effectiveOpenPublicPhoto, identityState, normalizeStudentId, studentIdProblem,
@@ -48,7 +49,7 @@ type ArchivePhase = 'uploading' | 'extracting' | 'reviewing' | 'organizing' | 'p
 
 const ARCHIVE_PHASE_TEXT: Record<ArchivePhase, string> = {
   uploading: '正在上传压缩包',
-  extracting: '上传完成，后台正在安全解压并筛选出图片',
+  extracting: '上传完成，正在排队或解压，请保持页面打开，等待确认图片信息。',
   reviewing: '已按压缩包里的文件夹识别出标签，请在弹出的对话框里确认',
   organizing: '正在按包内文件名生成标题',
   processing: '正在生成成品图和缩略图',
@@ -77,6 +78,7 @@ const errorText = (reason: unknown) => (reason as Error)?.message || '操作失�
  */
 export default function OpenProjectUploadPage() {
   const { message } = App.useApp()
+  const startZipUpload = useZipUploadSignal()
   const uploadLimits = useUploadLimits()
   const placeholderImages = usePlaceholderImages()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -291,18 +293,6 @@ export default function OpenProjectUploadPage() {
     startQueue(retried)
   }
 
-  const pollBatch = async (batchId: string, done: (batch: ShareUploadBatch) => boolean) => {
-    const deadline = Date.now() + BATCH_TIMEOUT_MS
-    let latest = await openUploadApi.batchStatus(batchId)
-    while (!done(latest) && Date.now() < deadline) {
-      await new Promise(resolve => window.setTimeout(resolve, 2000))
-      latest = await openUploadApi.batchStatus(batchId)
-      setArchiveBatch(latest)
-    }
-    setArchiveBatch(latest)
-    return latest
-  }
-
   const uploadArchive = async (file: File) => {
     if (!projectId || running) return
     const reason = rejectArchiveReason(file, uploadLimits)
@@ -312,6 +302,7 @@ export default function OpenProjectUploadPage() {
     }
     const archiveTags = [...batchTags]
     const archivePublic = uploadAsPublic
+    const signal = startZipUpload()
     setRunning(true)
     setArchiveBatch(null)
     setArchiveBatchPublic(archivePublic)
@@ -327,7 +318,8 @@ export default function OpenProjectUploadPage() {
 
       setArchivePhase('extracting')
       setArchiveBatch(await openUploadApi.completeBatch(ticket.batchId))
-      const extracted = await pollBatch(ticket.batchId,
+      const loadBatch = () => openUploadApi.batchStatus(ticket.batchId)
+      const extracted = await pollZipBatch(loadBatch, setArchiveBatch, signal,
         batch => batch.status === 'WAITING_METADATA' || isTerminalBatchStatus(batch.status))
       if (extracted.status !== 'WAITING_METADATA') throw new Error(describeBatchOutcome(extracted).message)
 
@@ -361,17 +353,20 @@ export default function OpenProjectUploadPage() {
       }
 
       setArchivePhase('processing')
-      const finished = await pollBatch(ticket.batchId, batch => isTerminalBatchStatus(batch.status))
+      const finished = await pollZipBatch(loadBatch, setArchiveBatch, signal,
+        batch => isTerminalBatchStatus(batch.status), BATCH_TIMEOUT_MS)
       const outcome = describeBatchOutcome(finished)
       if (finished.successCount) setOwnSignal(current => current + 1)
       if (outcome.tone === 'success') message.success(outcome.message)
       else if (outcome.tone === 'warning') message.warning(outcome.message)
       else message.error(outcome.message)
     } catch (thrown) {
-      message.error(errorText(thrown))
+      if (!signal.aborted) message.error(errorText(thrown))
     } finally {
-      setRunning(false)
-      setArchivePhase(null)
+      if (!signal.aborted) {
+        setRunning(false)
+        setArchivePhase(null)
+      }
     }
   }
 

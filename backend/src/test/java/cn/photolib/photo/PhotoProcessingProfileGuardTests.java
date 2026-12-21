@@ -50,7 +50,7 @@ class PhotoProcessingProfileGuardTests {
                     Path.of("thumbnail.jpg"), 100L, 480, 320, "image/jpeg");
 
             assertThatThrownBy(() -> processing.completeProcessing(
-                    photo, processed, thumbnail, "thumbnails/93912.jpg",
+                    photo, null, processed, thumbnail, "thumbnails/93912.jpg",
                     "stored.jpg", LocalDateTime.now().plusDays(30), permit, PhotoTechnicalInfo.UNKNOWN))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("profile")
@@ -66,7 +66,7 @@ class PhotoProcessingProfileGuardTests {
                     .single();
             assertThat(rejected).containsExactly("PROCESSING", 123L, null, 1);
 
-            processing.markProcessingFailed(photo,
+            processing.markProcessingFailed(photo, null,
                     new IllegalStateException("预览图 profile 已切换"));
             var retryable = jdbc.sql("""
                     SELECT status, failure_reason, version
@@ -101,7 +101,7 @@ class PhotoProcessingProfileGuardTests {
             PhotoEntity photo = photoMapper.selectById(PHOTO_ID);
 
             processing.completeProcessing(
-                    photo,
+                    photo, null,
                     new ImageCompressor.FileResult(
                             Path.of("processed.jpg"), 500L, 1200, 800, "image/jpeg"),
                     new ImageCompressor.FileResult(
@@ -136,7 +136,7 @@ class PhotoProcessingProfileGuardTests {
             PhotoEntity photo = photoMapper.selectById(PHOTO_ID);
 
             processing.completeProcessing(
-                    photo,
+                    photo, null,
                     new ImageCompressor.FileResult(
                             Path.of("processed.jpg"), 500L, 1200, 800, "image/jpeg"),
                     null, null, "stored.jpg",

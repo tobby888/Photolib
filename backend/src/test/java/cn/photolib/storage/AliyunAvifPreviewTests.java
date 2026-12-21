@@ -49,6 +49,20 @@ class AliyunAvifPreviewTests {
     }
 
     @Test
+    void copiesWithinThePrivateBucketAndFallsBackOnRejection() {
+        when(properties.bucket()).thenReturn("private-bucket");
+        String source = "temporary/batches/id/original.jpg";
+        String finished = "photos/id.jpg";
+        assertThat(storage.tryCopy(source, finished)).isTrue();
+        verify(client).copyObject("private-bucket", source, "private-bucket", finished);
+        when(client.copyObject("private-bucket", source, "private-bucket", finished))
+                .thenThrow(new OSSException("copy denied"));
+        assertThat(storage.tryCopy(source, finished)).isFalse();
+        assertThatThrownBy(() -> storage.tryCopy(source, source)).isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(signer);
+    }
+
+    @Test
     void neverOverwritesTheSourceImage() {
         assertThatThrownBy(() -> storage.saveAvifPreview("photo/same.avif", "photo/same.avif"))
                 .isInstanceOf(IllegalArgumentException.class);

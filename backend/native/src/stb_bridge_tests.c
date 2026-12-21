@@ -3,6 +3,35 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+static int test_png_file(const unsigned char *encoded, size_t length,
+                         int width, int height, const unsigned char *rgba) {
+#ifdef _WIN32
+    /* tmpfile() may require write access to the drive root on Windows. */
+    FILE *file = fopen("photolib-stb-test.png", "w+bD");
+#else
+    FILE *file = tmpfile();
+#endif
+    if (!file) return 0;
+    int channels = 0;
+    size_t actual = 0;
+    int ok = fwrite(encoded, 1, length, file) == length;
+    if (ok) {
+        unsigned char *pixels = pl_png_decode_file(file, width, height, length,
+                                                   &actual, &channels);
+        ok = pixels && actual == length && channels == 4 &&
+             memcmp(pixels, rgba, (size_t)width * height * 4) == 0;
+        pl_stb_free(pixels);
+        pixels = pl_png_decode_file(file, width, height, length - 1, &actual, &channels);
+        ok = ok && !pixels;
+        pl_stb_free(pixels);
+        pixels = pl_png_decode_file(file, width + 1, height, length, &actual, &channels);
+        ok = ok && !pixels;
+        pl_stb_free(pixels);
+    }
+    return fclose(file) == 0 && ok;
+}
 
 int main(void) {
     enum { WIDTH = 32, HEIGHT = 32, CHANNELS = 4 };
@@ -19,6 +48,11 @@ int main(void) {
         fprintf(stderr, "unbounded PNG control encode failed\n");
         free(encoded);
         return 1;
+    }
+    if (!test_png_file(encoded, encoded_length, WIDTH, HEIGHT, pixels)) {
+        fprintf(stderr, "PNG file decode, alpha or input boundaries failed\n");
+        free(encoded);
+        return 5;
     }
     free(encoded);
 

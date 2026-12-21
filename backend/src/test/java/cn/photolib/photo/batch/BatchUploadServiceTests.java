@@ -97,6 +97,44 @@ class BatchUploadServiceTests {
 
     @Test
     @Transactional
+    void compactViewsReadOnlyNamesBeforeMetadataAndFailuresAtTheEnd() {
+        String id = "batch-progress";
+        insertWaitingBatch(id, 2);
+        insertWaitingItem(id, "first.jpg", "c".repeat(64));
+        insertWaitingItem(id, "copy.jpg", "c".repeat(64));
+        jdbc.sql("UPDATE photo_upload_item SET folder_path='活动/现场' WHERE batch_id=:id")
+                .param("id", id).update();
+        assertThat(service.progress(id, manager).items())
+                .extracting(BatchUploadService.ProgressItem::originalFileName)
+                .containsExactly("first.jpg", "copy.jpg");
+        assertThat(service.progress(id, manager).items()).allSatisfy(item -> {
+            assertThat(item.folderPath()).isEqualTo("活动/现场");
+            assertThat(item.status()).isEqualTo(BatchItemStatus.WAITING_METADATA);
+            assertThat(item.id()).isNotNull();
+        });
+        assertThat(service.waitingCount(id)).isEqualTo(2);
+        var result = service.setMetadataForAll(id, new BatchUploadService.BatchMetadata(
+                "统一说明", 8102L, LocalDateTime.now(), List.of("活动")), manager, true);
+        assertThat(result.items()).isEmpty();
+        assertThat(result.batch().getFailureCount()).isOne();
+        assertThat(service.progress(id, manager).items()).isEmpty();
+        assertThat(service.get(id, manager).items()).hasSize(2);
+        assertThat(jdbc.sql("""
+                SELECT COUNT(*) FROM photo_zip_queue q JOIN photo_upload_item i ON i.photo_id=q.photo_id
+                WHERE i.batch_id=:id
+                """).param("id", id).query(Integer.class).single()).isOne();
+        jdbc.sql("UPDATE photo_upload_item SET status='SUCCEEDED' WHERE batch_id=:id AND status='PROCESSING'")
+                .param("id", id).update();
+        batchMapper.refreshCounters(id, LocalDateTime.now());
+        assertThat(service.progress(id, manager).items()).singleElement().satisfies(item -> {
+            assertThat(item.originalFileName()).isEqualTo("copy.jpg");
+            assertThat(item.status()).isEqualTo(BatchItemStatus.FAILED);
+            assertThat(item.failureReason()).isNotBlank();
+        });
+    }
+
+    @Test
+    @Transactional
     void batchMetadata_shouldUseOriginalFileNamesAsTitles() {
         jdbc.sql("""
                 INSERT INTO photo_upload_batch
@@ -585,6 +623,9 @@ class BatchUploadServiceTests {
                 DataScope.CAMPUS, Set.of(PermissionCode.REQUEST_PHOTO_MANAGE), Set.of(8100L));
 
         assertThatThrownBy(() -> service.get(ticket.batchId(), wrongPermission))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("当前权限不能继续处理");
+        assertThatThrownBy(() -> service.progress(ticket.batchId(), wrongPermission))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("当前权限不能继续处理");
     }

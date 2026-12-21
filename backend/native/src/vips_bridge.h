@@ -4,6 +4,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+void pl_trim_native_heap(void);
+void pl_remove_utf8(const char *path);
+
 int pl_vips_dimensions_file(const char *input_path,
                             int format,
                             int maximum_dimension,

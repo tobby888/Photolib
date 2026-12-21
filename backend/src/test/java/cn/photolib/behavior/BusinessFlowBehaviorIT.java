@@ -15,6 +15,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 import static cn.photolib.behavior.Api.body;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -478,6 +480,57 @@ class BusinessFlowBehaviorIT {
         List<String> updatedTags = new ArrayList<>();
         retagged.path("tags").forEach(node -> updatedTags.add(node.asString()));
         assertThat(updatedTags).containsExactly("公共素材", "校园");
+    }
+
+    @Test
+    @Order(11)
+    void zipUploadKeepsFolderTagsAndReportsFailuresWithoutSendingEveryItem() throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        byte[] jpeg = SampleImages.jpeg(640, 480, 310);
+        try (var zip = new ZipOutputStream(bytes)) {
+            for (String name : List.of("现场/第一张.jpg", "现场/重复.jpg")) {
+                zip.putNextEntry(new ZipEntry(name));
+                zip.write(jpeg);
+                zip.closeEntry();
+            }
+            zip.putNextEntry(new ZipEntry("现场/第二张.png"));
+            zip.write(SampleImages.png(320, 240, 311));
+            zip.closeEntry();
+        }
+        JsonNode ticket = api.post("/photos/batch-upload-tickets", adminToken, body(
+                "mode", "ZIP", "archiveFileName", "现场.zip", "archiveSize", bytes.size()));
+        JsonNode upload = ticket.path("tickets").path(0);
+        Api.Response put = api.upload(upload.path("uploadUrl").asString(), bytes.toByteArray(),
+                upload.path("contentType").asString());
+        assertThat(put.status()).as(put.text()).isBetween(200, 299);
+        String route = "/photos/batches/" + ticket.path("batchId").asString();
+        String progress = route + "?compact=true";
+        api.post(route + "/complete-upload", adminToken, null);
+        assertThat(api.status("GET", progress, ministerToken, null)).isEqualTo(403);
+        JsonNode staged = Api.waitUntil(() -> api.get(progress, adminToken),
+                view -> !view.path("batch").path("status").asString().equals("PROCESSING"), ASYNC_TIMEOUT);
+        assertThat(staged.path("batch").path("status").asString()).isEqualTo("WAITING_METADATA");
+        assertThat(staged.path("items").size()).isEqualTo(3);
+        var itemTags = new ArrayList<java.util.Map<String, Object>>();
+        for (JsonNode item : staged.path("items")) {
+            assertThat(item.has("tempObjectKey") || item.has("sha256")).isFalse();
+            assertThat(item.path("folderPath").asString()).isEqualTo("现场");
+            itemTags.add(body("itemId", item.path("id").asLong(), "tags", List.of("现场")));
+        }
+        JsonNode submitted = api.put(route + "/metadata?compact=true", adminToken, body(
+                "publicPhoto", true, "takenAt", "2025-02-01T12:00:00", "itemTags", itemTags));
+        assertThat(submitted.path("items").size()).isZero();
+        JsonNode done = Api.waitUntil(() -> api.get(progress, adminToken),
+                view -> !view.path("batch").path("status").asString().equals("PROCESSING"), ASYNC_TIMEOUT);
+        assertThat(done.path("batch").path("status").asString()).isEqualTo("PARTIALLY_SUCCEEDED");
+        assertThat(done.path("batch").path("successCount").asInt()).isEqualTo(2);
+        assertThat(done.path("batch").path("failureCount").asInt()).isOne();
+        assertThat(done.path("items").size()).isOne();
+        assertThat(done.path("items").path(0).path("originalFileName").asString()).isEqualTo("重复.jpg");
+        JsonNode legacy = api.get(route, adminToken);
+        assertThat(legacy.path("items").size()).isEqualTo(3);
+        long first = legacy.path("items").path(0).path("photoId").asLong();
+        assertThat(api.get("/photos/" + first, adminToken).path("tags").path(0).asString()).isEqualTo("现场");
     }
 
     private String completeInitialPassword(String username, String initialPassword, String newPassword) {

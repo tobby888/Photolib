@@ -288,6 +288,18 @@ public class AliyunObjectStorageService implements ObjectStorageService, AutoClo
     }
 
     @Override
+    public boolean tryCopy(String sourceKey, String destinationKey) {
+        if (sourceKey.equals(destinationKey)) throw new IllegalArgumentException("不能覆盖源对象");
+        try {
+            client.copyObject(properties.bucket(), sourceKey, properties.bucket(), destinationKey);
+            return true;
+        } catch (RuntimeException failure) {
+            log.warn("OSS 桶内复制失败，改为从本地文件上传，错误类型={}", failure.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    @Override
     public void delete(String objectKey) {
         client.deleteObject(properties.bucket(), objectKey);
     }

@@ -1,23 +1,23 @@
 package cn.photolib.photo.batch;
 
 import cn.photolib.common.upload.SafeImageZipExtractor;
+import cn.photolib.common.upload.SafeImageZipExtractor.ExtractedImage;
+import cn.photolib.common.upload.ImageUploadPolicy;
 import cn.photolib.uploadlimit.UploadLimitService;
 import cn.photolib.common.upload.UploadFailureMessage;
 import cn.photolib.storage.ObjectStorageService;
 import cn.photolib.photo.PhotoProcessingWorkspace;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.event.TransactionPhase;
-import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -33,59 +33,54 @@ public class BatchProcessingService {
     private final TransactionTemplate transactions;
     private final UploadLimitService uploadLimits;
 
-    @Async("batchProcessingExecutor")
-    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
-    public void onZipRequested(ZipProcessRequested event) {
-        processZip(event.batchId());
+    public boolean processNextArchive() {
+        String batchId = batchMapper.nextArchive();
+        if (batchId == null) return false;
+        processZip(batchId);
+        return true;
     }
 
-    public void processZip(String batchId) {
+    // 调度器本身串行。直接调用也在同一把锁下重新读取状态，不能把另一轮正在解压的文件当作孤儿。
+    public synchronized void processZip(String batchId) {
         requireNoActiveTransaction();
         PhotoUploadBatchEntity batch = batchMapper.selectById(batchId);
-        if (batch == null || batch.getStatus() != BatchStatus.PROCESSING) return;
-        List<ExtractedItem> extracted = new ArrayList<>();
-        String failureReason = null;
-        try (InputStream source = storage.open(batch.getArchiveObjectKey())) {
-            var images = zipExtractor.extractKeepingNames(source,
-                    extension -> workspace.createBatchFile(batchId, extension),
-                    uploadLimits.galleryZipLimits());
-            for (SafeImageZipExtractor.ExtractedImage image : images) {
-                String key = "temporary/batches/" + batchId + "/" + UUID.randomUUID()
-                        + cn.photolib.common.upload.ImageUploadPolicy.extension(image.contentType());
-                extracted.add(new ExtractedItem(image.originalFileName(), key,
-                        image.localFile(), image.contentType(), image.size(), image.sha256(),
-                        image.folderPath()));
+        if (batch == null || batch.getMode() != BatchMode.ZIP || batch.getStatus() != BatchStatus.PROCESSING
+                || batch.getTotalCount() != 0 || batch.getArchiveObjectKey() == null) return;
+        try {
+            int removed = workspace.purgeInterruptedBatchFiles(batchId,
+                    () -> batchMapper.countUnreferencedArchive(batchId) == 1);
+            if (removed > 0) log.info("已清理中断解包遗留文件: batchId={}, count={}", batchId, removed);
+        } catch (IOException | DirectoryIteratorException exception) {
+            log.warn("清理中断解包遗留文件失败: batchId={}", batchId, exception);
+        }
+        List<ExtractedImage> extracted = List.of();
+        try {
+            try (InputStream source = storage.open(batch.getArchiveObjectKey())) {
+                extracted = zipExtractor.extractKeepingNames(source,
+                        extension -> workspace.createBatchFile(batchId, extension),
+                        uploadLimits.galleryZipLimits());
             }
+            persistExtracted(batchId, extracted);
         } catch (Exception ex) {
-            failureReason = failureReason(batchId, ex);
-        }
-
-        if (failureReason == null) {
-            try {
-                persistExtracted(batchId, extracted);
-            } catch (RuntimeException exception) {
-                failureReason = failureReason(batchId, exception);
+            if (!markFailed(batchId, failureReason(batchId, ex))) {
+                // 可能已经提交，只是没收到数据库确认。此时条目仍可能引用刚解出的文件。
+                throw new IllegalStateException("ZIP 解压状态未能确认，保留原文件: " + batchId, ex);
             }
-        }
-        if (failureReason != null) {
-            extracted.stream().map(ExtractedItem::localFile).forEach(this::cleanupFile);
-            if (!markFailed(batchId, failureReason)) {
-                log.warn("ZIP 解压结果未能写回数据库，保留原 ZIP 对象供后续排查或重试: batchId={}", batchId);
-                return;
-            }
+            extracted.stream().map(ExtractedImage::localFile).forEach(this::cleanupFile);
         }
         cleanupArchive(batchId, batch.getArchiveObjectKey());
     }
 
-    private void persistExtracted(String batchId, List<ExtractedItem> extracted) {
+    private void persistExtracted(String batchId, List<ExtractedImage> extracted) {
         transactions.executeWithoutResult(status -> {
             LocalDateTime now = LocalDateTime.now();
-            for (ExtractedItem extractedItem : extracted) {
+            for (ExtractedImage extractedItem : extracted) {
                 PhotoUploadItemEntity item = new PhotoUploadItemEntity();
                 item.setBatchId(batchId);
                 item.setOriginalFileName(extractedItem.originalFileName());
                 item.setFolderPath(extractedItem.folderPath());
-                item.setTempObjectKey(extractedItem.tempObjectKey());
+                item.setTempObjectKey("temporary/batches/" + batchId + "/" + UUID.randomUUID()
+                        + ImageUploadPolicy.extension(extractedItem.contentType()));
                 item.setTempLocalPath(extractedItem.localFile().toString());
                 item.setContentType(extractedItem.contentType());
                 item.setSize(extractedItem.size());
@@ -160,10 +155,6 @@ public class BatchProcessingService {
         }
         return UploadFailureMessage.forUploader(exception,
                 "压缩包没能处理完成。请确认它是完整的 .zip 后重新上传；如果反复失败，请联系管理员。");
-    }
-
-    private record ExtractedItem(String originalFileName, String tempObjectKey, Path localFile,
-                                 String contentType, long size, String sha256, String folderPath) {
     }
 
     public record ZipProcessRequested(String batchId) {}

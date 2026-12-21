@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.imageio.ImageIO;
@@ -23,6 +24,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -150,6 +152,76 @@ class PhotoProcessingFilePipelineTests {
     }
 
     @Test
+    @Transactional
+    void softDeleteWhileQueuedFinishesThatItemAndContinuesTheBatch() throws Exception {
+        Path source = workspace.createBatchFile(BATCH_ID, ".jpg");
+        Files.writeString(source, "will be deleted before decoding");
+        try {
+            insertRows(source, Files.size(source));
+            jdbc.sql("UPDATE photo_upload_batch SET total_count=2 WHERE id=:id").param("id", BATCH_ID).update();
+            jdbc.sql("""
+                    INSERT INTO photo_upload_item
+                        (batch_id, original_file_name, temp_object_key, content_type, size, status)
+                    VALUES (:id, 'second.jpg', 'temp/second.jpg', 'image/jpeg', 234, 'PROCESSING')
+                    """).param("id", BATCH_ID).update();
+            batchItemMapper.enqueueZipPhotos(List.of(PHOTO_ID));
+            jdbc.sql("UPDATE photo SET deleted=1 WHERE id=:id").param("id", PHOTO_ID).update();
+
+            assertThat(processing.processNextZipPhoto(compressor)).isTrue();
+            assertThat(processing.processNextZipPhoto(compressor)).isFalse();
+            var item = batchItemMapper.findForProcessing(PHOTO_ID);
+            assertThat(item.getStatus().name()).isEqualTo("FAILED");
+            assertThat(item.getTempLocalPath()).isNull();
+            assertThat(source).doesNotExist();
+            var batch = batchMapper.selectById(BATCH_ID);
+            assertThat(batch.getFailureCount()).isOne();
+            assertThat(batch.getSuccessCount()).isZero();
+            assertThat(batch.getStatus().name()).isEqualTo("PROCESSING");
+            // 最后一张不能只加计数，必须按全量条目核准终态。
+            assertThat(batchMapper.advanceZipProgress(BATCH_ID, 1, 0, LocalDateTime.now())).isZero();
+        } finally {
+            if (Files.exists(source)) workspace.deleteBatchFile(source);
+        }
+    }
+
+    @Test
+    void staleBatchItemRollsBackThePhotoAndKeepsTheSourceForRecovery() throws Exception {
+        Path source = workspace.createBatchFile(BATCH_ID, ".jpg");
+        writeJpeg(source);
+        insertRows(source, Files.size(source));
+        try {
+            // 在照片 CAS 成功后，条目 CAS 会失败。成功和失败两条提交路径都必须回滚。
+            jdbc.sql("UPDATE photo_upload_batch SET total_count=2 WHERE id=:id").param("id", BATCH_ID).update();
+            jdbc.sql("UPDATE photo_upload_item SET status='FAILED' WHERE batch_id=:id")
+                    .param("id", BATCH_ID).update();
+            assertThatThrownBy(() -> processing.submit(PHOTO_ID).get(30, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasRootCauseInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("批次或条目");
+
+            var photo = photoMapper.selectById(PHOTO_ID);
+            assertThat(photo.getStatus()).isEqualTo(cn.photolib.photo.model.PhotoStatus.PROCESSING);
+            assertThat(photo.getVersion()).isEqualTo(1);
+            assertThat(photo.getFailureReason()).isNull();
+            assertThat(batchMapper.selectById(BATCH_ID).getSuccessCount()).isZero();
+            assertThat(batchMapper.selectById(BATCH_ID).getFailureCount()).isZero();
+            assertThat(jdbc.sql("SELECT temp_local_path FROM photo_upload_item WHERE batch_id=:id")
+                    .param("id", BATCH_ID).query(String.class).single()).isEqualTo(source.toString());
+            assertThat(source).isRegularFile();
+            assertThat(processing.isInFlight(PHOTO_ID)).isFalse();
+        } finally {
+            deleteObject(THUMBNAIL_KEY);
+            deleteObject(PHOTO_KEY);
+            deleteObject(ORIGINAL_KEY);
+            jdbc.sql("DELETE FROM photo_upload_item WHERE batch_id=:id").param("id", BATCH_ID).update();
+            jdbc.sql("DELETE FROM photo_upload_batch WHERE id=:id").param("id", BATCH_ID).update();
+            jdbc.sql("DELETE FROM photo WHERE id=:id").param("id", PHOTO_ID).update();
+            jdbc.sql("DELETE FROM app_user WHERE id=:id").param("id", USER_ID).update();
+            if (Files.exists(source)) workspace.deleteBatchFile(source);
+        }
+    }
+
+    @Test
     void ossUploadSchedulesPreviewBeforeNativeCompressionAndPublishesWithoutWaiting() throws Exception {
         Path source = workspace.createBatchFile(BATCH_ID, ".jpg");
         writeJpeg(source);
@@ -160,16 +232,21 @@ class PhotoProcessingFilePipelineTests {
         PreviewProfilePolicy cloudPolicy = new PreviewProfilePolicy(cloud, new PreviewProfileRepository(jdbc));
         OssThumbnailJobs previewJobs = mock(OssThumbnailJobs.class);
         var pending = new OssThumbnailJobs.Pending(new CompletableFuture<>());
-        when(previewJobs.begin(eq(PHOTO_ID), any(Path.class), eq("image/jpeg"), eq(size), any()))
+        var original = new OssThumbnailJobs.Source(ORIGINAL_KEY, "image/jpeg", size);
+        when(previewJobs.beginZip(eq(PHOTO_ID), eq(original), any()))
                 .thenReturn(pending);
         ImageCompressor finishedEncoder = spy(compressor);
         doAnswer(call -> {
-            verify(previewJobs).begin(eq(PHOTO_ID), any(Path.class), eq("image/jpeg"), eq(size), any());
+            verify(previewJobs).beginZip(eq(PHOTO_ID), eq(original), any());
             assertThat(pending.committed()).isNotCompleted();
-            return call.callRealMethod();
-        }).when(finishedEncoder).compress(any(Path.class), any(Path.class), anyString(), anyLong());
+            var result = (ImageCompressor.FileResult) call.callRealMethod();
+            assertThat(result.path()).isEqualTo(source);
+            return result;
+        }).when(finishedEncoder).prepareZipEntry(any(), any(), anyString(), anyLong(), any());
+        ObjectStorageService serverStorage = spy(storage);
+        when(serverStorage.tryCopy(ORIGINAL_KEY, PHOTO_KEY)).thenReturn(true);
         PhotoProcessingService service = new PhotoProcessingService(
-                photoMapper, userMapper, storage, cloud,
+                photoMapper, userMapper, serverStorage, cloud,
                 new NativeImageTaskPool(processingExecutor, finishedEncoder), workspace,
                 batchItemMapper, batchMapper, cloudPolicy, transactions, previewJobs);
 
@@ -179,7 +256,10 @@ class PhotoProcessingFilePipelineTests {
             var photo = photoMapper.selectById(PHOTO_ID);
             assertThat(photo.getStatus()).isEqualTo(cn.photolib.photo.model.PhotoStatus.AVAILABLE);
             assertThat(photo.getThumbnailObjectKey()).isNull();
-            assertThat(pending.committed().join().key()).isEqualTo(PHOTO_KEY);
+            assertThat(pending.committed().get(5, TimeUnit.SECONDS).key()).isEqualTo(PHOTO_KEY);
+            verify(serverStorage).tryCopy(ORIGINAL_KEY, PHOTO_KEY);
+            verify(serverStorage, never()).put(eq(PHOTO_KEY), any(), anyLong(), anyString(), any());
+            verify(previewJobs, never()).begin(anyLong(), any(), anyString(), anyLong(), any());
             verify(finishedEncoder, never()).thumbnail(any(), any(), anyString(), anyInt(), anyDouble());
 
             String preview = OssAvifPreview.key("uploads", PHOTO_ID);
@@ -264,8 +344,7 @@ class PhotoProcessingFilePipelineTests {
 
         ImageCompressor brokenCompressor = spy(compressor);
         doThrow(new AssertionError("synthetic native failure"))
-                .when(brokenCompressor).compress(any(Path.class), any(Path.class),
-                        anyString(), anyLong());
+                .when(brokenCompressor).prepareZipEntry(any(), any(), anyString(), anyLong(), any());
         PhotoProcessingService isolated = new PhotoProcessingService(
                 photoMapper, userMapper, storage, properties,
                 new NativeImageTaskPool(processingExecutor, brokenCompressor),
@@ -316,8 +395,7 @@ class PhotoProcessingFilePipelineTests {
         doThrow(new UnprocessableImageException(
                 "这张图片是分辨率很高的渐进式 JPEG，超出了服务器的解码内存上限。",
                 "超大渐进式 JPEG 超出解码内存上限"))
-                .when(rejectingCompressor).compress(any(Path.class), any(Path.class),
-                        anyString(), anyLong());
+                .when(rejectingCompressor).prepareZipEntry(any(), any(), anyString(), anyLong(), any());
         PhotoProcessingService isolated = new PhotoProcessingService(
                 photoMapper, userMapper, storage, properties,
                 new NativeImageTaskPool(processingExecutor, rejectingCompressor),

@@ -86,6 +86,11 @@ public interface ObjectStorageService {
     void put(String objectKey, InputStream input, long size, String contentType,
              Map<String, String> userMetadata);
 
+    /** 复制同一存储内的已验证对象，保留内容类型。返回 false 时调用方继续用本地文件上传。 */
+    default boolean tryCopy(String sourceKey, String destinationKey) {
+        return false;
+    }
+
     void delete(String objectKey);
 
     /** Validates the credentials against the active bucket without changing bucket state. */

@@ -178,23 +178,31 @@ public class AbandonedUploadCleanupJob {
 
     /** 传完却没 complete 的压缩包。批次标成 FAILED，界面上才看得出它没成。 */
     private int cleanArchives(LocalDateTime deletableBefore) {
-        List<KeyedRow<String>> rows = jdbc.sql("""
-                        SELECT id, archive_object_key FROM photo_upload_batch
-                        WHERE status = 'UPLOADING' AND archive_object_key IS NOT NULL
+        List<ArchiveRow> rows = jdbc.sql("""
+                        SELECT id, archive_object_key, status FROM photo_upload_batch
+                        WHERE status IN ('UPLOADING', 'FAILED') AND archive_object_key IS NOT NULL
                           AND upload_url_expires_at IS NOT NULL AND upload_url_expires_at <= :before
                         ORDER BY upload_url_expires_at
                         LIMIT :limit
                         """)
                 .param("before", deletableBefore).param("limit", LIMIT)
-                .query((rs, row) -> new KeyedRow<>(rs.getString("id"), rs.getString("archive_object_key")))
+                .query((rs, row) -> new ArchiveRow(rs.getString("id"), rs.getString("archive_object_key"),
+                        "UPLOADING".equals(rs.getString("status"))))
                 .list();
         int cleaned = 0;
-        for (KeyedRow<String> row : rows) {
+        for (ArchiveRow row : rows) {
+            // 必须先和 complete-upload 争夺状态。已进入解包队列的 ZIP 即使票据过期也不能删。
+            if (row.uploading() && jdbc.sql("""
+                    UPDATE photo_upload_batch SET status = 'FAILED',
+                        failure_reason = '压缩包上传未完成，上传凭证已过期', updated_at = :now
+                    WHERE id = :id AND status = 'UPLOADING' AND archive_object_key = :objectKey
+                      AND upload_url_expires_at <= :before
+                    """).param("id", row.id()).param("objectKey", row.objectKey())
+                    .param("before", deletableBefore).param("now", LocalDateTime.now(clock)).update() != 1) continue;
             if (!deleteObject(row.objectKey(), "未完成上传的压缩包", row.id())) continue;
             cleaned += jdbc.sql("""
-                    UPDATE photo_upload_batch SET archive_object_key = NULL, status = 'FAILED',
-                        failure_reason = '压缩包没有传完，临时文件已清理', updated_at = :now
-                    WHERE id = :id AND status = 'UPLOADING' AND archive_object_key = :objectKey
+                    UPDATE photo_upload_batch SET archive_object_key = NULL, updated_at = :now
+                    WHERE id = :id AND status = 'FAILED' AND archive_object_key = :objectKey
                     """).param("id", row.id()).param("objectKey", row.objectKey())
                     .param("now", LocalDateTime.now(clock)).update();
         }
@@ -234,18 +242,27 @@ public class AbandonedUploadCleanupJob {
      */
     private int cleanExtracted(LocalDateTime abandonedBefore) {
         List<ExtractedRow> rows = jdbc.sql("""
-                        SELECT i.id, i.temp_local_path FROM photo_upload_item i
+                        SELECT i.id, i.temp_local_path, i.status FROM photo_upload_item i
                         JOIN photo_upload_batch b ON b.id = i.batch_id
-                        WHERE i.status = 'WAITING_METADATA' AND i.temp_local_path IS NOT NULL
+                        WHERE i.status IN ('WAITING_METADATA', 'FAILED') AND i.temp_local_path IS NOT NULL
                           AND b.updated_at <= :before
+                          AND (i.status = 'WAITING_METADATA' OR i.failure_reason = :expired)
                         ORDER BY i.id
                         LIMIT :limit
                         """)
                 .param("before", abandonedBefore).param("limit", LIMIT)
-                .query((rs, row) -> new ExtractedRow(rs.getLong("id"), rs.getString("temp_local_path")))
+                .param("expired", EXTRACTED_EXPIRED)
+                .query((rs, row) -> new ExtractedRow(rs.getLong("id"), rs.getString("temp_local_path"),
+                        "WAITING_METADATA".equals(rs.getString("status"))))
                 .list();
         int cleaned = 0;
         for (ExtractedRow row : rows) {
+            // 用户刚刚确认了标签时，CAS 会落空。保留处理队列唯一可读的输入。
+            if (row.waiting() && jdbc.sql("""
+                    UPDATE photo_upload_item SET status = 'FAILED', failure_reason = :expired, updated_at = :now
+                    WHERE id = :id AND status = 'WAITING_METADATA' AND temp_local_path = :path
+                    """).param("id", row.id()).param("path", row.localPath()).param("expired", EXTRACTED_EXPIRED)
+                    .param("now", LocalDateTime.now(clock)).update() != 1) continue;
             try {
                 Path path = workspace.resolveStoredPath(row.localPath());
                 if (Files.exists(path)) workspace.deleteBatchFile(path);
@@ -255,9 +272,8 @@ public class AbandonedUploadCleanupJob {
                 continue;
             }
             cleaned += jdbc.sql("""
-                    UPDATE photo_upload_item SET temp_local_path = NULL, status = 'FAILED',
-                        failure_reason = '解包后一直没有整理，临时文件已清理', updated_at = :now
-                    WHERE id = :id AND status = 'WAITING_METADATA' AND temp_local_path = :path
+                    UPDATE photo_upload_item SET temp_local_path = NULL, updated_at = :now
+                    WHERE id = :id AND status = 'FAILED' AND temp_local_path = :path
                     """).param("id", row.id()).param("path", row.localPath())
                     .param("now", LocalDateTime.now(clock)).update();
         }
@@ -288,7 +304,11 @@ public class AbandonedUploadCleanupJob {
 
     private record KeyedRow<T>(T id, String objectKey) {}
 
-    private record ExtractedRow(Long id, String localPath) {}
+    private record ArchiveRow(String id, String objectKey, boolean uploading) {}
+
+    private static final String EXTRACTED_EXPIRED = "解包后一直没有整理，已超过临时文件保留期";
+
+    private record ExtractedRow(Long id, String localPath, boolean waiting) {}
 
     public record CleanupResult(int photos, int archives, int items, int extracted) {
         static final CleanupResult NONE = new CleanupResult(0, 0, 0, 0);

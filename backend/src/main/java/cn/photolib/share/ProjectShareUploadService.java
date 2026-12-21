@@ -452,10 +452,10 @@ public class ProjectShareUploadService {
         if (requestedItemTags != null) {
             requestedItemTags.forEach((itemId, value) -> itemTags.put(itemId, guestTags(value)));
         }
-        int waiting = batchService.waitingItems(batchId).size();
+        int waiting = batchService.waitingCount(batchId);
         requireCapacity(link, waiting);
 
-        BatchUploadService.BatchView view = batchService.finishAllWithSnapshot(batchId,
+        PhotoUploadBatchEntity updated = batchService.finishAllWithSnapshot(batchId,
                 new BatchUploadService.PhotoSnapshot(uploader.studentId(), uploader.name(),
                         // 选题不属于任何校区，访客也报不出，与单张上传一致地留空。
                         null, link.getCreatedBy(), link.getId(),
@@ -463,7 +463,7 @@ public class ProjectShareUploadService {
         // 与单张上传同一个口径：算进来的是"真的交给了压缩管线"的张数。
         jdbc.sql("UPDATE project_share_link SET upload_count = upload_count + :count WHERE id = :id")
                 .param("count", waiting).param("id", link.getId()).update();
-        return guestView(view.batch());
+        return guestView(updated);
     }
 
     // ------------------------------------------------------------------ 管理自己传的图片
@@ -745,9 +745,8 @@ public class ProjectShareUploadService {
      */
     private GuestBatch guestView(PhotoUploadBatchEntity batch) {
         List<GuestBatchItem> items = batch.getStatus() != BatchStatus.WAITING_METADATA ? List.of()
-                : batchService.waitingItems(batch.getId()).stream()
-                        .map(item -> new GuestBatchItem(item.getId(), item.getOriginalFileName(),
-                                item.getFolderPath()))
+                : batchService.waitingNames(batch.getId()).stream()
+                        .map(item -> new GuestBatchItem(item.id(), item.originalFileName(), item.folderPath()))
                         .toList();
         return new GuestBatch(batch.getId(), batch.getStatus(),
                 batch.getTotalCount() == null ? 0 : batch.getTotalCount(),

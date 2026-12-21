@@ -1,14 +1,17 @@
 package cn.photolib.photo;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.scheduling.annotation.Async;
+import cn.photolib.photo.batch.BatchProcessingService;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class PhotoProcessingAsyncConfigTests {
 
@@ -39,14 +42,20 @@ class PhotoProcessingAsyncConfigTests {
     @Test
     void zipProcessingUsesDedicatedSingleWorker() throws Exception {
         ThreadPoolTaskExecutor executor = new PhotoProcessingAsyncConfig().batchProcessingExecutor();
+        executor.initialize();
         try {
             assertThat(executor.getCorePoolSize()).isEqualTo(1);
             assertThat(executor.getMaxPoolSize()).isEqualTo(1);
-            Async async = cn.photolib.photo.batch.BatchProcessingService.class
-                    .getMethod("onZipRequested",
-                            cn.photolib.photo.batch.BatchProcessingService.ZipProcessRequested.class)
-                    .getAnnotation(Async.class);
-            assertThat(async.value()).isEqualTo("batchProcessingExecutor");
+            var thread = new CompletableFuture<String>();
+            var batches = mock(BatchProcessingService.class);
+            when(batches.processNextArchive()).thenAnswer(call -> {
+                thread.complete(Thread.currentThread().getName());
+                return false;
+            });
+            var dispatcher = new ZipUploadDispatcher(executor, batches, mock(NativeImageTaskPool.class),
+                    mock(PhotoProcessingService.class));
+            dispatcher.archiveReady(new BatchProcessingService.ZipProcessRequested("first"));
+            assertThat(thread.get(5, TimeUnit.SECONDS)).startsWith("batch-processing-");
         } finally {
             executor.shutdown();
         }
