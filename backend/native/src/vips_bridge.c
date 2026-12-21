@@ -1,4 +1,5 @@
 #include "vips_bridge.h"
+#include "jpeg_stream.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -150,7 +151,7 @@ static int dimensions_are_safe(int width, int height,
     return (uint64_t)width * (uint64_t)height <= maximum_pixels;
 }
 
-static void trim_native_heap(void) {
+void pl_trim_native_heap(void) {
 #if !defined(_WIN32) && defined(__GLIBC__)
     malloc_trim(0);
 #endif
@@ -235,7 +236,7 @@ static int file_size_utf8(const char *path, uint64_t *length) {
     return 1;
 }
 
-static void remove_utf8(const char *path) {
+void pl_remove_utf8(const char *path) {
 #ifdef _WIN32
     int wide_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
                                           path, -1, NULL, 0);
@@ -393,7 +394,7 @@ static int save_image(VipsImage *image, const char *output_path,
             image, output_path,
             "Q", quality,
             "strip", 1,
-            "optimize_coding", 1,
+            "optimize_coding", 0,
             "interlace", 0,
             "subsample_mode", PL_VIPS_FOREIGN_SUBSAMPLE_ON,
             NULL);
@@ -426,7 +427,7 @@ static int save_image(VipsImage *image, const char *output_path,
 /* `format` is the OUTPUT format; the input format is whatever the file holds. */
 static int render_file(const char *input_path, const char *output_path,
                        int format, int maximum_dimension, int quality,
-                       uint64_t maximum_output_bytes,
+                       uint64_t maximum_output_bytes, int *over_limit,
                        uint64_t *output_length,
                        int *output_width, int *output_height,
                        char *error_message, size_t error_capacity) {
@@ -446,20 +447,36 @@ static int render_file(const char *input_path, const char *output_path,
     if (!save_image(image, output_path, format, quality,
                     error_message, error_capacity)) {
         g_object_unref(image);
-        remove_utf8(output_path);
+        pl_remove_utf8(output_path);
         return 0;
     }
     g_object_unref(image);
 
+    if (format == PL_FORMAT_JPEG) {
+        // Do the optimized Huffman pass only after releasing the decoder.
+        pl_trim_native_heap();
+        if (!pl_jpeg_optimize_file(output_path)) {
+            pl_remove_utf8(output_path);
+            copy_error(error_message, error_capacity, "JPEG optimization failed");
+            return 0;
+        }
+        pl_trim_native_heap();
+    }
+
     uint64_t length = 0;
     if (!file_size_utf8(output_path, &length)) {
-        remove_utf8(output_path);
+        pl_remove_utf8(output_path);
         copy_error(error_message, error_capacity,
                    "libvips did not create a readable output file");
         return 0;
     }
     if (length > maximum_output_bytes) {
-        remove_utf8(output_path);
+        pl_remove_utf8(output_path);
+        /* Only quality probes may discard this candidate and try a lower Q. */
+        if (over_limit) {
+            *over_limit = 1;
+            return 0;
+        }
         copy_error(error_message, error_capacity,
                    "libvips output exceeds the native safety limit");
         return 0;
@@ -512,13 +529,14 @@ static int maximize_jpeg_quality(const char *input_path,
 
     for (int iteration = 0; iteration < 7 && low < high; iteration++) {
         int candidate = (low + high + 1) / 2;
+        int over_limit = 0;
         if (!render_file(input_path, output_path, PL_FORMAT_JPEG,
-                         maximum_dimension, candidate, maximum_output_bytes,
+                         maximum_dimension, candidate, maximum_output_bytes, &over_limit,
                          &rendered_length, &rendered_width, &rendered_height,
-                         error_message, error_capacity))
+                         error_message, error_capacity) && !over_limit)
             return 0;
         rendered_quality = candidate;
-        if (rendered_length <= target_bytes) {
+        if (!over_limit && rendered_length <= target_bytes) {
             best = candidate;
             low = candidate;
         } else {
@@ -527,7 +545,7 @@ static int maximize_jpeg_quality(const char *input_path,
     }
     if (rendered_quality != best || rendered_length > target_bytes) {
         if (!render_file(input_path, output_path, PL_FORMAT_JPEG,
-                         maximum_dimension, best, maximum_output_bytes,
+                         maximum_dimension, best, maximum_output_bytes, NULL,
                          &rendered_length, &rendered_width, &rendered_height,
                          error_message, error_capacity))
             return 0;
@@ -606,7 +624,7 @@ static int process_file_unlocked(const char *input_path,
         if (encode_quality > 100) encode_quality = 100;
         return render_file(input_path, output_path, output_format,
                            maximum_dimension, encode_quality,
-                           maximum_output_bytes, output_length,
+                           maximum_output_bytes, NULL, output_length,
                            output_width, output_height,
                            error_message, error_capacity);
     }
@@ -650,9 +668,19 @@ static int process_file_unlocked(const char *input_path,
         if (current_maximum < minimum_maximum)
             current_maximum = minimum_maximum;
     }
+    // Most camera exports already fit at the highest quality after scaling.
+    if (format == PL_FORMAT_JPEG) {
+        int over_limit = 0;
+        if (!render_file(input_path, output_path, format, current_maximum,
+                         PL_JPEG_MAXIMUM_QUALITY, maximum_output_bytes, &over_limit,
+                         output_length, output_width, output_height, error_message, error_capacity)
+            && !over_limit)
+            return 0;
+        if (!over_limit && *output_length <= target_bytes) return 1;
+    }
     int jpeg_quality = PL_JPEG_MINIMUM_QUALITY;
     if (!render_file(input_path, output_path, format, current_maximum,
-                     jpeg_quality, maximum_output_bytes, output_length,
+                     jpeg_quality, maximum_output_bytes, NULL, output_length,
                      output_width, output_height,
                      error_message, error_capacity))
         return 0;
@@ -667,7 +695,7 @@ static int process_file_unlocked(const char *input_path,
         if (next < minimum_maximum) next = minimum_maximum;
         current_maximum = next;
         if (!render_file(input_path, output_path, format, current_maximum,
-                         jpeg_quality, maximum_output_bytes, output_length,
+                         jpeg_quality, maximum_output_bytes, NULL, output_length,
                          output_width, output_height,
                          error_message, error_capacity))
             return 0;
@@ -676,7 +704,7 @@ static int process_file_unlocked(const char *input_path,
     if (format == PL_FORMAT_JPEG && *output_length > target_bytes) {
         jpeg_quality = 40;
         if (!render_file(input_path, output_path, format, current_maximum,
-                         jpeg_quality, maximum_output_bytes, output_length,
+                         jpeg_quality, maximum_output_bytes, NULL, output_length,
                          output_width, output_height,
                          error_message, error_capacity))
             return 0;
@@ -719,7 +747,7 @@ int pl_vips_process_file(const char *input_path,
         streaming_threshold_pixels, streaming_threshold_decoded_bytes,
         maximum_output_bytes, output_length,
         output_width, output_height, error_message, error_capacity);
-    trim_native_heap();
+    pl_trim_native_heap();
     unlock_vips();
     return result;
 }
@@ -869,7 +897,7 @@ static int normalize_file_unlocked(const char *input_path,
                            error_message, error_capacity);
     g_object_unref(output);
     if (!saved) {
-        remove_utf8(output_path);
+        pl_remove_utf8(output_path);
         return 0;
     }
     return 1;
@@ -893,7 +921,7 @@ int pl_vips_normalize_file(const char *input_path,
         input_path, output_path, input_format, output_format,
         maximum_dimension, maximum_pixels, quality, keep_alpha,
         width, height, too_large, error_message, error_capacity);
-    trim_native_heap();
+    pl_trim_native_heap();
     unlock_vips();
     return result;
 }

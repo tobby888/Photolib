@@ -4,6 +4,7 @@ const c = @cImport({
     @cInclude("stdlib.h");
     @cInclude("string.h");
     @cInclude("turbojpeg.h");
+    @cInclude("jpeg_stream.h");
     @cInclude("stb_bridge.h");
     @cInclude("vips_bridge.h");
 });
@@ -154,6 +155,23 @@ export fn photolib_process_file(input_path: ?[*:0]const u8, output_path: ?[*:0]c
     };
     if (requiresVips(dimensions, format, output_format, orientation)) {
         return vipsProcess(source_path, destination_path, format, output_format, operation, target_bytes, max_dimension, quality, out);
+    }
+
+    defer c.pl_trim_native_heap();
+    if (operation == OP_COMPRESS and format == FORMAT_JPEG and dimensions.channels == 3) {
+        const status = c.pl_jpeg_try_full_size(source_path, destination_path, dimensions.width,
+            dimensions.height, JPEG_MAX_QUALITY, @min(target_bytes, MAX_OUTPUT_BYTES), &out.length);
+        switch (status) {
+            c.PL_JPEG_OK => {
+                out.width = dimensions.width;
+                out.height = dimensions.height;
+                return 0;
+            },
+            c.PL_JPEG_RETRY => c.pl_trim_native_heap(),
+            c.PL_JPEG_OUT_OF_MEMORY => return fail(&out.error_message, NativeError.OutOfMemory),
+            c.PL_JPEG_READ_FAILED => return fail(&out.error_message, NativeError.ReadFailed),
+            else => return fail(&out.error_message, NativeError.WriteFailed),
+        }
     }
 
     const processed = process(source_path, format, operation, target_bytes, max_dimension, quality, dimensions) catch |err|

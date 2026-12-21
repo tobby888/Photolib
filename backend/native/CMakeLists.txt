@@ -49,9 +49,11 @@ if(PL_BUILD_HOST_TESTS)
     )
 endif()
 
-add_library(photolib_vips_bridge STATIC src/vips_bridge.c)
+add_library(photolib_vips_bridge STATIC src/vips_bridge.c src/jpeg_stream.c)
 target_include_directories(photolib_vips_bridge PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${PL_LIBJPEG_SOURCE}/src"
+    "${PL_LIBJPEG_BUILD}"
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(PL_VIPS_SYSTEM_LIBRARIES -lpthread)
@@ -98,6 +100,8 @@ add_custom_command(
     DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/src/image_processor.zig"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/stb_bridge.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/jpeg_stream.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/jpeg_stream.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/vips_bridge.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/vips_bridge.c"
             "${PL_LIBJPEG_BUILD}/libturbojpeg.a"

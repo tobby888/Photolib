@@ -61,6 +61,39 @@ class ImageCompressorTests {
     }
 
     @Test
+    void jpegRowEncodingFallbackAndHuffmanPassKeepThePreviousFileBytes() throws Exception {
+        // 固定的三色 19×259 渐进式 JPEG，跨过两次 128 行检查点，宽高均不是 MCU 的倍数。
+        // 直接进原生层，绕过小图免压缩。三个摘要用改造前的 21555a5 生成。
+        byte[] jpeg = java.util.Base64.getDecoder().decode(
+                "/9j/4AAQSkZJRgABAgAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcp"
+                + "LDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy"
+                + "MjIyMjIyMjIyMjIyMjL/wgARCAEDABMDASIAAhEBAxEB/8QAFwABAAMAAAAAAAAAAAAAAAAAAAMEBv/EABgBAQEAAwAAAAAA"
+                + "AAAAAAAAAAAEBQYH/9oADAMBAAIQAxAAAAGUUamAAAAAAAABWEvTAAAAAAAAAMoKMAAAAAAAAAAAAAB//8QAFBABAAAAAAAA"
+                + "AAAAAAAAAAAAYP/aAAgBAQABBQJH/8QAFBEBAAAAAAAAAAAAAAAAAAAAUP/aAAgBAwEBPwEL/8QAFBEBAAAAAAAAAAAAAAAA"
+                + "AAAAUP/aAAgBAgEBPwEL/8QAFBABAAAAAAAAAAAAAAAAAAAAYP/aAAgBAQAGPwJH/8QAFBABAAAAAAAAAAAAAAAAAAAAYP/a"
+                + "AAgBAQABPyFH/9oADAMBAAIAAwAAABD77777777773333333330IIIIIIIIIIIIIL//EABQRAQAAAAAAAAAAAAAAAAAAAFD/"
+                + "2gAIAQMBAT8QC//EABQRAQAAAAAAAAAAAAAAAAAAAFD/2gAIAQIBAT8QC//EABQQAQAAAAAAAAAAAAAAAAAAAGD/2gAIAQEA"
+                + "AT8QR//Z");
+        Path source = writeSource(jpeg, ".jpg");
+        var processor = NativeImageProcessor.instance();
+        Path output = temporaryDirectory.resolve("结果.jpg");
+
+        // 最高质量正好 890 字节，再压低目标就需要回退到质量搜索。
+        processor.compress(source, output, "image/jpeg", 890);
+        assertThat(PhotoProcessingService.sha256(output))
+                .isEqualTo("60fc79260d2a891be1e28546b8317005b5a63c097f9145423d3374994bfab0b6");
+        processor.compress(source, output, "image/jpeg", 830);
+        assertThat(PhotoProcessingService.sha256(output))
+                .isEqualTo("cc9284833da39d997f372eee1df876c0b40df7ca4379eae471ce10bcd1ad5313");
+
+        // 方向 6 经过 libvips 旋转和独立的霍夫曼表优化。
+        Path rotated = writeSource(injectExifOrientation(jpeg, 6), ".jpg");
+        processor.compress(rotated, output, "image/jpeg", 890);
+        assertThat(PhotoProcessingService.sha256(output))
+                .isEqualTo("2f81f9f7c1bc35b369d9b13d1bc9d7c59a84978a4df1eac6efdca6154edb1e35");
+    }
+
+    @Test
     void slightlyOversizedJpegKeepsOriginalDimensions() throws Exception {
         // Previews are WebP now, so the JPEG under test is encoded directly
         // rather than round-tripped through thumbnail().
