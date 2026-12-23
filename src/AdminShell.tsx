@@ -1,5 +1,6 @@
+import DownloadTaskEntry from './DownloadTaskEntry'
 import {
-  Alert, App as AntApp, Button, Card, Dropdown, Grid, Layout, Menu, Space, Typography,
+  Alert, App as AntApp, Button, Card, Dropdown, Grid, Layout, Menu, Typography,
 } from 'antd'
 import type { MenuProps } from 'antd'
 import {
@@ -236,14 +237,15 @@ export default function AdminShell() {
         <div className="topbar-actions" data-liquid-ignore="">
           {mobile && <LibrarySearch key={location.pathname} mobile />}
           <QuickAccessButton />
-          <Dropdown menu={{ items: [
+          <DownloadTaskEntry userId={user.id} />
+          <Dropdown trigger={['click']} menu={{ items: [
             { key: 'logout', icon: <LogoutOutlined />, label: '退出登录', danger: true,
               onClick: async () => { await logout(); message.success('已安全退出'); navigate('/login') } },
           ] }}>
-            <Space className="user-menu">
+            <button type="button" className="user-menu" aria-label={`${user.displayName} 的账号菜单`}>
               <UserAvatar avatarUrl={user.avatarUrl} label={user.displayName} style={{ background: '#edf3f0', color: '#28594f' }} />
               {!mobile && <div><strong>{user.displayName}</strong><span>{user.permissionGroupName || user.role}</span></div>}
-            </Space>
+            </button>
           </Dropdown>
         </div>
       </Header>

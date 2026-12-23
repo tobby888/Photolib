@@ -1,7 +1,10 @@
 import {
-  App, Button, Card, Checkbox, Col, Empty, Form, Input, Result, Row, Skeleton, Space, Tag, Tooltip, Typography,
+  Alert, App, Button, Card, Checkbox, Col, Empty, Form, Input, Result, Row, Skeleton, Space, Tag, Tooltip, Typography,
 } from 'antd'
 import { useBatchDownloadProgress } from '../BatchDownloadModal'
+import { SharedDownloadTasks } from '../DownloadTasks'
+import PhotoCardTitle from '../PhotoCardTitle'
+import PhotoGridPlaceholder from '../PhotoGridPlaceholder'
 import {
   AppstoreOutlined, DownloadOutlined, EyeOutlined, KeyOutlined, LinkOutlined, LockOutlined,
 } from '@ant-design/icons'
@@ -49,6 +52,10 @@ const SELECT_ALL_PAGE_SIZE = 100
  */
 export default function SharedProjectPage() {
   const { token = '' } = useParams()
+  return <SharedAlbum key={token} token={token} />
+}
+
+function SharedAlbum({ token }: { token: string }) {
   const { message } = App.useApp()
   const branding = useBranding()
   const placeholderImages = usePlaceholderImages()
@@ -68,15 +75,25 @@ export default function SharedProjectPage() {
   const [checking, setChecking] = useState(true)
   const [unlocking, setUnlocking] = useState(false)
 
-  const [photos, setPhotos] = useState<SharePhoto[]>([])
-  const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [keyword, setKeyword] = useState('')
   // 搜索框受控：「清空筛选」要连关键字一起清，否则清完了框里还留着字、结果却变了。
   const [searchText, setSearchText] = useState('')
   const [filters, setFilters] = useState<ProjectPhotoFilters>(emptyProjectPhotoFilters)
   const [filterOptions, setFilterOptions] = useState<ShareFilterOptions>({ tags: [], photographers: [] })
-  const [loadingPhotos, setLoadingPhotos] = useState(false)
+  const listQuery = useMemo(() => ({ ...filters, keyword: keyword || undefined }), [filters, keyword])
+  // 一次查询对应一份结果。即使 A → B → A 的第一次 A 最晚返回，也不能覆盖第二次 A。
+  const query = useMemo(() => ({ listQuery, page, session, token }), [listQuery, page, session, token])
+  const activeQuery = useRef<typeof query | null>(query)
+  activeQuery.current = query
+  const sequence = useRef(0)
+  const [result, setResult] = useState<{
+    query: typeof query; photos: SharePhoto[]; total: number; error?: string
+  } | null>(null)
+  const current = result?.query === query ? result : null
+  const photos = current?.photos
+  const total = current?.total ?? 0
+  const loadingPhotos = !current
   const [selected, setSelected] = useState<string[]>([])
   const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null)
   const [previewPhotoId, setPreviewPhotoId] = useState<string | null>(null)
@@ -85,7 +102,7 @@ export default function SharedProjectPage() {
   const [selectingAll, setSelectingAll] = useState(false)
   // 选图台（站内活动选题选片页的访客版）。和相册共用同一份勾选，来回切换不丢。
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
-  const batchProgress = useBatchDownloadProgress()
+  const batchProgress = useBatchDownloadProgress({ token, session })
   const batchDownloading = batchProgress.running
   const [markingPhotoId, setMarkingPhotoId] = useState<string | null>(null)
 
@@ -93,21 +110,48 @@ export default function SharedProjectPage() {
     clearShareSession(token)
     setSession(null)
     setAccess(null)
-    setPhotos([])
+    activeQuery.current = null
+    setResult(null)
+    setFilters(emptyProjectPhotoFilters)
+    setSearchText('')
+    setKeyword('')
+    setPage(1)
+    setShortcutSettingsOpen(false)
+    setFilterOptions({ tags: [], photographers: [] })
+    setPreviewPhotoId(null)
     setSelected([])
     setWorkbenchOpen(false)
     if (notice) message.warning(notice)
   }, [message, token])
 
-  // 403 在这条链路上只有一个意思：这把会话钥匙已经不作数了（链接被撤销、密码被
-  // 重置、或者过期）。统一退回密码页，而不是把错误抛在图片墙上。
+  // 访问相册失败时统一退回密码页。下载权限和单个任务的失效另行核对。
   const handleGuestError = useCallback((reason: unknown) => {
+    if (activeQuery.current?.session !== session) return
     if (reason instanceof ApiError && (reason.status === 403 || reason.status === 404)) {
       dropSession('分享访问已失效，请重新输入密码')
       return
     }
     message.error((reason as Error).message)
-  }, [dropSession, message])
+  }, [dropSession, message, session])
+
+  const checkingDownloadAccess = useRef<string | null>(null)
+  const recheckDownloadAccess = useCallback((reason: unknown) => {
+    if (!session || activeQuery.current?.session !== session || checkingDownloadAccess.current === session
+      || !(reason instanceof ApiError) || (reason.status !== 403 && reason.status !== 404)) return
+    // 任务被清理、管理员单独关掉下载也可能返回 404 / 403，先核对浏览权限，保留有效会话。
+    checkingDownloadAccess.current = session
+    void shareApi.access(token, session).then(current => {
+      if (activeQuery.current?.session !== session) return
+      setAccess(current)
+      if (!current.allowDownload) {
+        setSelected([])
+        setWorkbenchOpen(false)
+        message.warning('分享链接已关闭下载，仍可浏览相册')
+      }
+    }, handleGuestError).finally(() => {
+      if (checkingDownloadAccess.current === session) checkingDownloadAccess.current = null
+    })
+  }, [handleGuestError, message, session, token])
 
   useEffect(() => {
     let cancelled = false
@@ -145,8 +189,6 @@ export default function SharedProjectPage() {
 
   // 筛选条件与选题详情页同一组（ProjectPhotoFilterBar），但访客这边是服务端分页，
   // 所以每次都随列表请求发给后端，而不是在前端对一页图片做筛选。
-  const listQuery = useMemo(() => ({ ...filters, keyword: keyword || undefined }), [filters, keyword])
-
   useEffect(() => {
     if (!session || purpose !== 'BROWSE') return
     let cancelled = false
@@ -159,22 +201,25 @@ export default function SharedProjectPage() {
 
   const loadPhotos = useCallback(async (quiet = false) => {
     if (!session || purpose !== 'BROWSE') return
-    if (!quiet) setLoadingPhotos(true)
+    if (activeQuery.current !== query) return
+    const request = ++sequence.current
+    if (!quiet) setResult(null)
     try {
       const result = await shareApi.photos(token, session, { ...listQuery, page, pageSize: PAGE_SIZE })
+      if (activeQuery.current !== query || request !== sequence.current) return
       // 在「未被引」下标完最后一页的最后一张，这一页就空了，退回到还有图的最后一页。
       if (!result.items.length && page > 1 && result.total > 0) {
         setPage(Math.ceil(result.total / PAGE_SIZE))
         return
       }
-      setPhotos(result.items)
-      setTotal(result.total)
+      setResult({ query, photos: result.items, total: result.total })
     } catch (reason) {
-      if (!quiet) handleGuestError(reason)
-    } finally {
-      if (!quiet) setLoadingPhotos(false)
+      if (activeQuery.current !== query || request !== sequence.current) return
+      if (reason instanceof ApiError && (reason.status === 403 || reason.status === 404)) handleGuestError(reason)
+      else setResult(previous => quiet && previous?.query === query ? previous
+        : { query, photos: [], total: 0, error: (reason as Error).message || '图片加载失败' })
     }
-  }, [handleGuestError, listQuery, page, purpose, session, token])
+  }, [handleGuestError, listQuery, page, purpose, query, session, token])
 
   const changeFilters = (next: ProjectPhotoFilters) => {
     setFilters(next)
@@ -192,29 +237,38 @@ export default function SharedProjectPage() {
     if (!filters.tags.includes(tag)) changeFilters({ ...filters, tags: [...filters.tags, tag] })
   }
 
-  useEffect(() => { void loadPhotos() }, [loadPhotos])
+  useEffect(() => {
+    activeQuery.current = query
+    void loadPhotos()
+    return () => { activeQuery.current = null }
+  }, [loadPhotos, query])
   // 预签名预览地址只活 10 分钟，页面切回前台时静默重取一遍，理由见 src/previewFreshness.ts。
   useRefreshOnResume(useCallback(() => { void loadPhotos(true) }, [loadPhotos]))
 
   // 访客通道没有"单张图重签地址"的接口，重取这一页就是最小的办法——而且一屏
   // 图片的签名本来就是一起过期的，重取一次正好把整屏都换新。几十张图几乎同时
   // 失败，所以在途的那一次请求要共用，不能一张图一次。
-  const refreshingPhotos = useRef<Promise<SharePhoto[]> | null>(null)
+  const refreshingPhotos = useRef<{ query: typeof query; promise: Promise<SharePhoto[]> } | null>(null)
   const refreshPreviewUrl = useCallback(async (photoId: string) => {
-    if (!session) return undefined
-    refreshingPhotos.current ??= shareApi
-      .photos(token, session, { ...listQuery, page, pageSize: PAGE_SIZE })
-      .then(result => {
-        setPhotos(result.items)
-        setTotal(result.total)
-        return result.items
-      })
-      .finally(() => { refreshingPhotos.current = null })
-    // 会话失效之类的错误在这里不弹提示：用户没有主动发起这次请求，页面上别的
-    // 请求会把它说清楚，这里安静地让占位图顶上就行。
-    const items = await refreshingPhotos.current.catch(() => [] as SharePhoto[])
+    if (!session || activeQuery.current !== query) return undefined
+    // 只给发起重试的卡片换签名，不让晚到的重签覆盖列表、被引状态或页码。
+    if (refreshingPhotos.current?.query !== query) {
+      const promise = shareApi.photos(token, session, { ...listQuery, page, pageSize: PAGE_SIZE })
+        .then(result => result.items)
+        .catch((reason: unknown) => {
+          if (activeQuery.current === query && reason instanceof ApiError
+              && (reason.status === 403 || reason.status === 404)) handleGuestError(reason)
+          return []
+        })
+        .finally(() => {
+          if (refreshingPhotos.current?.query === query) refreshingPhotos.current = null
+        })
+      refreshingPhotos.current = { query, promise }
+    }
+    const items = await refreshingPhotos.current.promise
+    if (activeQuery.current !== query) return undefined
     return items.find(item => item.id === photoId)?.thumbnailUrl
-  }, [listQuery, page, session, token])
+  }, [handleGuestError, listQuery, page, query, session, token])
 
   const unlock = async () => {
     const values = await passwordForm.validateFields()
@@ -236,7 +290,8 @@ export default function SharedProjectPage() {
   // 勾选是跨页累加的（见 src/shareSelection.ts），所以每张卡片都要问一次"勾上了吗"，
   // 在数组里线性查找就是 图片数 x 已选数 的开销，这里一次建好索引。
   const selectedIds = useMemo(() => new Set(selected), [selected])
-  const pageIds = useMemo(() => photos.map(photo => photo.id), [photos])
+  const pageIds = useMemo(() => photos?.map(photo => photo.id) ?? [], [photos])
+  const selectedHere = pageIds.filter(id => selectedIds.has(id)).length
   const pageFullySelected = isFullySelected(pageIds, selectedIds)
 
   const notifyTruncated = () =>
@@ -268,16 +323,19 @@ export default function SharedProjectPage() {
   const openPreview = (photo: SharePhoto) => {
     if (photo.thumbnailUrl) setPreviewPhotoId(photo.id)
   }
-  const { click: queuePhotoSelect, doubleClick: handlePhotoDoubleClick } = usePhotoCardClick<SharePhoto>(
+  const { click: queuePhotoSelect, doubleClick: handlePhotoDoubleClick, cancel } = usePhotoCardClick<SharePhoto>(
     photo => {
-      if (!access?.allowDownload || batchDownloading || selectingAll) return
+      if (!selecting || !pageIds.includes(photo.id)) return
       toggleSelected(photo.id, !selectedIds.has(photo.id))
     },
     openPreview,
   )
   useEffect(() => {
+    cancel()
+    setPreviewPhotoId(null)
     setSelectionAnchor(null)
-  }, [page, keyword, filters])
+    setSelectingAll(false)
+  }, [cancel, query])
   useEffect(() => {
     if (!selected.length) setSelectionAnchor(null)
   }, [selected.length])
@@ -288,7 +346,8 @@ export default function SharedProjectPage() {
       const result = await shareApi.downloadUrl(token, session, photo.id)
       window.open(result.downloadUrl, '_blank', 'noopener')
     } catch (reason) {
-      handleGuestError(reason)
+      recheckDownloadAccess(reason)
+      message.error((reason as Error).message)
     }
   }
 
@@ -297,16 +356,9 @@ export default function SharedProjectPage() {
     const ids = selected
     const started = await batchProgress.run(ids.length,
       options => prepareSharedBatchDownload(token, session, ids, options), {
-        // 会话失效（403/404）要退回输密码那一步，交给页面；其余失败在弹窗里说明。
-        handleError: reason => {
-          if (reason instanceof ApiError && (reason.status === 403 || reason.status === 404)) {
-            handleGuestError(reason)
-            return true
-          }
-          return false
-        },
+        handleError: recheckDownloadAccess,
       })
-    if (started) setSelected([])
+    if (started && activeQuery.current?.session === session) setSelected([])
   }
 
   const toggleAdoption = async (photo: SharePhoto) => {
@@ -316,8 +368,10 @@ export default function SharedProjectPage() {
       const result = photo.adopted
         ? await shareApi.cancelAdoption(token, session, photo.id)
         : await shareApi.adopt(token, session, photo.id)
-      setPhotos(current => current.map(item =>
-        item.id === photo.id ? { ...item, adopted: result.adopted } : item))
+      if (activeQuery.current !== query) return
+      ++sequence.current
+      setResult(previous => previous?.query === query ? { ...previous, photos: previous.photos.map(item =>
+        item.id === photo.id ? { ...item, adopted: result.adopted } : item) } : previous)
       message.success(result.adopted ? '已标记为被引' : '已取消被引标记')
       // 按被引状态筛选时，改完的这张已不符合条件：静默重取这一页，让它移出、后面的图补上来。
       if (filters.adoption) void loadPhotos(true)
@@ -331,6 +385,7 @@ export default function SharedProjectPage() {
   // 「全选本页」并入这一页、再点一次撤掉这一页，两个方向都只动当前页——别的页
   // 上勾的图片在这一屏根本看不见，替换掉就等于无声地丢选择。
   const togglePageSelection = () => {
+    if (!pageIds.length || !selecting || activeQuery.current !== query) return
     if (pageFullySelected) {
       setSelected(current => dropFromSelection(current, pageIds))
       return
@@ -343,7 +398,7 @@ export default function SharedProjectPage() {
   // 服务端分页，一页只有 60 张，想一次打包更多就得把后面的页自己取回来。取到
   // 上限就停，不会为了勾选而把整个项目的图片都拉一遍。
   const selectAllMatching = async () => {
-    if (!session) return
+    if (!session || !pageIds.length || !selecting || activeQuery.current !== query) return
     setSelectingAll(true)
     try {
       const ids: string[] = []
@@ -351,6 +406,7 @@ export default function SharedProjectPage() {
         const result = await shareApi.photos(token, session, {
           ...listQuery, page: cursor, pageSize: SELECT_ALL_PAGE_SIZE,
         })
+        if (activeQuery.current !== query) return
         ids.push(...result.items.map(photo => photo.id))
         if (!result.items.length || ids.length >= result.total) break
       }
@@ -358,9 +414,9 @@ export default function SharedProjectPage() {
       setSelected(merged.selected)
       if (merged.truncated) notifyTruncated()
     } catch (reason) {
-      handleGuestError(reason)
+      if (activeQuery.current === query) handleGuestError(reason)
     } finally {
-      setSelectingAll(false)
+      if (activeQuery.current === query) setSelectingAll(false)
     }
   }
 
@@ -383,6 +439,7 @@ export default function SharedProjectPage() {
     </Space>
     {access && <Space wrap className="glass-header-group" data-liquid-ignore="">
       {access.allowDownload && <Tag color="green">可下载</Tag>}
+      {access.allowDownload && session && <SharedDownloadTasks token={token} session={session} onError={recheckDownloadAccess} />}
       {access.allowAdoption && <Tag color="gold">可标记被引</Tag>}
       {access.expiresAt && <Tag>有效期至 {dayjs(access.expiresAt).format('YYYY-MM-DD HH:mm')}</Tag>}
     </Space>}
@@ -440,8 +497,13 @@ export default function SharedProjectPage() {
 
   return <main className="share-page">{header}
     <div className="share-body">
-      <Card
-        title={searching ? `项目图片（符合筛选 ${total} 张）` : `项目图片（${total}）`}
+      <Card className="shared-photo-album"
+        title={<span role="status">
+          {loadingPhotos ? '项目图片（更新中）' : current.error ? '项目图片'
+            : searching ? `项目图片（符合筛选 ${total} 张）` : `项目图片（${total}）`}
+          {!!selected.length && access?.allowDownload && current && !current.error &&
+            <small>本页已选 {selectedHere} 张 · 页外 {selected.length - selectedHere} 张</small>}
+        </span>}
         extra={<Space wrap>
           <Input.Search allowClear placeholder="搜索图片标题、描述或标签" style={{ maxWidth: 260 }}
             value={searchText} onChange={event => setSearchText(event.target.value)}
@@ -449,18 +511,18 @@ export default function SharedProjectPage() {
           {searching && <Button type="link" onClick={clearAllFilters}>清空筛选和搜索</Button>}
           {access?.allowDownload && <>
             <Tooltip title="像站内选片那样逐张或整墙看大图，边看边挑，挑完一起打包下载">
-              <Button icon={<AppstoreOutlined />} disabled={!photos.length || batchDownloading || selectingAll}
+              <Button icon={<AppstoreOutlined />} disabled={!pageIds.length || batchDownloading || selectingAll}
                 onClick={() => setWorkbenchOpen(true)}>选图</Button>
             </Tooltip>
             {/* 访客没有账号菜单，快捷键设置从这里进。 */}
             <Button type="link" icon={<KeyOutlined />} onClick={() => setShortcutSettingsOpen(true)}>快捷键</Button>
-            <Button type="link" disabled={!photos.length || batchDownloading || selectingAll}
+            <Button type="link" disabled={!pageIds.length || batchDownloading || selectingAll}
               onClick={togglePageSelection}>{pageFullySelected ? '取消本页' : '全选本页'}</Button>
-            {total > photos.length && <Button type="link" loading={selectingAll}
-              disabled={!photos.length || batchDownloading}
+            {total > pageIds.length && <Button type="link" loading={selectingAll}
+              disabled={!pageIds.length || batchDownloading}
               onClick={() => void selectAllMatching()}>全选全部（最多 {MAX_SHARE_BATCH} 张）</Button>}
-            {!!selected.length && <Button type="link" disabled={batchDownloading || selectingAll}
-              onClick={() => setSelected([])}>清空选择</Button>}
+            <Button type="link" disabled={!selected.length || batchDownloading || selectingAll}
+              onClick={() => setSelected([])}>清空选择</Button>
             <Button type="primary" icon={<DownloadOutlined />} loading={batchDownloading}
               disabled={!selected.length || selectingAll} onClick={() => void batchDownload()}>
               打包下载{selected.length ? `（${selected.length}）` : ''}
@@ -471,8 +533,10 @@ export default function SharedProjectPage() {
         <ProjectPhotoFilterBar value={filters} onChange={changeFilters}
           tagOptions={filterOptions.tags} photographerOptions={filterOptions.photographers}
           historyScope={shareTagHistoryScope(token)} tagLabel={tagDisplayName} />
-        {loadingPhotos ? <Skeleton active paragraph={{ rows: 6 }} />
-          : photos.length ? <Row gutter={[16, 20]} className="photo-grid">
+        {loadingPhotos ? <PhotoGridPlaceholder />
+          : current.error ? <Alert type="error" title="加载图片失败" description={current.error}
+            action={<Button onClick={() => void loadPhotos()}>重试</Button>} />
+          : photos?.length ? <Row gutter={[16, 20]} className="photo-grid">
             {photos.map(photo => <Col xs={24} sm={12} lg={8} xxl={6} key={photo.id}>
               <Card className={`photo-card${selectedIds.has(photo.id) ? ' photo-card-selected' : ''}`}
                 cover={<div className="photo-cover"
@@ -506,7 +570,8 @@ export default function SharedProjectPage() {
                     else toggleSelected(photo.id, !selectedIds.has(photo.id))
                   }}>
                   {photo.thumbnailUrl
-                    ? <PreviewPhoto src={photo.thumbnailUrl} alt={photo.title || '项目图片'}
+                    ? <PreviewPhoto src={photo.thumbnailUrl} alt={photo.title || '项目图片'} loading="lazy"
+                        tabIndex={selecting ? -1 : undefined}
                         preview={selecting
                           ? selectablePreview(previewPhotoId === photo.id, () => setPreviewPhotoId(null))
                           : undefined}
@@ -539,8 +604,7 @@ export default function SharedProjectPage() {
                   {photo.adopted && <div className="photo-badges"><Tag color="gold">已被引</Tag></div>}
                 </div>}
               >
-                <Typography.Title level={5} className="photo-card-line" title={photo.title || '未命名图片'}>
-                  {photo.title || '未命名图片'}</Typography.Title>
+                <PhotoCardTitle title={photo.title} />
                 <div className="photo-card-tags">
                   {photo.tags?.length
                     ? photo.tags.map(tag => <Tag key={tag} variant="filled" className="clickable-tag"

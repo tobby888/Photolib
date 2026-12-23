@@ -538,7 +538,7 @@ body {
   box-shadow:
     0 18px 44px rgba(15, 23, 42, .18),
     0 2px 8px rgba(15, 23, 42, .06);
-  animation: liquid-dock-in 240ms cubic-bezier(.22, 1, .36, 1) both;
+  animation: liquid-dock-in var(--motion-base) var(--ease-out) both;
 }
 .photo-selection-dock > .liquid-glass-backdrop {
   background: linear-gradient(180deg, rgba(255, 255, 255, .24), rgba(248, 250, 252, .14));
@@ -633,6 +633,13 @@ body {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+.photo-selection-dock-count small {
+  display: block;
+  font-size: 12px;
+  color: var(--v2-ink-2);
+  font-weight: 400;
+}
+.photo-selection-dock-count:has(small) { border-radius: 14px; text-align: center; }
 @media (max-width: 1024px) {
   .photo-selection-dock { border-radius: 20px; }
   .photo-selection-dock-inner { flex-wrap: wrap; padding: 10px 14px; }
@@ -736,6 +743,10 @@ body {
 .ant-card .ant-card-body { padding: 20px; }
 .filter-card { margin-bottom: 16px; }
 .filter-card .ant-card-body { padding: 14px 18px; }
+.photo-card .ant-card-cover > .photo-cover { border-radius: 0; }
+@supports (corner-shape: superellipse(1.25)) {
+  .photo-card, .photo-detail-preview-card { corner-shape: superellipse(1.25); }
+}
 
 .project-card:hover,
 .photo-card:hover,
@@ -744,7 +755,17 @@ body {
 .delivery-state-card:hover {
   border-color: var(--v2-accent-border) !important;
   box-shadow: var(--v2-shadow-md) !important;
-  transform: translateY(-2px);
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  :is(.project-card, .photo-card, .state-guide, .delivery-upload-card, .delivery-state-card):hover {
+    transform: translateY(-2px);
+  }
+}
+@media (hover: none), (pointer: coarse), (prefers-reduced-motion: reduce) {
+  .ant-btn:not(:disabled):is(:hover, :active), .user-menu:hover, .contact-frame:hover,
+  .side-nav .ant-menu-item:is(:hover, :active), .studio-metrics > .ant-col:hover {
+    transform: none;
+  }
 }
 
 .ant-btn { border-radius: 8px; font-weight: 500; box-shadow: none !important; }
@@ -1234,8 +1255,8 @@ body {
 .photo-detail-preview-card .ant-card-body { padding: 0; }
 .photo-detail-preview-card .photo-detail-image { min-height: 0; border-radius: 0; }
 @media (hover: hover) and (pointer: fine) {
-  .library-grid .photo-overlay :is(.ant-btn, .photo-select-checkbox) { transition: opacity .16s ease; }
-  .library-grid .photo-card:not(:hover, :focus-within, .photo-card-selected) .photo-overlay :is(.ant-btn:not(.is-favorited), .photo-select-checkbox) { opacity: 0; }
+  .library-grid .photo-overlay :is(.ant-btn, .photo-select-checkbox) { transition: opacity var(--motion-fast) var(--ease-out); }
+  .library-grid .photo-card:not(:hover, :focus-within, .photo-card-selected) .photo-overlay :is(.ant-btn:not(.is-favorited), .photo-select-checkbox) { opacity: 0; transition-duration: var(--motion-exit); }
 }
 @media (max-width: 767px) {
   .page-heading { flex-direction: row; align-items: center; gap: 10px; margin-bottom: 16px; }
@@ -1307,6 +1328,7 @@ body {
   }
   .workspace .topbar-leading { gap: 4px; }
   .workspace .topbar-actions { gap: 12px; }
+  .topbar-actions:has(.download-task-entry) { gap: clamp(4px, 1.5vw, 10px); }
   .workspace .topbar-actions > .ant-btn-icon-only { font-size: 19px; }
   .app-shell .topbar:has(.mobile-search) { padding-inline: 8px !important; }
   .app-shell .topbar:has(.mobile-search) .topbar-leading,

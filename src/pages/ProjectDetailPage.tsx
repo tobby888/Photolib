@@ -12,7 +12,7 @@ import {
   RocketOutlined, ScissorOutlined, ShareAltOutlined, StopOutlined, TagsOutlined, TeamOutlined, UnorderedListOutlined,
 } from '@ant-design/icons'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { useAuth } from '../auth'
 import { api, emptyPage } from '../api'
@@ -24,6 +24,12 @@ import type {
 import { DataState, StatusTag, PhotoStatusTag } from '../components'
 import { ContentFitTable } from '../ContentFitTable'
 import { useLoad, useRefreshOnResume, useStableCallback } from '../hooks'
+import { useAlbumLoader } from '../useAlbumLoader'
+import PhotoCardTitle from '../PhotoCardTitle'
+import PhotoGridPlaceholder from '../PhotoGridPlaceholder'
+import {
+  collectAlbumPages, finishPhotoReturn, focusPhotoCard, photoScope, rememberPhotoList, returningToList,
+} from '../photoBrowse'
 import MarkdownEditor from '../MarkdownEditor'
 import MarkdownRenderer, { markdownExcerpt } from '../MarkdownRenderer'
 import CreatorCard from '../CreatorCard'
@@ -50,6 +56,7 @@ import {
 import type { ProjectPhotoFilters } from '../photoTags'
 import { isPublicPhoto } from '../publicPhoto'
 import ProjectPhotoFilterBar from '../ProjectPhotoFilterBar'
+import ReasonDialog, { type ReasonPrompt } from '../ReasonDialog'
 import { describeRemovalResult, planPhotoRemoval } from '../projectPhotoRemoval'
 import type { RemovePhotosResult } from '../projectPhotoRemoval'
 import type { TransferMode } from '../projectPhotoTransfer'
@@ -183,6 +190,7 @@ const ProjectPhotoCard = memo(function ProjectPhotoCard({
       }}>
       {photo.thumbnailUrl
         ? <PreviewPhoto src={photo.thumbnailUrl} alt={photo.title || '需求图片'} loading="lazy" decoding="async"
+            tabIndex={selecting ? -1 : undefined}
             preview={selecting ? selectablePreview(previewOpen, () => setPreviewOpen(false)) : undefined}
             refresh={() => refreshPhotoPreviewUrl(photo.id)}
             fallback={pickPlaceholderImage(placeholderImages, photo.id)} />
@@ -219,8 +227,7 @@ const ProjectPhotoCard = memo(function ProjectPhotoCard({
       </Space></div>
     </div>}
   >
-    <Typography.Title level={5} className="photo-card-line" title={photo.title || '未命名图片'}>
-      {photo.title || '未命名图片'}</Typography.Title>
+    <PhotoCardTitle title={photo.title} />
     <Typography.Text type="secondary" className="photo-card-line" title={requestLabel}>
       {requestLabel}</Typography.Text>
     <div className="photo-card-tags">
@@ -295,8 +302,16 @@ const ProjectRequestTable = memo(function ProjectRequestTable({ requests, campus
 
 export default function ProjectDetailPage() {
   const { projectId = '' } = useParams()
+  const { user } = useAuth()
+  const scope = photoScope(user, projectId)
+  return <ProjectDetail key={scope} projectId={projectId} scope={scope} />
+}
+
+function ProjectDetail({ projectId, scope }: { projectId: string; scope: string }) {
+  const location = useLocation()
   const navigate = useNavigate()
   const { user } = useAuth()
+  const albumKey = `${user?.id}:${projectId}`
   // 「能看选题」和「能看需求」是两条权限，选题详情页要能在只有前者时正常打开，
   // 所以这一条必须在取数之前就算出来（其余 can* 常量只服务渲染，声明在下面）。
   const canViewRequests = hasPermission(user, 'REQUEST_VIEW')
@@ -309,6 +324,7 @@ export default function ProjectDetailPage() {
   const [editForm] = Form.useForm()
   const [requestOpen, setRequestOpen] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
+  const [reopenPrompt, setReopenPrompt] = useState<ReasonPrompt | null>(null)
   const [galleryOpen, setGalleryOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   // 「分享所选」直接打开生成分享链接的表单，并默认只开放勾选的这几张。
@@ -325,14 +341,15 @@ export default function ProjectDetailPage() {
   const [albumSelectionAnchor, setAlbumSelectionAnchor] = useState<string | null>(null)
   // 从图片详情页回来时恢复相册的筛选和页码（见 src/projectPhotoContext.ts）。只在挂载时读一次：
   // 详情页记下的是「最后看的那张」，回来之后由下面的 effect 把它所在的那一页翻出来。
-  const [restoredAlbumView] = useState(() => loadProjectAlbumView(projectId))
+  const [returnView] = useState(() => returningToList(scope, location.key, location.state))
+  const [restoredAlbumView] = useState(() => loadProjectAlbumView(albumKey))
   const [photoFilters, setPhotoFilters] = useState<ProjectPhotoFilters>(
     () => restoredAlbumView?.filters ?? emptyProjectPhotoFilters)
   const [photoPage, setPhotoPage] = useState(() => ({
     current: restoredAlbumView?.page ?? 1,
     pageSize: restoredAlbumView?.pageSize ?? DEFAULT_PHOTO_PAGE_SIZE,
   }))
-  const pendingFocusRef = useRef(restoredAlbumView?.focusPhotoId ?? null)
+  const pendingFocusRef = useRef(returnView?.focusId ?? restoredAlbumView?.focusPhotoId ?? null)
   const [pinning, setPinning] = useState(false)
   const galleryRef = useRef<HTMLDivElement>(null)
   const [tagMode, setTagMode] = useState<BatchTagMode | null>(null)
@@ -349,58 +366,60 @@ export default function ProjectDetailPage() {
   const [retryBatch, setRetryBatch] = useState<{ projectId: string; batchId: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [markingPhotoId, setMarkingPhotoId] = useState<string | null>(null)
-  const { data, setData, loading, error, reload, refresh } = useLoad(async () => {
-    const [project, firstRequests, campuses, firstPhotos, firstAdoptions] = await Promise.all([
-      api<Project>({ url: `/projects/${projectId}` }),
+  const {
+    data: summary, setData: setSummary, loading, error, reload: reloadSummary, refresh: refreshSummary,
+  } = useAlbumLoader(async signal => {
+    const [project, firstRequests, campuses] = await Promise.all([
+      api<Project>({ url: `/projects/${projectId}`, signal }),
       // GET /requests 硬性要求 REQUEST_VIEW。只有选题权限的账号打这条会 403，而它和
       // 其余请求同在一个 Promise.all 里——一条被拒，整页详情就进不去。
       canViewRequests
-        ? api<PageData<PhotoRequest>>({ url: '/requests', params: { page: 1, pageSize: 100, projectId } })
+        ? api<PageData<PhotoRequest>>({ url: '/requests', params: { page: 1, pageSize: 100, projectId }, signal })
         : Promise.resolve(emptyPage<PhotoRequest>()),
       // 需求表要显示已停用校区的名字，这里不按 enabled 过滤；发布表单的可选校区再单独筛。
-      api<Campus[]>({ url: '/campuses' }),
-      api<PageData<Photo>>({ url: '/photos', params: { page: 1, pageSize: 100, projectId, includeAllStatuses: true } }),
-      user?.dataScope === 'CAMPUS'
-        ? Promise.resolve(emptyPage<Adoption>())
-        : api<PageData<Adoption>>({ url: `/projects/${projectId}/adoptions`, params: { page: 1, pageSize: 100 } }),
+      api<Campus[]>({ url: '/campuses', signal }),
     ])
-    const [requestPages, photoPages, adoptionPages] = await Promise.all([
-      Promise.all(Array.from(
-        { length: Math.max(0, firstRequests.totalPages - 1) },
-        (_, index) => api<PageData<PhotoRequest>>({
-          url: '/requests',
-          params: { page: index + 2, pageSize: 100, projectId },
-        }),
-      )),
-      Promise.all(Array.from(
-        { length: Math.max(0, firstPhotos.totalPages - 1) },
-        (_, index) => api<PageData<Photo>>({
-          url: '/photos',
-          params: { page: index + 2, pageSize: 100, projectId, includeAllStatuses: true },
-        }),
-      )),
-      Promise.all(Array.from(
-        { length: Math.max(0, firstAdoptions.totalPages - 1) },
-        (_, index) => api<PageData<Adoption>>({
-          url: `/projects/${projectId}/adoptions`,
-          params: { page: index + 2, pageSize: 100 },
-        }),
-      )),
-    ])
-    return {
-      project,
-      requests: [firstRequests, ...requestPages].flatMap(page => page.items),
-      campuses,
-      photos: [firstPhotos, ...photoPages].flatMap(page => page.items),
-      adoptions: [firstAdoptions, ...adoptionPages].flatMap(page => page.items),
-    }
+    const requests = await collectAlbumPages(firstRequests, page => api<PageData<PhotoRequest>>({
+      url: '/requests', params: { page, pageSize: 100, projectId }, signal,
+    }), signal)
+    return { project, requests, campuses }
   }, {
     project: null as Project | null,
     requests: [] as PhotoRequest[],
     campuses: [] as Campus[],
+  }, [projectId, user?.dataScope, canViewRequests])
+
+  // 项目摘要先显示。相册仍按完整的照片、采纳记录做筛选，余页未到齐前不开放全选。
+  const {
+    data: album, setData: setAlbum, loading: albumLoading, error: albumError,
+    reload: reloadAlbum, refresh: refreshAlbum,
+  } = useAlbumLoader(async signal => {
+    const photosAt = (page: number) => api<PageData<Photo>>({
+      url: '/photos', params: { page, pageSize: 100, projectId, includeAllStatuses: true }, signal,
+    })
+    const adoptionsAt = (page: number) => api<PageData<Adoption>>({
+      url: `/projects/${projectId}/adoptions`, params: { page, pageSize: 100 }, signal,
+    })
+    const [photos, adoptions] = await Promise.all([
+      photosAt(1).then(first => collectAlbumPages(first, photosAt, signal)),
+      user?.dataScope === 'CAMPUS'
+        ? Promise.resolve([] as Adoption[])
+        : adoptionsAt(1).then(first => collectAlbumPages(first, adoptionsAt, signal)),
+    ])
+    return { photos, adoptions }
+  }, {
     photos: [] as Photo[],
     adoptions: [] as Adoption[],
-  }, [projectId, user?.dataScope, canViewRequests])
+  }, [projectId, user?.dataScope])
+  const data = { ...summary, ...album }
+  const albumReady = !albumLoading && !albumError
+  const reload = useCallback(async () => {
+    await Promise.all([reloadSummary(), reloadAlbum()])
+  }, [reloadSummary, reloadAlbum])
+  const refresh = useCallback(() => {
+    void refreshSummary()
+    void refreshAlbum()
+  }, [refreshSummary, refreshAlbum])
   useRefreshOnResume(refresh)
   const { data: selectorCandidates, loading: candidatesLoading } = useLoad(
     () => selectorsOpen
@@ -415,12 +434,15 @@ export default function ProjectDetailPage() {
     try {
       if (adoption) {
         await api({ method: 'DELETE', url: `/projects/${projectId}/adoptions/${adoption.id}` })
-        setData(current => ({
+        setSummary(current => ({
           ...current,
           project: current.project && {
             ...current.project,
             adoptionCount: Math.max(0, (current.project.adoptionCount || 0) - 1),
           },
+        }))
+        setAlbum(current => ({
+          ...current,
           photos: current.photos.map(item => item.id === photo.id
             ? { ...item, adoptionCount: Math.max(0, (item.adoptionCount || 0) - 1) }
             : item),
@@ -433,12 +455,15 @@ export default function ProjectDetailPage() {
           url: `/projects/${projectId}/adoptions`,
           data: { photoIds: [photo.id], remark: null },
         })
-        setData(current => ({
+        setSummary(current => ({
           ...current,
           project: current.project && {
             ...current.project,
             adoptionCount: (current.project.adoptionCount || 0) + created.length,
           },
+        }))
+        setAlbum(current => ({
+          ...current,
           photos: current.photos.map(item => item.id === photo.id
             ? { ...item, adoptionCount: (item.adoptionCount || 0) + created.length }
             : item),
@@ -470,15 +495,15 @@ export default function ProjectDetailPage() {
 
   const reopen = () => {
     if (!data.project) return
-    let reason = ''
-    modal.confirm({
+    const { version } = data.project
+    setReopenPrompt({
       title: '重新开放项目',
-      content: <Input.TextArea rows={3} placeholder="请填写重新开放的原因" onChange={event => { reason = event.target.value }} />,
+      label: '重新开放原因',
+      placeholder: '请填写重新开放的原因',
       okText: '确认重新开放',
-      onOk: async () => {
-        if (!reason.trim()) throw new Error('请填写重新开放原因')
+      onSubmit: async reason => {
         await api({ method: 'POST', url: `/projects/${projectId}/reopen`,
-          data: { reason: reason.trim(), version: data.project!.version } })
+          data: { reason, version } })
         message.success('项目已重新开放')
         await reload()
       },
@@ -649,10 +674,14 @@ export default function ProjectDetailPage() {
   const onSelectAlbumRange = useStableCallback(selectAlbumRange)
   // 带着来处进详情页：返回按钮回到这个选题，上一张 / 下一张按相册此刻（套过筛选）的顺序翻。
   const onOpenPhotoDetail = useStableCallback((photo: Photo) => {
-    saveProjectAlbumView(projectId, {
+    saveProjectAlbumView(albumKey, {
       filters: photoFilters, page: currentPhotoPage, pageSize: photoPage.pageSize, focusPhotoId: String(photo.id),
     })
-    const state: ProjectPhotoNavState = { projectPhotoIds: filteredPhotos.map(item => String(item.id)) }
+    const projectPhotoIds = filteredPhotos.map(item => String(item.id))
+    const state: ProjectPhotoNavState = { projectPhotoIds, photoListKey: location.key }
+    rememberPhotoList({
+      scope, listKey: location.key, selected: selectedAlbumPhotos, focusId: photo.id, index: projectPhotoIds.indexOf(photo.id),
+    })
     navigate(projectPhotoDetailPath(photo.id, projectId), { state })
   })
   const onDownloadPhoto = useStableCallback((photo: Photo) => void downloadPhoto(photo))
@@ -667,33 +696,35 @@ export default function ProjectDetailPage() {
   // 相册的筛选和页码随时记下来，从详情页回来、或者在别处转一圈再回来都还在原处。
   useEffect(() => {
     if (pendingFocusRef.current) return
-    saveProjectAlbumView(projectId, {
+    saveProjectAlbumView(albumKey, {
       filters: photoFilters, page: photoPage.current, pageSize: photoPage.pageSize, focusPhotoId: null,
     })
-  }, [projectId, photoFilters, photoPage])
+  }, [albumKey, photoFilters, photoPage])
   // 回到选题时，把详情页最后看的那张所在的那一页翻出来并滚过去。图片要等整页数据回来才排得出顺序。
   useEffect(() => {
-    const focusId = pendingFocusRef.current
-    if (!focusId || loading || !data.project) return
+    const previous = pendingFocusRef.current
+    if (!previous || loading || error || !data.project || !albumReady) return
     const ids = filteredPhotos.map(photo => String(photo.id))
+    const focusId = ids.includes(previous) ? previous : ids[Math.min(returnView?.index ?? 0, ids.length - 1)]
     const page = pageContaining(ids, focusId, photoPage.pageSize, photoPage.current)
     if (page !== photoPage.current) {
       setPhotoPage(current => ({ ...current, current: page }))
       return
     }
     pendingFocusRef.current = null
-    saveProjectAlbumView(projectId, {
+    saveProjectAlbumView(albumKey, {
       filters: photoFilters, page, pageSize: photoPage.pageSize, focusPhotoId: null,
     })
     // effect 运行时这一页的卡片已经提交到 DOM，直接滚；不套 requestAnimationFrame——
     // 标签页在后台时它不触发，切回来就错过了。
-    document.querySelector(`[data-photo-id="${CSS.escape(focusId)}"]`)?.scrollIntoView({ block: 'center' })
-  }, [loading, data.project, filteredPhotos, photoPage, photoFilters, projectId])
+    if (focusId) focusPhotoCard(focusId)
+  }, [loading, error, data.project, albumReady, filteredPhotos, photoPage, photoFilters, albumKey, returnView])
   useEffect(() => {
     if (!selectedAlbumPhotoIds.length) setAlbumSelectionAnchor(null)
   }, [selectedAlbumPhotoIds.length])
 
   const selectAllVisiblePhotos = () => {
+    if (!albumReady) return
     const selectableIds = filteredPhotos
       .filter(photo => isDownloadableStatus(photo.status))
       .map(photo => photo.id)
@@ -705,7 +736,7 @@ export default function ProjectDetailPage() {
 
   const applyTaggedPhotos = (result: TaggedPhoto[]) => {
     const byId = new Map(result.map(item => [String(item.id), item]))
-    setData(current => ({
+    setAlbum(current => ({
       ...current,
       photos: current.photos.map(photo => {
         const tagged = byId.get(String(photo.id))
@@ -793,7 +824,7 @@ export default function ProjectDetailPage() {
     setPinning(true)
     try {
       await api({ method: pinned ? 'PUT' : 'DELETE', url: `/projects/${projectId}/pin` })
-      setData(current => ({ ...current, project: current.project && { ...current.project, pinned } }))
+      setSummary(current => ({ ...current, project: current.project && { ...current.project, pinned } }))
       message.success(pinned ? '已置顶，会排在选题列表最前面' : '已取消置顶')
     } catch (reason) { message.error((reason as Error).message) } finally { setPinning(false) }
   }
@@ -826,6 +857,15 @@ export default function ProjectDetailPage() {
   // 与 POST /projects/{id}/photos/transfer 一致：同一条权限；本选题结束后仍可复制出去，只是不能移动。
   const canTransferPhotos = canAdopt
   const canSelectPhotos = canBatchDownload || canTag || canRemovePhotos || canTransferPhotos || canShare
+  const restoreSelection = useRef(returnView?.selected.map(photo => photo.id))
+  useEffect(finishPhotoReturn, [])
+  useEffect(() => {
+    if (!albumReady || !project || !canSelectPhotos) return
+    const restore = restoreSelection.current
+    restoreSelection.current = undefined
+    const valid = new Set(filteredPhotos.filter(photo => isDownloadableStatus(photo.status)).map(photo => photo.id))
+    setSelectedAlbumPhotoIds(current => (restore ?? current).filter(id => valid.has(id)))
+  }, [albumReady, canSelectPhotos, filteredPhotos, project])
   const presetTags = project?.tags || []
   const selectedAlbumPhotos = useMemo(
     () => data.photos.filter(photo => selectedAlbumIdSet.has(photo.id)), [data.photos, selectedAlbumIdSet])
@@ -928,6 +968,7 @@ export default function ProjectDetailPage() {
         <Space wrap>
           {canEdit && project.status === 'DRAFT' && <Button type="primary" icon={<RocketOutlined />} onClick={() => void changeStatus('ACTIVE')}>启动项目</Button>}
           {canComplete && project.status === 'ACTIVE' && <Button type="primary" icon={<CheckCircleOutlined />}
+            disabled={isEvent && project.canManageSelection && !albumReady}
             onClick={() => isEvent && project.canManageSelection
               ? setCleanupMode('complete')
               : void changeStatus('COMPLETED')}>标记为已完成</Button>}
@@ -936,7 +977,7 @@ export default function ProjectDetailPage() {
               okText: '确认取消', okButtonProps: { danger: true }, onOk: () => changeStatus('CANCELLED') })}>取消项目</Button>}
           {/* 只有活动选题在结束时清理图片；创作选题的图片是按需求交上来的成品，一张也不删。 */}
           {isEvent && project.canManageSelection && project.status === 'COMPLETED' &&
-            <Button danger icon={<DeleteOutlined />} onClick={() => setCleanupMode('cleanup')}>
+            <Button danger icon={<DeleteOutlined />} disabled={!albumReady} onClick={() => setCleanupMode('cleanup')}>
               清理图片{project.deprecatedCount ? `（${DEPRECATED_TAG_LABEL} ${project.deprecatedCount}）` : ''}</Button>}
           {project.status === 'COMPLETED' && user?.permissionGroupCode === 'ADMIN' && <Button type="primary" onClick={reopen}>重新开放</Button>}
           {canDelete && (hasBusinessData
@@ -960,12 +1001,13 @@ export default function ProjectDetailPage() {
       <Card
         ref={galleryRef}
         className="project-photo-gallery"
-        title={filtersActive
+        title={albumLoading ? '项目相册（加载中）' : albumError ? '项目相册' : filtersActive
           ? `项目相册（${filteredPhotos.length} / ${data.photos.length}）`
           : `项目相册（${data.photos.length}）`}
-        extra={canSelectPhotos && <Button type="link" disabled={!downloadablePhotoCount || batchDownloading}
+        extra={canSelectPhotos && <Button type="link" disabled={!albumReady || !downloadablePhotoCount || batchDownloading}
           onClick={selectAllVisiblePhotos}>{filtersActive ? '全选筛选结果' : '全选'}</Button>}
       >
+        <DataState loading={albumLoading} fallback={<PhotoGridPlaceholder />} error={albumError} onRetry={reloadAlbum}>
         {!!data.photos.length && <ProjectPhotoFilterBar value={photoFilters} onChange={updatePhotoFilters}
           tagOptions={tagFilterOptions} photographerOptions={photographerOptions}
           historyScope={`project:${projectId}`} />}
@@ -1009,9 +1051,10 @@ export default function ProjectDetailPage() {
           {filtersActive && <Button type="link" onClick={() => updatePhotoFilters(emptyProjectPhotoFilters)}>
             清空筛选</Button>}
         </div>}
+        </DataState>
       </Card>
 
-      {!!selectedAlbumPhotoIds.length && (
+      {albumReady && !!selectedAlbumPhotoIds.length && (
         <div className="photo-selection-dock liquid-glass-host" role="region" aria-label="选题已选图片快捷操作">
           <LiquidGlassSurface
             preset="floatingDock"
@@ -1033,6 +1076,7 @@ export default function ProjectDetailPage() {
         </div>
       )}
 
+      {reopenPrompt && <ReasonDialog prompt={reopenPrompt} onClose={() => setReopenPrompt(null)} />}
       <Modal title="新建图片需求" width={780} open={requestOpen} onCancel={() => setRequestOpen(false)}
         onOk={createRequest} okText={publishMode === 'publish' ? '创建并发布' : '保存草稿'} confirmLoading={saving}>
         <Typography.Paragraph type="secondary">{project.title}</Typography.Paragraph>

@@ -1,4 +1,5 @@
-import { Button, DatePicker, Select } from 'antd'
+import { Button, Select } from 'antd'
+import ResponsiveDateRange from './ResponsiveDateRange'
 import { FilterOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { adoptionFilterOptions, emptyProjectPhotoFilters, hasActiveFilters } from './photoTags'
@@ -41,7 +42,7 @@ export default function ProjectPhotoFilterBar(
       options={tagOptions.map(tag => ({ value: tag, label: tagLabel ? tagLabel(tag) : tag }))}
       notFoundContent="这些图片还没有标签"
       onChange={selectTags} />
-    <DatePicker.RangePicker allowEmpty={[true, true]} style={{ flex: '0 1 280px' }}
+    <ResponsiveDateRange allowEmpty={[true, true]} style={{ flex: '0 1 280px' }}
       placeholder={['拍摄开始日期', '拍摄结束日期']}
       value={[
         value.takenFrom ? dayjs(value.takenFrom) : null,

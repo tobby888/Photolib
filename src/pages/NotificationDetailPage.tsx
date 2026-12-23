@@ -3,6 +3,7 @@ import { ArrowLeftOutlined } from '@ant-design/icons'
 import { useEffect } from 'react'
 import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
+import { markNotificationRead } from '../notificationRead'
 import { DataState } from '../components'
 import { useLoad } from '../hooks'
 import { statementIdFromActionUrl } from '../settlementMail'
@@ -16,7 +17,7 @@ export default function NotificationDetailPage() {
     null as Notification | null, [notificationId],
   )
   useEffect(() => {
-    if (data && !data.readAt) void api<void>({ method: 'POST', url: `/notifications/${data.id}/read` })
+    if (data && !data.readAt) void markNotificationRead(data.id)
   }, [data])
   // 清算单通知的正文只是摘要，完整内容在清算单页（从别处拿到这个地址时也能看到全文）。
   if (data && statementIdFromActionUrl(data.actionUrl)) return <Navigate to={data.actionUrl ?? '/notifications'} replace />

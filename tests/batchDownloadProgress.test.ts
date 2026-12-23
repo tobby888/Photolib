@@ -103,3 +103,25 @@ test('站内和分享链接两条入口都走同一个轮询，不再各自写�
     assert.doesNotMatch(code, /attempt < 60/, file)
   }
 })
+
+test('访客任务允许逐步延长间隔，权限变化、任务失效和限流不重复请求', async () => {
+  const delays: number[] = []
+  let polls = 0
+  const file = await waitForExportJob(async () => ++polls < 4
+    ? { job: { status: 'PENDING' } } : { job: { status: 'SUCCEEDED' }, downloadUrl: 'zip' }, {
+    intervalMs: count => count * 1000,
+    sleep: async delay => { delays.push(delay) },
+  })
+  assert.equal(file, 'zip')
+  assert.deepEqual(delays, [1000, 2000, 3000])
+
+  for (const status of [401, 403, 404, 429]) {
+    let attempts = 0
+    const failure = Object.assign(new Error('请检查访问权限或稍后再试'), { status })
+    await assert.rejects(waitForExportJob(async () => {
+      attempts++
+      throw failure
+    }, { sleep: noSleep }), failure)
+    assert.equal(attempts, 1)
+  }
+})

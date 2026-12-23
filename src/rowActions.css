@@ -1,0 +1,8 @@
+/* 无图标的按钮原位替换文案，隐藏文字仍占据原本的宽度和可访问名称。 */
+.ant-btn.row-action-plain .ant-btn-loading-icon {
+  position: absolute;
+}
+
+.ant-btn.row-action-plain.ant-btn-loading > span:not(.ant-btn-icon) {
+  opacity: 0;
+}

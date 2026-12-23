@@ -26,6 +26,13 @@ import type {
 } from '../types'
 import { DataState, PageTitle, PhotoStatusTag } from '../components'
 import { useLoad, useRefreshOnResume } from '../hooks'
+import ResponsiveDateRange from '../ResponsiveDateRange'
+import PhotoCardTitle from '../PhotoCardTitle'
+import PhotoGridPlaceholder from '../PhotoGridPlaceholder'
+import { useAlbumLoader } from '../useAlbumLoader'
+import {
+  finishPhotoReturn, focusPhotoCard, photoScope, rememberPhotoList, restoreLibrarySelection, returningToList,
+} from '../photoBrowse'
 import { useAuth } from '../auth'
 import { preparePhotoBatchDownload } from '../photoBatchDownload'
 import { photoTitleFromFileName } from '../photoTitle'
@@ -63,6 +70,12 @@ import { matchPhotoCardShortcut, photoCardHint, usePhotoCardShortcuts } from '..
 const ProjectPickerTable = lazy(() => import('../ProjectPickerTable'))
 
 export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: boolean }) {
+  const { user } = useAuth()
+  const scope = photoScope(user, favoritesOnly ? '/favorites' : '/photos')
+  return <PhotoList key={scope} scope={scope} favoritesOnly={favoritesOnly} />
+}
+
+function PhotoList({ scope, favoritesOnly }: { scope: string; favoritesOnly: boolean }) {
   const navigate = useNavigate()
   const location = useLocation()
   const libraryRoot = favoritesOnly ? '/favorites' : '/photos'
@@ -73,7 +86,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
   const uploadLimits = useUploadLimits()
   const placeholderImages = usePlaceholderImages()
   const { user } = useAuth()
-  const currentViewKey = `${favoritesOnly}:${location.search}`
+  const currentViewKey = `${scope}:${location.key}:${location.search}`
   const currentViewKeyRef = useRef(currentViewKey)
   currentViewKeyRef.current = currentViewKey
   const canAddToProject = hasPermission(user, 'PROJECT_ADOPT')
@@ -92,7 +105,10 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
   const [uploading, setUploading] = useState(false)
   const [uploadPhase, setUploadPhase] = useState<'uploading' | 'processing' | null>(null)
   const [uploadPercent, setUploadPercent] = useState(0)
+  const [returnView] = useState(() => returningToList(scope, location.key, location.state))
+  const pendingFocus = useRef(returnView)
   const [selectedPhotos, setSelectedPhotos] = useState<Photo[]>([])
+  const selectionQueries = useRef(new Map<string, string>())
   const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null)
   const shortcuts = usePhotoCardShortcuts()
   const batchProgress = useBatchDownloadProgress()
@@ -131,12 +147,27 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
   }
   const selectedIds = useMemo(() => selectedPhotos.map(photo => photo.id), [selectedPhotos])
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds])
-  const { data, setData, loading, error, reload, refresh } = useLoad(
-    () => api<PageData<Photo>>({ url: '/photos', params: photoLibraryRequestParams(filters, { favoritesOnly }) }),
-    emptyPage<Photo>(),
+  const pageQuery = photoLibraryRequestParams(filters, { favoritesOnly }).toString()
+  const { data, setData, loading: fetching, error, reload, refresh } = useAlbumLoader(
+    async signal => {
+      const load = (query: string) => api<PageData<Photo>>({ url: '/photos', params: new URLSearchParams(query), signal })
+      const page = await load(pageQuery)
+      const selection = pendingFocus.current?.selected
+      const restored = selection?.length && (canAddToProject || canDownload || canDelete || canTag)
+        ? await restoreLibrarySelection(selection, pageQuery, page.items, async query => (await load(query)).items, signal)
+        : []
+      return { ...page, viewKey: currentViewKey, restored }
+    },
+    { ...emptyPage<Photo>(), viewKey: '', restored: [] as Photo[] },
     [filters.page, filters.pageSize, filters.keyword, filters.status, photographerSearchKey, tagSearchKey, favoritesOnly,
-      filters.takenFrom, filters.takenTo, filters.adopted, filters.inProject, filters.tagMatch],
+      filters.takenFrom, filters.takenTo, filters.adopted, filters.inProject, filters.tagMatch, currentViewKey],
   )
+  // 路由已变而新请求的 effect 尚未执行时，旧照片、计数和选择按钮也要同时失效。
+  const loading = fetching || (!error && data.viewKey !== currentViewKey)
+  const pageReady = !loading && !error && data.viewKey === currentViewKey
+  const lastValidQuery = pageReady && !data.items.length && data.total > 0 && filters.page > data.totalPages
+    ? writePhotoLibraryFilters({ ...filters, page: Math.max(data.totalPages, 1) }).toString() : null
+  const selectedHere = pageReady ? data.items.filter(photo => selectedIdSet.has(photo.id)).length : 0
   useRefreshOnResume(refresh)
   useEffect(() => {
     setSearchText(filters.keyword)
@@ -272,7 +303,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
     if (favoritesOnly && !nextFavorited) {
       setSelectedPhotos(current => current.filter(item => item.id !== photo.id))
     }
-    setData(current => updateFavoritePage(current, photo.id, nextFavorited, favoritesOnly))
+    setData(current => ({ ...current, ...updateFavoritePage(current, photo.id, nextFavorited, favoritesOnly) }))
     try {
       await api<void>({
         method: nextFavorited ? 'PUT' : 'DELETE',
@@ -301,6 +332,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
     }
   }
   const toggleSelected = (photo: Photo, checked: boolean) => {
+    if (!pageReady || selectingAll) return
     if (checked && selectedIds.length >= MAX_LIBRARY_SELECTION && !selectedIds.includes(photo.id)) {
       message.info(`单次最多选择 ${MAX_LIBRARY_SELECTION} 张，已选到上限`)
       return
@@ -316,11 +348,13 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
     else message.info('这些图片都已经选上了')
   }
   const selectCurrentPage = () => {
+    if (!pageReady || selectingAll) return
     const result = mergeById(selectedPhotos, data.items.filter(canSelectPhoto))
     setSelectedPhotos(result.selected)
     reportMerge(result.added, result.truncated, '选中本页')
   }
   const invertCurrentPage = () => {
+    if (!pageReady || selectingAll) return
     const result = invertPage(selectedPhotos, data.items.filter(canSelectPhoto))
     setSelectedPhotos(result.selected)
     if (result.truncated) message.warning(`单次最多选择 ${MAX_LIBRARY_SELECTION} 张，已选到上限`)
@@ -331,13 +365,20 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
    * 取数期间用户改了筛选的话，旧条件取回来的结果直接丢掉，免得选中一批已经看不见的图。
    */
   const selectAllFiltered = async () => {
+    if (!pageReady || selectingAll) return
     const operationViewKey = currentViewKeyRef.current
     setSelectingAll(true)
     try {
-      const { items, total } = await collectAllPages((page, pageSize) => api<PageData<Photo>>({
-        url: '/photos', params: photoLibraryRequestParams({ ...filters, pageSize }, { page, favoritesOnly }),
-      }))
+      const sources = new Map<string, string>()
+      const { items, total } = await collectAllPages(async (page, pageSize) => {
+        const params = photoLibraryRequestParams({ ...filters, pageSize }, { page, favoritesOnly })
+        const result = await api<PageData<Photo>>({ url: '/photos', params })
+        const query = params.toString()
+        for (const photo of result.items) sources.set(photo.id, query)
+        return result
+      })
       if (currentViewKeyRef.current !== operationViewKey) return
+      for (const [id, query] of sources) selectionQueries.current.set(id, query)
       const result = mergeById(selectedPhotos, items.filter(canSelectPhoto))
       setSelectedPhotos(result.selected)
       if (total > MAX_LIBRARY_SELECTION || result.truncated) {
@@ -346,12 +387,13 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
         reportMerge(result.added, false, '选中筛选结果')
       }
     } catch (e) {
-      message.error(`全选失败：${(e as Error).message}`)
+      if (currentViewKeyRef.current === operationViewKey) message.error(`全选失败：${(e as Error).message}`)
     } finally {
-      setSelectingAll(false)
+      if (currentViewKeyRef.current === operationViewKey) setSelectingAll(false)
     }
   }
   const selectRangeTo = (photoId: string) => {
+    if (!pageReady || selectingAll) return
     // 只在可勾选的图片里连选：处理中 / 失败的图片没有勾选框，被连选进去就取消不掉。
     const orderedIds = data.items.filter(canSelectPhoto).map(item => item.id)
     if (!selectionAnchor || !orderedIds.includes(selectionAnchor)) {
@@ -367,13 +409,56 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
     setSelectionAnchor(result.anchorId)
     if (result.truncated) message.info(`单次最多选择 ${MAX_LIBRARY_SELECTION} 张，已选到上限`)
   }
-  const { click: queuePhotoSelect, doubleClick: openPhotoDetail } = usePhotoCardClick<Photo>(
-    photo => toggleSelected(photo, !selectedIds.includes(photo.id)),
-    photo => navigate(withPhotoLibrarySearch(`${libraryRoot}/${photo.id}`, location.search)),
+  const showDetail = (photo: Photo) => {
+    if (!pageReady) return
+    rememberPhotoList({
+      scope, listKey: location.key, focusId: photo.id,
+      selected: selectedIds.map(id => ({ id, query: selectionQueries.current.get(id) ?? pageQuery })),
+      index: data.items.findIndex(item => item.id === photo.id),
+    })
+    navigate(withPhotoLibrarySearch(`${libraryRoot}/${photo.id}`, location.search),
+      { state: { photoListKey: location.key } })
+  }
+  const { click: queuePhotoSelect, doubleClick: openPhotoDetail, cancel } = usePhotoCardClick<Photo>(
+    photo => { if (data.items.includes(photo)) toggleSelected(photo, !selectedIdSet.has(photo.id)) },
+    showDetail,
   )
   useEffect(() => {
+    cancel()
+    setSelectingAll(false)
     setSelectionAnchor(null)
-  }, [filters.page, filters.pageSize, filters.keyword, filters.status, tagSearchKey, favoritesOnly])
+  }, [cancel, currentViewKey])
+  useEffect(finishPhotoReturn, [])
+  useEffect(() => {
+    const queries = selectionQueries.current
+    if (pendingFocus.current) return
+    for (const id of queries.keys()) if (!selectedIdSet.has(id)) queries.delete(id)
+    if (pageReady) {
+      for (const photo of data.items) if (selectedIdSet.has(photo.id)) queries.set(photo.id, pageQuery)
+    }
+  }, [data.items, pageQuery, pageReady, selectedIdSet])
+  useEffect(() => {
+    if (!pageReady) return
+    const byId = new Map(data.items.map(photo => [photo.id, photo]))
+    const target = pendingFocus.current
+    if (target && lastValidQuery !== null) {
+      // 从详情删掉末页最后一张后，回到仍有图片的相邻页。
+      setSearchParams(lastValidQuery, { replace: true })
+      return
+    }
+    setSelectedPhotos(previous => {
+      if (target) return data.restored
+      if (!previous.length) return previous
+      return previous.map(photo => byId.get(photo.id) ?? photo)
+        .filter(photo => (photo.status === 'AVAILABLE' || photo.status === 'ARCHIVED')
+          && (!favoritesOnly || photo.favorited))
+    })
+    if (!target || target.scope !== scope) return
+    for (const { id, query } of target.selected) if (query) selectionQueries.current.set(id, query)
+    pendingFocus.current = undefined
+    const photo = byId.get(target.focusId) ?? data.items[Math.min(target.index, data.items.length - 1)]
+    if (photo) focusPhotoCard(photo.id)
+  }, [data.items, data.restored, favoritesOnly, lastValidQuery, pageReady, scope, setSearchParams])
   useEffect(() => {
     if (!selectedPhotos.length) setSelectionAnchor(null)
   }, [selectedPhotos.length])
@@ -551,7 +636,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
           onChange={(photographers: string[]) => setFilters({
             ...filters, page: 1, photographers: normalizePhotographerFilter(photographers),
           })} />}
-        <DatePicker.RangePicker allowEmpty={[true, true]} placeholder={['拍摄日期起', '拍摄日期止']}
+        <ResponsiveDateRange allowEmpty={[true, true]} placeholder={['拍摄日期起', '拍摄日期止']}
           value={[filters.takenFrom ? dayjs(filters.takenFrom) : null, filters.takenTo ? dayjs(filters.takenTo) : null]}
           onChange={values => setTakenRange(values?.[0]?.format('YYYY-MM-DD'), values?.[1]?.format('YYYY-MM-DD'))} />
         <Select value={filters.adopted ?? ''} style={{ width: 132 }} aria-label="被引状态" options={[
@@ -564,23 +649,23 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
       {moreFilters && <RecentTagChips scope={tagHistoryScope} selected={filters.tags} onChange={setTagFilters}
         onClear={rerenderTagHistory} />}
       <div className="library-selection-bar">
-        <Typography.Text type="secondary">
-          {filtersActive ? `筛选结果 · ${data.total} 张` : `共 ${data.total} 张`}
+        <Typography.Text type="secondary" role="status">
+          {loading ? '正在更新图片…' : error ? '图片未更新' : filtersActive ? `筛选结果 · ${data.total} 张` : `共 ${data.total} 张`}
         </Typography.Text>
         {(canAddToProject || canDownload || canDelete || canTag)
           && (filters.status === 'AVAILABLE' || filters.status === 'ARCHIVED') && <Space size={4} wrap>
-          {data.total > filters.pageSize && <Button type="link" size="small" loading={selectingAll} disabled={!data.total}
+          {pageReady && data.total > filters.pageSize && <Button type="link" size="small" loading={selectingAll}
             onClick={() => void selectAllFiltered()}>
             {filtersActive ? '全选筛选结果' : '全选'}（{Math.min(data.total, MAX_LIBRARY_SELECTION)}）
           </Button>}
-          <Button type="link" size="small" disabled={!data.items.length} onClick={selectCurrentPage}>全选本页</Button>
-          <Button type="link" size="small" disabled={!data.items.length} onClick={invertCurrentPage}>反选本页</Button>
-          {selectedPhotos.some(photo => !data.items.some(item => item.id === photo.id)) &&
-            <Typography.Text type="secondary">含其他页已选图片</Typography.Text>}
+          <Button type="link" size="small" disabled={!pageReady || !data.items.length || selectingAll}
+            onClick={selectCurrentPage}>全选本页</Button>
+          <Button type="link" size="small" disabled={!pageReady || !data.items.length || selectingAll}
+            onClick={invertCurrentPage}>反选本页</Button>
         </Space>}
       </div>
     </Card>
-    <DataState loading={loading} error={error} empty={!data.items.length} onRetry={reload}
+    <DataState loading={loading} fallback={<PhotoGridPlaceholder library />} error={error} empty={!data.items.length} onRetry={reload}
       emptyText={searchLabel
         ? `没有匹配 ${searchLabel} 的图片`
         : favoritesOnly ? '还没有收藏任何图片'
@@ -590,7 +675,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
       <Row gutter={[16, 20]} className="photo-grid library-grid">
         {data.items.map(photo => {
           const isSelected = selectedIdSet.has(photo.id)
-          return <Col xs={24} sm={12} lg={8} xxl={6} key={photo.id}>
+          return <Col xs={24} sm={12} lg={8} xxl={6} key={photo.id} data-photo-id={photo.id}>
           <Card className={`photo-card${isSelected ? ' photo-card-selected' : ''}`} hoverable cover={<div
             className="photo-cover" role="button" tabIndex={0}
             {...hoverPlayback.bind(String(photo.id), !!photo.animated && !!photo.animationUrl)}
@@ -599,7 +684,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
             title={canSelectPhoto(photo) ? photoCardHint(shortcuts, '查看详情') : '查看图片详情'}
             onClick={event => {
               if (!canSelectPhoto(photo)) {
-                navigate(withPhotoLibrarySearch(`${libraryRoot}/${photo.id}`, location.search))
+                showDetail(photo)
                 return
               }
               if (event.shiftKey) {
@@ -620,7 +705,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
               if (!action) return
               event.preventDefault()
               if (action === 'open' || !canSelectPhoto(photo)) {
-                navigate(withPhotoLibrarySearch(`${libraryRoot}/${photo.id}`, location.search))
+                showDetail(photo)
               } else if (event.shiftKey) {
                 selectRangeTo(photo.id)
               } else {
@@ -644,7 +729,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
               {(canAddToProject || canDownload || canDelete || canTag) && (photo.status === 'AVAILABLE' || photo.status === 'ARCHIVED') && <Checkbox
                 className="photo-select-checkbox"
                 checked={isSelected}
-                disabled={selectedIds.length >= MAX_LIBRARY_SELECTION && !isSelected}
+                disabled={selectingAll || (selectedIds.length >= MAX_LIBRARY_SELECTION && !isSelected)}
                 onClick={event => event.stopPropagation()}
                 onChange={event => toggleSelected(photo, event.target.checked)}
                 aria-label={`选择图片 ${photo.title || photo.id}`} />}
@@ -654,7 +739,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
                   aria-label={`查看图片详情 ${photo.title || photo.id}`} title="查看详情"
                   onClick={event => {
                     event.stopPropagation()
-                    navigate(withPhotoLibrarySearch(`${libraryRoot}/${photo.id}`, location.search))
+                    showDetail(photo)
                   }}
                   onKeyDown={event => event.stopPropagation()} />}
                 <Button className={`photo-favorite-button${photo.favorited ? ' is-favorited' : ''}`}
@@ -674,8 +759,7 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
               {!!photo.adoptionCount && <Tag color="gold">已采纳 × {photo.adoptionCount}</Tag>}
             </Space></div>
           </div>}>
-            <Typography.Title level={5} className="photo-card-line" title={photo.title || '未命名图片'}>
-              {photo.title || '未命名图片'}</Typography.Title>
+            <PhotoCardTitle title={photo.title} />
             {!!photo.tags?.length && <div className="library-tags">{photo.tags.slice(0, 3).map(tag =>
               <button key={tag} title={tag} onClick={() => { selectTags([tag]); setMoreFilters(true) }}>{tag}</button>)}</div>}
             <div className="photo-meta"><span>{photo.photographerName}</span><span>{dayjs(photo.takenAt).format('YYYY.MM.DD')}</span></div>
@@ -796,8 +880,11 @@ export default function PhotosPage({ favoritesOnly = false }: { favoritesOnly?: 
           refreshKey={location.search}
         />
         <div className="photo-selection-dock-inner" data-liquid-ignore="">
-          <span className="photo-selection-dock-count">
-            已选 <strong>{selectedIds.length}</strong> 张
+          <span className="photo-selection-dock-count" role="status">
+            {pageReady && selectedHere === selectedIds.length ? '本页已选' : '已选'} <strong>{selectedIds.length}</strong> 张
+            {pageReady && selectedHere < selectedIds.length && <small>
+              本页 {selectedHere} 张 · 其他页或筛选外 {selectedIds.length - selectedHere} 张
+            </small>}
           </span>
           <Space size={8} wrap>
             <PhotoSelectionActions actions={selectionActions} />

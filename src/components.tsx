@@ -60,8 +60,9 @@ export function PageTitle({ eyebrow, title, description, extra }: {
  * 调用方知道，所以每个列表都应当传 emptyText 说清是什么空了，
  * 并尽量用 emptyHint 给出下一步——“没有”和“筛选没命中”对用户是两回事。
  */
-export function DataState({ loading, error, empty, emptyText, emptyHint, emptyAction, onRetry, children }: {
+export function DataState({ loading, fallback, error, empty, emptyText, emptyHint, emptyAction, onRetry, children }: {
   loading: boolean
+  fallback?: ReactNode
   error?: string
   empty?: boolean
   emptyText?: string
@@ -70,7 +71,7 @@ export function DataState({ loading, error, empty, emptyText, emptyHint, emptyAc
   onRetry?: () => void
   children: ReactNode
 }) {
-  if (loading) return <Skeleton active paragraph={{ rows: 7 }} />
+  if (loading) return fallback ?? <Skeleton active paragraph={{ rows: 7 }} />
   if (error) return <Alert showIcon type="error" title="加载失败" description={error}
     action={onRetry && <Button icon={<ReloadOutlined />} onClick={onRetry}>重试</Button>} />
   if (empty) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={

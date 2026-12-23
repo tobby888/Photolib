@@ -2,9 +2,10 @@ import { useDialogCommand, useRouteTab } from '../useDialogCommand'
 import { App, Badge, Button, Card, Form, Input, Modal, Radio, Select, Tabs, Typography } from 'antd'
 import { NotificationOutlined, SendOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
+import { applyNotificationRead, markNotificationRead, notificationRead } from '../notificationRead'
 import { DataState, PageTitle } from '../components'
 import { useAuth } from '../auth'
 import { useLoad } from '../hooks'
@@ -28,9 +29,17 @@ export default function NotificationsPage() {
   const [contentHtml, setContentHtml] = useState('')
   const [imageUploading, setImageUploading] = useState(false)
   const [form] = Form.useForm()
-  const { data, loading, error, reload } = useLoad(
+  const { data, setData, loading, error, reload } = useLoad(
     () => api<Notification[]>({ url: '/notifications' }), [] as Notification[], [],
   )
+  useEffect(() => {
+    const onRead = (event: Event) => {
+      if (loading) void reload()
+      else setData(items => applyNotificationRead(items, (event as CustomEvent<string | null>).detail))
+    }
+    window.addEventListener(notificationRead, onRead)
+    return () => window.removeEventListener(notificationRead, onRead)
+  }, [loading, reload, setData])
   const { data: members } = useLoad(
     () => canSend
       ? api<MessageRecipient[]>({ url: '/users/message-recipients' })
@@ -39,7 +48,7 @@ export default function NotificationsPage() {
   )
   // 通用详情页打开时自己标已读；反馈通知直接跳进工单线程、清算单直接打开那份清算单，都不经过它，
   // 所以在这里先标。标已读失败不拦跳转：用户要看的是那条内容，红点下次刷新还在而已。
-  const openNotification = async (item: Notification) => {
+  const openNotification = (item: Notification) => {
     const feedbackUrl = feedbackThreadUrl(item)
       ?? (statementIdFromActionUrl(item.actionUrl) ? item.actionUrl ?? null : null)
     if (!feedbackUrl) {
@@ -47,7 +56,7 @@ export default function NotificationsPage() {
       return
     }
     if (!item.readAt) {
-      await api<void>({ method: 'POST', url: `/notifications/${item.id}/read` }).catch(() => undefined)
+      void markNotificationRead(item.id)
     }
     navigate(feedbackUrl)
   }

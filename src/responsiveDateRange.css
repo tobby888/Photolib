@@ -1,0 +1,47 @@
+.compact-date-range {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.compact-date-range > .ant-picker {
+  min-width: 0;
+  flex: 1 1 0;
+  padding-inline: 8px;
+}
+
+.compact-date-range > .ant-btn {
+  flex: none;
+}
+
+/* 触屏上没有悬停，直接显示清空入口，避免与日历图标重叠。 */
+.compact-date-range .ant-picker-input .ant-picker-clear {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.compact-date-range .ant-picker-clear::after {
+  content: "";
+  position: absolute;
+  inset: -10px -6px;
+}
+
+.compact-date-range .ant-picker-input:has(.ant-picker-clear) .ant-picker-suffix {
+  visibility: hidden;
+}
+
+.compact-date-popup .ant-picker-date-panel {
+  max-width: calc(100vw - 16px);
+}
+
+/* 单月面板仍比一个输入框宽。保留 Ant 的上下避让，水平方向相对视口居中，
+   避免与结束日期右对齐时把上一月按钮推到屏幕外。 */
+@media (max-width: 480px) {
+  .ant-picker-dropdown.compact-date-popup {
+    inset-inline: 0 !important;
+    width: fit-content;
+    margin-inline: auto;
+  }
+}

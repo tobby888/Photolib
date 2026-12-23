@@ -4,7 +4,7 @@ import {
   RedoOutlined, SaveOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { api, emptyPage, largeUploadConfig } from './api'
 import { ContentFitTable, TableEllipsisText } from './ContentFitTable'
 import { DataState } from './components'
@@ -56,11 +56,11 @@ export default function DatabaseBackupPanel() {
   const [restoring, setRestoring] = useState(false)
   const backupMaxBytes = useUploadLimits().DATABASE_BACKUP_MAX_BYTES
 
-  const { data: backups, loading, error, reload } = useLoad(
+  const { data: backups, loading, error, reload, refresh: pollBackups } = useLoad(
     () => api<PageData<DatabaseBackup>>({ url: '/database-backups', params: { page: 1, pageSize: 50 } }),
     emptyPage<DatabaseBackup>(), [],
   )
-  const { data: restores, reload: reloadRestores } = useLoad(
+  const { data: restores, reload: reloadRestores, refresh: pollRestores } = useLoad(
     () => api<PageData<DatabaseRestore>>({ url: '/database-restores', params: { page: 1, pageSize: 10 } }),
     emptyPage<DatabaseRestore>(), [],
   )
@@ -72,20 +72,22 @@ export default function DatabaseBackupPanel() {
   )
 
   // 备份与回滚都是异步任务，进行中时轮询到出结果为止。
-  const refresh = useRef(() => {})
-  refresh.current = () => { void reload(); void reloadRestores() }
+  const refresh = () => { void reload(); void reloadRestores() }
   useEffect(() => {
     if (!busy) return
-    const timer = window.setInterval(() => refresh.current(), 3000)
+    const timer = window.setInterval(() => {
+      void pollBackups()
+      void pollRestores()
+    }, 3000)
     return () => window.clearInterval(timer)
-  }, [busy])
+  }, [busy, pollBackups, pollRestores])
 
   const startBackup = async () => {
     setStarting(true)
     try {
       await api<DatabaseBackup>({ method: 'POST', url: '/database-backups' })
       message.success('备份任务已启动，完成后列表会自动刷新')
-      refresh.current()
+      refresh()
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -107,7 +109,7 @@ export default function DatabaseBackupPanel() {
         method: 'POST', url: '/database-backups/upload', data, ...largeUploadConfig(setImportPercent),
       })
       message.success(`已导入 ${imported.tableCount} 张表 / ${imported.rowCount} 行，可在列表中选择回滚`)
-      refresh.current()
+      refresh()
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -136,7 +138,7 @@ export default function DatabaseBackupPanel() {
         title: '回滚已开始',
         content: '系统会先自动生成一份"回滚前兜底备份"，再把数据库写回所选备份。完成前请不要操作其他功能。',
       })
-      refresh.current()
+      refresh()
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -153,7 +155,7 @@ export default function DatabaseBackupPanel() {
         </Typography.Text>
       </div>
       <Space wrap>
-        <Button icon={<RedoOutlined />} onClick={() => refresh.current()}>刷新</Button>
+        <Button icon={<RedoOutlined />} onClick={refresh}>刷新</Button>
         <Upload accept=".gz,application/gzip" maxCount={1} showUploadList={false}
           beforeUpload={file => { void importBackup(file); return false }}>
           <Button icon={<CloudUploadOutlined />} loading={importing} disabled={busy}>导入备份文件</Button>

@@ -139,8 +139,11 @@ test('the photo detail page wires the previous/next buttons to the resolved neig
 
   // 从选题点进来时改按选题相册翻（src/projectPhotoContext.ts），图库这一路仍按同一套筛选定位。
   assert.match(detailSource, /const libraryNeighbors = findPhotoNeighbors\(libraryPage, photoId\)/)
-  assert.match(detailSource, /disabled=\{!neighbors\.previous\}[\s\S]*?>上一张<\/Button>/)
-  assert.match(detailSource, /disabled=\{!neighbors\.next\}[\s\S]*?>下一张<\/Button>/)
+  // 跨页定位等待期间双向互斥，返回列表后不允许迟到的响应重新打开详情。
+  assert.match(detailSource, /disabled=\{!neighbors\.previous \|\| !!movingTo\}[\s\S]*?>上一张<\/Button>/)
+  assert.match(detailSource, /disabled=\{!neighbors\.next \|\| !!movingTo\}[\s\S]*?>下一张<\/Button>/)
+  assert.match(detailSource, /neighborRequest\.current\?\.abort\(\)/)
+  assert.match(detailSource, /if \(controller\.signal\.aborted\) return[\s\S]*?navigate\(withPhotoLibrarySearch/)
   // 跨页跳转必须把新页码写回 URL，否则回到图库会落在旧的一页上。
   assert.match(detailSource, /writePhotoLibraryFilters\(\{ \.\.\.libraryFilters, page: neighbor\.page \}\)/)
 

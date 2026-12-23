@@ -38,7 +38,29 @@ const storageKey = (token: string) => `photolib_share_session_${token}`
 interface StoredSession {
   sessionToken: string
   expiresAt: string
+  downloadScope?: string
 }
+
+// 使用独立的随机标识分隔访客批次，不把口令、会话凭据或下载链接写入任务历史。
+const newScope = () => Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
+export function guestDownloadScope(token: string, session: string) {
+  try {
+    const raw = localStorage.getItem(storageKey(token))
+    const saved: StoredSession | null = raw && JSON.parse(raw)
+    if (saved?.sessionToken === session) {
+      if (!saved.downloadScope) {
+        saved.downloadScope = newScope()
+        localStorage.setItem(storageKey(token), JSON.stringify(saved))
+      }
+      return `guest-${saved.downloadScope}`
+    }
+  } catch { /* 站点存储被禁用时仅保留本次页面的记录。 */ }
+  if (memoryGuest?.session !== session || memoryGuest.token !== token) {
+    memoryGuest = { token, session, scope: `guest-${newScope()}` }
+  }
+  return memoryGuest.scope
+}
+let memoryGuest: { token: string; session: string; scope: string } | undefined
 
 /**
  * 会话存在 localStorage 而不是内存：访客点开一张图、按了返回、或者手机上把页面
@@ -67,6 +89,7 @@ export function storeShareSession(token: string, session: ShareGuestSession) {
     localStorage.setItem(storageKey(token), JSON.stringify({
       sessionToken: session.sessionToken,
       expiresAt: session.expiresAt,
+      downloadScope: newScope(),
     } satisfies StoredSession))
   } catch {
     // 存不下也能用完这一次，只是刷新后要重新输密码。
@@ -74,6 +97,7 @@ export function storeShareSession(token: string, session: ShareGuestSession) {
 }
 
 export function clearShareSession(token: string) {
+  if (memoryGuest?.token === token) memoryGuest = undefined
   try {
     localStorage.removeItem(storageKey(token))
   } catch {
@@ -247,7 +271,7 @@ export const shareUploadApi = {
  */
 export async function prepareSharedBatchDownload(
   token: string, session: string, photoIds: EntityId[],
-  options: Pick<WaitOptions, 'onProgress' | 'signal'> = {},
+  options: Pick<WaitOptions, 'onProgress' | 'signal' | 'onCreated'> = {},
 ): Promise<string> {
   const job = await api<{ id: string }>({
     method: 'POST',
@@ -255,10 +279,13 @@ export async function prepareSharedBatchDownload(
     data: { photoIds },
     ...guest(session),
   })
+  options.onCreated?.(job.id)
   return waitForExportJob(() => api<ExportJobView>({
-    url: `/public/shares/${token}/batch-downloads/${job.id}`, ...guest(session),
+    url: `/public/shares/${token}/batch-downloads/${job.id}`, ...guest(session), signal: options.signal,
   }), {
     ...options,
+    // 进度和浏览相册共用限流额度，短任务及时完成，长任务逐步降至五秒一次。
+    intervalMs: polls => Math.min(5000, 1000 * Math.ceil(polls / 3)),
     failureMessage: '这批图片没能打包成 ZIP。可能其中有图片已被移出项目或删除，重新选一次再试。',
   })
 }

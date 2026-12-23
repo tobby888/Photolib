@@ -1,7 +1,6 @@
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import { Button, Card, DatePicker, Grid, Input, Result, Segmented, Select, Tabs } from 'antd'
 import dayjs from 'dayjs'
-import 'dayjs/locale/zh-cn'
 import { useEffect, useState } from 'react'
 import { api, emptyPage, qs } from '../api'
 import { useAuth } from '../auth'
