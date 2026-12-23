@@ -1,6 +1,8 @@
+import ResponsiveDateRange from '../ResponsiveDateRange'
+import { useSpreadsheetExport } from '../BatchDownloadModal'
 import { usePageCommand } from '../useDialogCommand'
 import {
-  App, Button, Card, Col, DatePicker, Descriptions, Input, InputNumber, Modal, Progress, Row, Segmented, Select, Space,
+  Button, Card, Col, Descriptions, Input, InputNumber, Modal, Progress, Row, Segmented, Select, Space,
   Statistic, Tabs, Tag, Typography,
 } from 'antd'
 import {
@@ -35,12 +37,6 @@ const SettlementMailModal = lazy(() => import('../SettlementMailModal'))
 const StatisticsExportMailModal = lazy(() => import('../StatisticsExportMailModal'))
 const SalaryCalculationPanel = lazy(() => import('../SalaryCalculationPanel'))
 
-interface ExportJobView {
-  job: { status: 'PENDING' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED'; errorMessage?: string }
-  downloadUrl?: string
-}
-
-const wait = (milliseconds: number) => new Promise(resolve => window.setTimeout(resolve, milliseconds))
 const formatHours = (minutes = 0) => `${Number((minutes / 60).toFixed(2))} 小时`
 
 type StatisticsTab = 'members' | 'adoptions' | 'analysis' | 'salary'
@@ -54,7 +50,6 @@ const DESCRIPTIONS: Record<StatisticsTab, string> = {
 }
 
 export default function StatisticsPage() {
-  const { message } = App.useApp()
   const { user } = useAuth()
   const canSendSettlement = hasPermission(user, 'SETTLEMENT_MAIL_SEND')
   const canSendExportMail = hasPermission(user, 'STATISTICS_EXPORT_MAIL_SEND')
@@ -77,7 +72,7 @@ export default function StatisticsPage() {
   const [range, setRange] = useState<[string, string]>([dayjs().startOf('year').format('YYYY-MM-DD'), dayjs().format('YYYY-MM-DD')])
   const [filter, setFilter] = useState<MemberFilter>(EMPTY_FILTER)
   const patchFilter = (patch: Partial<MemberFilter>) => setFilter(current => ({ ...current, ...patch }))
-  const [exporting, setExporting] = useState(false)
+  const { start: startExport, running: exporting, modal: exportProgress } = useSpreadsheetExport('statistics')
   const [detailMember, setDetailMember] = useState<MemberStats | null>(null)
   const [details, setDetails] = useState<MemberWorklogDetail[]>([])
   const [detailLoading, setDetailLoading] = useState(false)
@@ -116,27 +111,6 @@ export default function StatisticsPage() {
   // 被引详情按选题结束时间取，与表里的被引张数同一口径，点进去看到的张数和这一行对得上。
   const openAdoptions = (member: MemberStats) =>
     setAdoptionMember({ studentId: member.studentId, displayName: member.displayName, campus: member.campus })
-  const exportData = async () => {
-    setExporting(true)
-    try {
-      const job = await api<{ id?: string; jobId?: string }>({ method: 'POST', url: '/statistics/members/export',
-        data: { from: range[0], to: range[1], projectId: null, campusId: null, format: 'XLSX' } })
-      const jobId = job.id || job.jobId
-      for (let attempt = 0; attempt < 30; attempt += 1) {
-        const result = await api<ExportJobView>({ url: `/export-jobs/${jobId}` })
-        if (result.job.status === 'SUCCEEDED' && result.downloadUrl) {
-          window.location.assign(result.downloadUrl)
-          message.success('统计文件已生成')
-          return
-        }
-        if (result.job.status === 'FAILED') throw new Error(result.job.errorMessage
-          || '统计文件没能生成。这个时间范围内可能没有可统计的记录，换个范围再试一次。')
-        await wait(1000)
-      }
-      message.info('导出任务仍在处理中，请稍后重试')
-    } catch (e) { message.error((e as Error).message) }
-    finally { setExporting(false) }
-  }
   // XLSX 由后端按时间范围出全表；筛过的结果在前端直接导成 CSV，和屏幕上看到的一致。
   const exportFiltered = () => {
     saveBlobAs(new Blob([tableToCsv(MEMBER_CSV_HEADER, memberCsvRows(members))], { type: 'text/csv;charset=utf-8' }),
@@ -147,11 +121,12 @@ export default function StatisticsPage() {
   const maxAdopted = Math.max(1, ...ranked.map(m => m.adoptedCount))
   const maxBucket = Math.max(1, ...distribution.map(bucket => bucket.count))
   return <div className="statistics-page">
+    {exportProgress}
     <PageTitle title="数据统计" description={DESCRIPTIONS[tab]}
       extra={tab === 'members' && <Space wrap>
         {canSendSettlement && <Button size="large" icon={<MailOutlined />} onClick={() => setSettlementOpen(true)}>发送清算单</Button>}
         {canSendExportMail && <Button size="large" icon={<FileExcelOutlined />} onClick={() => setExportMailOpen(true)}>发送导出信息</Button>}
-        <Button type="primary" size="large" icon={<DownloadOutlined />} loading={exporting} onClick={() => void exportData()}>导出 XLSX</Button>
+        <Button type="primary" size="large" icon={<DownloadOutlined />} loading={exporting} onClick={() => void startExport(range[0], range[1])}>导出 XLSX</Button>
       </Space>} />
     <Tabs className="statistics-tabs" activeKey={tab} onChange={key => switchTab(key as StatisticsTab)} items={[
       { key: 'members', label: '成员核算' },
@@ -167,7 +142,7 @@ export default function StatisticsPage() {
       <div className="member-filter-bar">
         <Space wrap>
           <span>选题结束时间</span>
-          <DatePicker.RangePicker allowClear={false} value={[dayjs(range[0]), dayjs(range[1])]}
+          <ResponsiveDateRange allowClear={false} value={[dayjs(range[0]), dayjs(range[1])]}
             onChange={values => values?.[0] && values[1] && setRange([values[0].format('YYYY-MM-DD'), values[1].format('YYYY-MM-DD')])} />
           <WorklogMemberAutoComplete
             pairs={worklogMembers}

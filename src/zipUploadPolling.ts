@@ -1,14 +1,40 @@
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
+import type { BatchUploadView } from './types'
 
 /** 在上传开始时取得信号。离开页面后，迟到的解包结果不能再触发标签确认或提交整理。 */
 export function useZipUploadSignal() {
   const active = useRef<AbortController | null>(null)
-  useEffect(() => () => active.current?.abort(), [])
+  useLayoutEffect(() => () => active.current?.abort(), [])
   return () => {
     active.current?.abort()
     active.current = new AbortController()
     return active.current.signal
   }
+}
+
+export function zipFinished(view: BatchUploadView) {
+  return ['SUCCEEDED', 'PARTIALLY_SUCCEEDED', 'FAILED'].includes(view.batch.status)
+}
+
+/**
+ * 只在文件已传完后调用。complete 与 metadata 两次写入的响应都可能在网络中丢失，
+ * 重试必须先看批次。两次后台工作共用 PROCESSING，只有已经提交过整理才可跳过解压等待。
+ */
+export async function prepareZipMetadata(
+  resume: 'new' | 'extracting' | 'organizing', signal: AbortSignal,
+  load: () => Promise<BatchUploadView>, complete: () => Promise<unknown>,
+) {
+  signal.throwIfAborted()
+  const current = resume === 'new' ? undefined : await load()
+  signal.throwIfAborted()
+  if (current && (current.batch.status === 'WAITING_METADATA' || zipFinished(current))) return current
+  if (resume === 'organizing') {
+    if (current?.batch.status === 'PROCESSING') return current
+    throw new Error('整理进度与批次状态不一致，请核对批次')
+  }
+  if (!current || current.batch.status === 'UPLOADING') await complete()
+  return pollZipBatch(load, () => {}, signal,
+    view => view.batch.status === 'WAITING_METADATA' || zipFinished(view))
 }
 
 function wait(ms: number, signal: AbortSignal) {

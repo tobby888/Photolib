@@ -1,9 +1,11 @@
+import { useSpreadsheetExport } from '../BatchDownloadModal'
 import { useDialogCommand, usePageCommand } from '../useDialogCommand'
 import {
-  App, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Segmented, Select, Space, Tag,
+  Alert, App, Button, Card, DatePicker, Dropdown, Form, Grid, Input, InputNumber, Modal, Segmented, Select, Space, Tag,
+  Typography,
 } from 'antd'
 import {
-  CheckOutlined, ClockCircleOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, StopOutlined,
+  CheckOutlined, ClockCircleOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, MoreOutlined, PlusOutlined, StopOutlined,
 } from '@ant-design/icons'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -30,11 +32,12 @@ import WorklogCorrectionModal from '../WorklogCorrectionModal'
 import { TABLE_PAGE_SIZES, turnPage } from '../pagination'
 import { keepSelectedRows } from '../rowSelection'
 import { worklogDatePresets } from '../worklogFilters'
-
-interface ExportJobView {
-  job: { status: 'PENDING' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED'; errorMessage?: string }
-  downloadUrl?: string
-}
+import ResponsiveDateRange from '../ResponsiveDateRange'
+import ReasonDialog, { type ReasonPrompt } from '../ReasonDialog'
+import useRowActions from '../useRowActions'
+import WorklogReviewList from '../WorklogReviewList'
+import { afterWorklogBatch, settleWorklogs, type WorklogBatchResult } from '../worklogBatch'
+import './worklogs.css'
 
 interface WorklogFilters {
   page: number
@@ -65,16 +68,19 @@ const SOURCE_OPTIONS = [
   { value: 'OPEN_PROJECT', label: '开放项目' },
 ]
 
-const wait = (milliseconds: number) => new Promise(resolve => window.setTimeout(resolve, milliseconds))
 
 export default function WorklogsPage() {
   const { user } = useAuth()
   const { message, modal } = App.useApp()
   const [form] = Form.useForm()
+  const mobile = !Grid.useBreakpoint().md
+  const [reasonPrompt, setReasonPrompt] = useState<ReasonPrompt | null>(null)
+  const [batchResult, setBatchResult] = useState<WorklogBatchResult | null>(null)
+  const { run, pending, buttonProps } = useRowActions()
   // 管理员更正已报上来的工时（姓名、学号、日期、时长、说明），后端只放行权限组 ADMIN。
   const [correcting, setCorrecting] = useState<Worklog | null>(null)
   const [saving, setSaving] = useState(false)
-  const [exporting, setExporting] = useState(false)
+  const { start: startExport, running: exporting, modal: exportProgress } = useSpreadsheetExport('worklogs')
   const [exportOpen, setExportOpen] = useState(false)
   const [exportRange, setExportRange] = useState<[dayjs.Dayjs, dayjs.Dayjs]>([
     dayjs().startOf('year'),
@@ -162,6 +168,11 @@ export default function WorklogsPage() {
     ...projectOptions.items,
   ].map(project => ({ value: String(project.id), label: project.title }))
   const selectedIds = selectedItems.map(item => item.id)
+  const selectedBusy = selectedIds.some(id => pending.has(id))
+  const batchBusy = [...pending.values()].find(type => type.startsWith('batch-'))
+  const selectedForReview = selectedItems.filter(item => item.status === 'SUBMITTED')
+  const selectRows = (keys: readonly React.Key[]) => setSelectedItems(
+    keepSelectedRows(keys, [selectedItems, data.items], item => item.id))
   // 列表重取之后把勾着的行换成新数据：批准和删除都带版本号，拿着旧快照去提交会被乐观锁拒掉。
   useEffect(() => {
     setSelectedItems(current => current.length
@@ -240,7 +251,8 @@ export default function WorklogsPage() {
   }
 
   const create = async () => {
-    const values = await form.validateFields()
+    const values = await form.validateFields().catch(() => null)
+    if (!values || saving) return
     setSaving(true)
     try {
       const { requestId, workDate, mode, ...rest } = values
@@ -264,116 +276,143 @@ export default function WorklogsPage() {
     await api({ method: 'POST', url: `/worklogs/${item.id}/${type}`, data: { version: item.version } })
   }
 
-  const runAction = async (item: Worklog, type: 'confirm' | 'submit') => {
-    try {
-      await action(item, type)
-      message.success(type === 'confirm' ? '工时已批准' : '工时已提交')
-      await reload()
-    } catch (e) {
-      message.error((e as Error).message)
-    }
-  }
+  const clearRow = (id: EntityId) => setSelectedItems(current => current.filter(row => row.id !== id))
+
+  const runAction = (item: Worklog, type: 'confirm' | 'submit') =>
+    run([item.id], type, async () => {
+      try {
+        await action(item, type)
+        clearRow(item.id)
+        message.success(type === 'confirm' ? '工时已批准' : '工时已提交')
+        await reload()
+      } catch (e) {
+        message.error((e as Error).message)
+      }
+    })
 
   // 后端把退回理由存进 rejectReason 并作为通知正文发出，填报人只会看到这段话。
-  // 之前前端写死一句“请重新核对工时”，等于把这个字段浪费掉了。
-  const rejectWorklog = (item: Worklog) => {
-    let reason = ''
-    modal.confirm({
-      title: '退回这条工时？',
-      content: <Input.TextArea rows={4} maxLength={500} showCount
-        placeholder="说明需要改什么，填报人会收到这段话"
-        onChange={event => { reason = event.target.value }} />,
-      okText: '确认退回',
-      cancelText: '取消',
-      onOk: async () => {
-        if (!reason.trim()) throw new Error('请填写退回原因')
-        try {
-          await api({
-            method: 'POST', url: `/worklogs/${item.id}/reject`,
-            data: { reason: reason.trim(), version: item.version },
-          })
-          message.success(item.shareLinkId
-            ? '工时已退回，申报人在上传页能看到原因，开链接的成员也会收到通知'
-            : '工时已退回，填报人会收到通知')
-          await reload()
-        } catch (e) {
-          message.error((e as Error).message)
-          throw e
-        }
-      },
+  const rejectWorklog = (item: Worklog) => setReasonPrompt({
+    title: '退回这条工时？',
+    label: '退回原因',
+    placeholder: '说明需要改什么，填报人会收到这段话',
+    okText: '确认退回',
+    onSubmit: reason => run([item.id], 'reject', async () => {
+      await api({
+        method: 'POST', url: `/worklogs/${item.id}/reject`,
+        data: { reason, version: item.version },
+      })
+      clearRow(item.id)
+      message.success(item.shareLinkId
+        ? '工时已退回，申报人在上传页能看到原因，开链接的成员也会收到通知'
+        : '工时已退回，填报人会收到通知')
+      await reload()
+    }),
+  })
+
+  const batchAction = (items: Worklog[], type: WorklogBatchResult['action']) => {
+    const ids = items.map(item => item.id)
+    return run(ids, 'batch-' + type, async () => {
+      setBatchResult(null)
+      const result = await settleWorklogs(items, type, item => type === 'confirm'
+        ? action(item, 'confirm')
+        : api<void>({ method: 'DELETE', url: `/worklogs/${item.id}` }))
+      setSelectedItems(current => afterWorklogBatch(current, selectedIds, result))
+      if (result.failures.length) setBatchResult(result)
+      else message.success(`已${type === 'confirm' ? '批准' : '删除'} ${result.succeeded} 条工时`)
+      // 部分成功、版本冲突、网络超时均需重新取得当前页的状态和版本。
+      if (type === 'delete') await reloadWorklogs()
+      else await reload()
     })
   }
 
-  const deleteItems = async (items: Worklog[]) => {
-    try {
-      await Promise.all(items.map(item => api({ method: 'DELETE', url: `/worklogs/${item.id}` })))
-      message.success(`已删除 ${items.length} 条工时`)
-      setSelectedItems([])
-      await reloadWorklogs()
-    } catch (e) {
-      message.error((e as Error).message)
-    }
-  }
-
-  const confirmDelete = (items: Worklog[]) => modal.confirm({
-    title: `删除选中的 ${items.length} 条工时？`,
+  const confirmDelete = (item?: Worklog) => modal.confirm({
+    title: item ? `删除${item.memberName} ${item.workDate} 的工时？` : `删除选中的 ${selectedItems.length} 条工时？`,
     content: '删除后无法恢复。',
     okText: '删除',
     okButtonProps: { danger: true },
     cancelText: '取消',
-    onOk: () => deleteItems(items),
+    onOk: () => item ? run([item.id], 'delete', async () => {
+      try {
+        await api({ method: 'DELETE', url: `/worklogs/${item.id}` })
+        clearRow(item.id)
+        message.success('工时已删除')
+        await reloadWorklogs()
+      } catch (e) {
+        message.error((e as Error).message)
+        throw e
+      }
+    }) : batchAction(selectedItems, 'delete'),
   })
 
-  const approveSelected = async () => {
-    // 勾选是跨页的，所以按勾选本身筛，不能再按当前页筛——翻页之后那几条不在 data.items 里。
-    const items = selectedItems.filter(item => item.status === 'SUBMITTED')
-    if (!items.length) {
-      message.warning('请选择状态为“待确认”的工时')
-      return
-    }
-    try {
-      await Promise.all(items.map(item => action(item, 'confirm')))
-      message.success(`已批准 ${items.length} 条工时`)
-      setSelectedItems([])
-      await reload()
-    } catch (e) {
-      message.error((e as Error).message)
-    }
+  const renderActions = (item: Worklog) => {
+    // 链接和开放项目申报被退回后，只能回到原上传页重新申报。
+    const editable = ['DRAFT', 'REJECTED'].includes(item.status)
+    const maySubmit = canSubmit && !item.shareLinkId && !item.openProjectId && item.userId === user?.id && editable
+    const mayDelete = reviewer || (canSubmit && item.userId === user?.id && editable)
+    const mayReview = reviewer && item.status === 'SUBMITTED'
+    if (!maySubmit && !mayDelete && !mayReview && !isAdmin) return null
+    return <Space wrap={mobile}>
+      {maySubmit && <Button className="row-action-plain" {...buttonProps(item.id, 'submit')}
+        onClick={() => void runAction(item, 'submit')}>提交</Button>}
+      {!mobile && isAdmin && <Button icon={<EditOutlined />} disabled={pending.has(item.id)}
+        onClick={() => setCorrecting(item)}>修改</Button>}
+      {mayReview && <>
+        <Button type="primary" icon={<CheckOutlined />} {...buttonProps(item.id, 'confirm')}
+          onClick={() => void runAction(item, 'confirm')}>批准</Button>
+        <Button icon={<StopOutlined />} {...buttonProps(item.id, 'reject')}
+          onClick={() => rejectWorklog(item)}>退回</Button>
+      </>}
+      {!mobile && mayDelete && <Button danger type="text" icon={<DeleteOutlined />} {...buttonProps(item.id, 'delete')}
+        onClick={() => confirmDelete(item)}>删除</Button>}
+      {mobile && (isAdmin || mayDelete) && <Dropdown trigger={['click']} disabled={pending.has(item.id)}
+        menu={{ items: [
+          isAdmin ? { key: 'edit', label: '修改', icon: <EditOutlined />, onClick: () => setCorrecting(item) } : null,
+          mayDelete ? { key: 'delete', label: '删除', danger: true, icon: <DeleteOutlined />, onClick: () => confirmDelete(item) } : null,
+        ] }}>
+        <Button type="text" aria-label="更多工时操作" icon={<MoreOutlined />} {...buttonProps(item.id, 'delete')} />
+      </Dropdown>}
+    </Space>
   }
 
-  const exportWorklogs = async () => {
-    setExporting(true)
-    try {
-      const job = await api<{ id: string }>({
-        method: 'POST',
-        url: '/worklogs/export',
-        data: {
-          from: exportRange[0].format('YYYY-MM-DD'),
-          to: exportRange[1].format('YYYY-MM-DD'),
-          format: 'XLSX',
-        },
-      })
-      for (let attempt = 0; attempt < 30; attempt += 1) {
-        const result = await api<ExportJobView>({ url: `/export-jobs/${job.id}` })
-        if (result.job.status === 'SUCCEEDED' && result.downloadUrl) {
-          window.location.assign(result.downloadUrl)
-          message.success('工时文件已生成')
-          setExportOpen(false)
-          return
-        }
-        if (result.job.status === 'FAILED') throw new Error(result.job.errorMessage
-          || '工时文件没能生成。这个日期范围内可能没有工时记录，换个范围再试一次。')
-        await wait(1000)
-      }
-      message.info('导出任务仍在处理中，请稍后重试')
-    } catch (e) {
-      message.error((e as Error).message)
-    } finally {
-      setExporting(false)
+  const renderSource = (item: Worklog) => {
+    const origin = item.shareLinkId
+      ? `${item.requestTitle || item.projectTitle || '已删除的选题'}${item.shareLinkName ? ` · ${item.shareLinkName}` : ''}`
+      : item.requestTitle
+    const title = (value?: string | null, maxWidth = 250) => {
+      if (!mobile) return <TableEllipsisText maxWidth={maxWidth} value={value} />
+      if (!value || value.length <= 16) return <span>{value || '—'}</span>
+      return <Typography.Paragraph className="worklog-review-title"
+        ellipsis={{ rows: 2, expandable: 'collapsible', symbol: expanded => expanded ? '收起' : '展开' }}>
+        {value}
+      </Typography.Paragraph>
     }
+    if (item.customProjectTitle) {
+      return <div className="worklog-source">
+        <Tag color="gold" variant="filled">自定义选题</Tag>
+        {title(`${item.customProjectTitle}${origin ? ` · ${origin}` : ''}`, 200)}
+      </div>
+    }
+    if (item.openProjectId) {
+      return <div className="worklog-source">
+        <Tag color="cyan" variant="filled">开放项目</Tag>
+        {title(item.projectTitle || '已删除的选题')}
+      </div>
+    }
+    return item.shareLinkId
+      ? <div className="worklog-source">
+        <Tag color="purple" variant="filled">上传链接</Tag>
+        {title(origin)}
+      </div>
+      : title(origin)
+  }
+
+  const exportWorklogs = () => {
+    setExportOpen(false)
+    void startExport(exportRange[0].format('YYYY-MM-DD'), exportRange[1].format('YYYY-MM-DD'))
   }
 
   return <>
+    {reasonPrompt && <ReasonDialog prompt={reasonPrompt} onClose={() => setReasonPrompt(null)} />}
     <PageTitle
       title="工时记录"
       extra={<Space wrap>
@@ -407,7 +446,7 @@ export default function WorklogsPage() {
           options={STATUS_OPTIONS} onChange={(status?: Worklog['status']) => updateFilters({ status: status ?? '' })} />
         <Select allowClear placeholder="全部来源" style={{ width: 120 }} value={filters.source || undefined}
           options={SOURCE_OPTIONS} onChange={(source?: WorklogFilters['source']) => updateFilters({ source: source ?? '' })} />
-        <DatePicker.RangePicker allowEmpty={[true, true]} placeholder={['开始日期', '结束日期']} style={{ width: 250 }}
+        <ResponsiveDateRange allowEmpty={[true, true]} placeholder={['开始日期', '结束日期']} style={{ width: 250 }}
           value={[filters.from ? dayjs(filters.from) : null, filters.to ? dayjs(filters.to) : null]}
           presets={worklogDatePresets()}
           onChange={values => updateFilters({
@@ -426,34 +465,36 @@ export default function WorklogsPage() {
           options={campusFilterOptions} onChange={(campusId = '') => updateFilters({ campusId })} />}
         {filtered && <Button type="link" onClick={resetFilters}>清空筛选</Button>}
       </Space>
-      <Space wrap>
-        {reviewer && <>
-          <span>已选择 {selectedItems.length} 条{
-            selectedItems.some(item => !data.items.some(row => row.id === item.id)) ? '（含其他页）' : ''}</span>
-          {!!selectedItems.length && <Button type="link" onClick={() => setSelectedItems([])}>清空选择</Button>}
-          <Button
-            type="primary"
-            icon={<CheckOutlined />}
-            disabled={!selectedItems.some(item => item.status === 'SUBMITTED')}
-            onClick={() => void approveSelected()}
-          >
-            批量批准（{selectedItems.filter(item => item.status === 'SUBMITTED').length}）
-          </Button>
-          <Button
-            danger
-            icon={<DeleteOutlined />}
-            disabled={!selectedItems.length}
-            onClick={() => confirmDelete(selectedItems)}
-          >
-            批量删除（{selectedItems.length}）
-          </Button>
-        </>}
-      </Space>
+      {reviewer && !!selectedItems.length && <Space wrap className="worklog-batch-actions">
+        <span>已选择 {selectedItems.length} 条{
+          selectedItems.some(item => !data.items.some(row => row.id === item.id)) ? '（含其他页）' : ''}</span>
+        <Button type="link" disabled={!!batchBusy} onClick={() => setSelectedItems([])}>清空选择</Button>
+        <Button type="primary" icon={<CheckOutlined />}
+          disabled={selectedBusy || !!batchBusy || !selectedForReview.length}
+          loading={batchBusy === 'batch-confirm' && { delay: 300 }}
+          onClick={() => void batchAction(selectedForReview, 'confirm')}>
+          批量批准（{selectedForReview.length}）
+        </Button>
+        <Button danger icon={<DeleteOutlined />} disabled={selectedBusy || !!batchBusy}
+          loading={batchBusy === 'batch-delete' && { delay: 300 }}
+          onClick={() => confirmDelete()}>
+          批量删除（{selectedItems.length}）
+        </Button>
+      </Space>}
       <span className="summary-chip">
         <ClockCircleOutlined /> 当前页共 {formatMinutes(data.items.reduce((sum, item) => sum + item.shootingMinutes + item.retouchingMinutes, 0))}
       </span>
     </Card>
     <Card>
+      {batchResult && <Alert className="worklog-batch-result" role="alert" type="warning" showIcon
+        closable={{ onClose: () => setBatchResult(null) }}
+        title={`${batchResult.action === 'confirm' ? '批准' : '删除'}成功 ${batchResult.succeeded} 条，失败 ${batchResult.failures.length} 条`}
+        description={<details>
+          <summary>查看未完成的记录</summary>
+          <ul>{batchResult.failures.map(({ item, message, retryable }) =>
+            <li key={item.id}>{item.memberName} · {item.workDate} · #{item.id} {message}
+              {retryable ? '（可重试）' : '（请重新核对）'}</li>)}</ul>
+        </details>} />}
       <DataState loading={loading} error={error} empty={!data.items.length} onRetry={reload}
         emptyText={filtered ? '没有符合筛选条件的工时记录' : reviewer ? '还没有待审核的工时' : '还没有工时记录'}
         emptyHint={filtered
@@ -461,7 +502,9 @@ export default function WorklogsPage() {
           : reviewer
             ? '成员提交工时、或有人通过上传链接申报工时后，会出现在这里等你确认或退回。'
             : '拍完、修完就来填一笔，导出统计时用的就是这些记录。'}>
-        <ContentFitTable
+        {mobile ? <WorklogReviewList items={data.items} selectedIds={selectedIds}
+          pending={pending} onSelect={reviewer ? selectRows : undefined}
+          renderActions={renderActions} renderSource={renderSource} /> : <ContentFitTable
           rowKey="id"
           dataSource={data.items}
           pagination={false}
@@ -470,41 +513,16 @@ export default function WorklogsPage() {
             // （dataSource）里的 key 全部滤掉，翻页回来勾选就没了。见 src/rowSelection.ts。
             preserveSelectedRowKeys: true,
             selectedRowKeys: selectedIds,
-            onChange: keys => setSelectedItems(
-              keepSelectedRows(keys, [selectedItems, data.items], item => item.id)),
+            getCheckboxProps: item => ({ disabled: pending.has(item.id) }),
+            onChange: selectRows,
           } : undefined}
           columns={[
             // 每列给定宽度并禁止折行：之前全靠内容撑开，「需求」里的标签和标题、姓名和学号会
             // 各自乱换行，同一行高低不齐，看起来参差。
             { title: '日期', dataIndex: 'workDate', width: 112,
               render: value => <span className="worklog-nowrap">{dayjs(value).format('YYYY-MM-DD')}</span> },
-            // 通过上传链接申报的工时没有需求：标出来源和所属选题，审核的人才知道该对着哪批照片看。
-            // 管理员填了自定义选题的，先写选题名（统计按它算），后面跟着原来的需求 / 来源。
-            { title: '需求 / 选题', dataIndex: 'requestTitle', width: 280, render: (value, item: Worklog) => {
-              const origin = item.shareLinkId
-                ? `${value || item.projectTitle || '已删除的选题'}${item.shareLinkName ? ` · ${item.shareLinkName}` : ''}`
-                : value
-              if (item.customProjectTitle) {
-                return <div className="worklog-source">
-                  <Tag color="gold" variant="filled">自定义选题</Tag>
-                  <TableEllipsisText maxWidth={200}
-                    value={`${item.customProjectTitle}${origin ? ` · ${origin}` : ''}`} />
-                </div>
-              }
-              if (item.openProjectId) {
-                // 在开放项目上传页申报的：没有需求，挂在选题上，申报人就是填报账号本人。
-                return <div className="worklog-source">
-                  <Tag color="cyan" variant="filled">开放项目</Tag>
-                  <TableEllipsisText maxWidth={250} value={item.projectTitle || '已删除的选题'} />
-                </div>
-              }
-              return item.shareLinkId
-                ? <div className="worklog-source">
-                  <Tag color="purple" variant="filled">上传链接</Tag>
-                  <TableEllipsisText maxWidth={250} value={origin} />
-                </div>
-                : <TableEllipsisText value={value} maxWidth={250} />
-            } },
+            { title: '需求 / 选题', dataIndex: 'requestTitle', width: 280,
+              render: (_, item: Worklog) => renderSource(item) },
             { title: '成员', dataIndex: 'memberName', width: 130, render: (value, item: Worklog) =>
               <div className="worklog-member">
                 <span className="worklog-nowrap">{value || '—'}</span>
@@ -518,28 +536,9 @@ export default function WorklogsPage() {
               render: value => <TableEllipsisText value={value} maxWidth={230} /> },
             { title: '状态', dataIndex: 'status', width: 96, render: value => <StatusTag value={value} /> },
             { title: '操作', fixed: 'right' as const, minWidth: reviewer ? WORKLOG_REVIEW_ACTION_MIN_WIDTH : WORKLOG_OWNER_ACTION_MIN_WIDTH,
-              className: 'table-action-cell', render: (_, item: Worklog) => <Space>
-              {/* 链接申报的工时记在开链接的成员名下，但他不是干活的人：被退回的由申报人在上传页重新申报。 */}
-              {/* 开放项目申报的同理：被退回的回开放项目上传页重新申报，后端也不让在这里提交。 */}
-              {canSubmit && !item.shareLinkId && !item.openProjectId && item.userId === user?.id && ['DRAFT', 'REJECTED'].includes(item.status) && (
-                <Button onClick={() => void runAction(item, 'submit')}>提交</Button>
-              )}
-              {/* 管理员任何状态都能直接修改，包括改状态、改挂需求、写自定义选题。 */}
-              {isAdmin && (
-                <Button icon={<EditOutlined />} onClick={() => setCorrecting(item)}>修改</Button>
-              )}
-              {reviewer && item.status === 'SUBMITTED' && <>
-                <Button type="primary" icon={<CheckOutlined />} onClick={() => void runAction(item, 'confirm')}>批准</Button>
-                <Button icon={<StopOutlined />} onClick={() => rejectWorklog(item)}>退回</Button>
-              </>}
-              {reviewer && (
-                <Button danger type="text" icon={<DeleteOutlined />} onClick={() => confirmDelete([item])}>删除</Button>
-              )}
-              {!reviewer && canSubmit && item.userId === user?.id && ['DRAFT', 'REJECTED'].includes(item.status) &&
-                <Button danger type="text" icon={<DeleteOutlined />} onClick={() => confirmDelete([item])}>删除</Button>}
-            </Space> },
+              className: 'table-action-cell', render: (_, item: Worklog) => renderActions(item) },
           ]}
-        />
+        />}
         {/* 翻页不清空勾选：跨页选完一批再统一批准是审核时的常规动作。 */}
         <ListPagination page={filters.page} pageSize={filters.pageSize} total={data.total}
           sizes={TABLE_PAGE_SIZES} showTotal={total => `共 ${total} 条`}
@@ -617,6 +616,7 @@ export default function WorklogsPage() {
     </Modal>
     {correcting && <WorklogCorrectionModal worklog={correcting} currentUserId={user?.id}
       onClose={() => setCorrecting(null)} onSaved={reloadWorklogs} />}
+    {exportProgress}
     <Modal
       title="导出工时"
       open={exportOpen}
@@ -627,7 +627,7 @@ export default function WorklogsPage() {
     >
       <Form layout="vertical" requiredMark={false}>
         <Form.Item label="选题结束时间" extra="按工时所属选题的结束时间筛选：只导出在这段时间内结束的选题里的工时和被引，选题没结束的工时不在表里。">
-          <DatePicker.RangePicker
+          <ResponsiveDateRange
             value={exportRange}
             maxDate={dayjs()}
             allowClear={false}

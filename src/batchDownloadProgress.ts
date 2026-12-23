@@ -86,12 +86,15 @@ export class BatchDownloadCancelled extends Error {
 }
 
 export interface WaitOptions {
+  /** 创建任务后立即登记 ID，即使此时用户已收起弹窗也能找回。 */
+  onCreated?: (id: string) => void
   onProgress?: (job: ExportJobProgress) => void
   signal?: AbortSignal
-  intervalMs?: number
+  intervalMs?: number | ((polls: number) => number)
   /** 接口连续出错几次后放弃；偶尔一次网络抖动不该打断几分钟的打包。 */
   maxConsecutiveErrors?: number
   failureMessage?: string
+  expiredMessage?: string
   sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>
 }
 
@@ -118,6 +121,7 @@ export async function waitForExportJob(fetchJob: () => Promise<ExportJobView>, o
     failureMessage = '这批图片没能打包成 ZIP，请重新选择后再试。', sleep = abortableSleep,
   } = options
   let errors = 0
+  let polls = 0
   for (;;) {
     if (signal?.aborted) throw new BatchDownloadCancelled()
     let view: ExportJobView | undefined
@@ -126,6 +130,9 @@ export async function waitForExportJob(fetchJob: () => Promise<ExportJobView>, o
       errors = 0
     } catch (error) {
       if (signal?.aborted) throw new BatchDownloadCancelled()
+      // 权限已变化、任务不存在或已触发限流时，继续轮询只会延后反馈。
+      const status = (error as { status?: number } | null)?.status
+      if (status && [401, 403, 404, 429].includes(status)) throw error
       errors += 1
       if (errors >= maxConsecutiveErrors) throw error
     }
@@ -134,10 +141,11 @@ export async function waitForExportJob(fetchJob: () => Promise<ExportJobView>, o
       onProgress?.(view.job)
       if (view.job.status === 'SUCCEEDED') {
         if (view.downloadUrl) return view.downloadUrl
-        throw new Error('打包结果已过期，请重新发起下载')
+        throw new Error(options.expiredMessage || '打包结果已过期，请重新发起下载')
       }
       if (view.job.status === 'FAILED') throw new Error(view.job.errorMessage || failureMessage)
     }
-    await sleep(intervalMs, signal)
+    polls++
+    await sleep(typeof intervalMs === 'function' ? intervalMs(polls) : intervalMs, signal)
   }
 }

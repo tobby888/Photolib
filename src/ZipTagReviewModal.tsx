@@ -1,5 +1,5 @@
 import {
-  Alert, App, AutoComplete, Button, List, Modal, Popconfirm, Popover, Space, Spin, Tag, Typography,
+  Alert, AutoComplete, Button, List, Modal, Popconfirm, Popover, Space, Spin, Tag, Typography,
 } from 'antd'
 import { EditOutlined, FolderOutlined, PictureOutlined } from '@ant-design/icons'
 import { useEffect, useMemo, useState } from 'react'
@@ -40,7 +40,7 @@ type Props = {
 export default function ZipTagReviewModal({
   items, archive, sharedTags, candidates, rules, onConfirm, onCancel,
 }: Props) {
-  const { message } = App.useApp()
+  const [error, setError] = useState('')
   const [tags, setTags] = useState<ItemTags>(() => initialItemTags(items, sharedTags))
   const [confirming, setConfirming] = useState(false)
   const [page, setPage] = useState(1)
@@ -62,10 +62,11 @@ export default function ZipTagReviewModal({
 
   const confirm = async () => {
     setConfirming(true)
+    setError('')
     try {
       await onConfirm(tags)
     } catch (error) {
-      message.error((error as Error).message)
+      setError((error as Error).message)
     } finally {
       setConfirming(false)
     }
@@ -73,17 +74,23 @@ export default function ZipTagReviewModal({
 
   return <Modal open width={960} title="确认识别出的标签" mask={{ closable: false }} closable={false} keyboard={false}
     // 手机上两颗按钮会折成两行，内容区再高就把「确认」挤出屏幕了。
-    styles={{ body: { maxHeight: 'calc(100vh - 280px)', overflowY: 'auto' } }}
-    footer={<Space wrap style={{ justifyContent: 'flex-end' }}>
-      <Popconfirm title="放弃这次上传？" description="压缩包里的图片都不会导入，需要的话重新上传一次。"
-        okText="放弃" okButtonProps={{ danger: true }} cancelText="再想想" onConfirm={onCancel}
-        disabled={confirming}>
-        <Button disabled={confirming}>放弃这次上传</Button>
-      </Popconfirm>
-      <Button type="primary" loading={confirming} disabled={!!rejected.length} onClick={() => void confirm()}>
-        确认标签，完成上传（{items.length} 张）
-      </Button>
-    </Space>}>
+    styles={{ body: { maxHeight: `max(140px, 100dvh - ${error ? 380 : 280}px)`, overflowY: 'auto' } }}
+    footer={<>
+      {error && <Alert type="error" showIcon title={error}
+        style={{ marginBottom: 8, maxHeight: 92, overflowY: 'auto', overflowWrap: 'anywhere', textAlign: 'start' }} />}
+      <Space wrap style={{ justifyContent: 'flex-end' }}>
+        <Popconfirm title="放弃这次上传？" description={error
+          ? '如上次提交后网络中断，请先核对已导入的图片，避免重复上传。'
+          : '压缩包里的图片都不会导入，需要的话重新上传一次。'}
+          okText="放弃" okButtonProps={{ danger: true }} cancelText="再想想" onConfirm={onCancel}
+          disabled={confirming}>
+          <Button disabled={confirming}>放弃这次上传</Button>
+        </Popconfirm>
+        <Button type="primary" loading={confirming} disabled={!!rejected.length} onClick={() => void confirm()}>
+          确认标签，完成上传（{items.length} 张）
+        </Button>
+      </Space>
+    </>}>
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
       <Typography.Paragraph style={{ marginBottom: 0 }}>
         按压缩包里的文件夹识别出 {recognized.length} 个标签：每一层文件夹的名称就是一个标签，

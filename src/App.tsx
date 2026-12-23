@@ -10,7 +10,9 @@ import {
   MessageOutlined, ReadOutlined, StarOutlined, TeamOutlined, TrophyOutlined,
   UnorderedListOutlined, UserOutlined,
 } from '@ant-design/icons'
-import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import DownloadTaskEntry from './DownloadTaskEntry'
+import { applyNotificationRead, markNotificationRead, notificationRead } from './notificationRead'
 import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './auth'
 import { NotFound } from './components'
@@ -130,25 +132,30 @@ function ShellNotificationBell({ shellPollingEnabled }: { shellPollingEnabled: b
   const [notifications, setNotifications] = useState<Notification[] | null>(null)
   const [unreadCount, setUnreadCount] = useState(0)
   const [notificationOpen, setNotificationOpen] = useState(false)
+  const [listFailed, setListFailed] = useState(false)
+  const [marking, setMarking] = useState(false)
+  const [markFailed, setMarkFailed] = useState(false)
+  const listVersion = useRef(0)
+  const countVersion = useRef(0)
 
-  const loadNotifications = async () => {
+  const loadUnreadCount = useCallback(async () => {
+    const version = ++countVersion.current
     try {
-      const [items, unread] = await Promise.all([
-        api<Notification[]>({ url: '/notifications' }),
-        api<{ count: number }>({ url: '/notifications/unread-count' }),
-      ])
-      setNotifications(items)
-      setUnreadCount(unread.count)
+      const unread = await api<{ count: number }>({ url: '/notifications/unread-count' })
+      if (version === countVersion.current) setUnreadCount(unread.count)
     } catch {
-      // The shell stays usable during a temporary notification service failure.
-      setNotifications((current) => current ?? [])
+      // 角标取不到就先保持原样，不影响列表。
     }
-  }
-  const loadUnreadCount = async () => {
+  }, [])
+  const loadNotifications = async () => {
+    const version = ++listVersion.current
+    void loadUnreadCount()
+    setListFailed(false)
     try {
-      setUnreadCount((await api<{ count: number }>({ url: '/notifications/unread-count' })).count)
+      const items = await api<Notification[]>({ url: '/notifications' })
+      if (version === listVersion.current) setNotifications(items)
     } catch {
-      // 同上：角标取不到就先保持原样。
+      if (version === listVersion.current) setListFailed(true)
     }
   }
 
@@ -175,49 +182,58 @@ function ShellNotificationBell({ shellPollingEnabled }: { shellPollingEnabled: b
     }
     void loadUnreadCount()
     if (document.visibilityState !== 'hidden') start()
+    const onRead = (event: Event) => {
+      const id = (event as CustomEvent<string | null>).detail
+      setNotifications(current => current && applyNotificationRead(current, id))
+      if (id === null) {
+        ++listVersion.current
+        ++countVersion.current
+        setUnreadCount(0)
+      } else void loadUnreadCount()
+    }
+    window.addEventListener(notificationRead, onRead)
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       stop()
+      window.removeEventListener(notificationRead, onRead)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [shellPollingEnabled])
+  }, [shellPollingEnabled, loadUnreadCount])
 
-  const markRead = async (item: Notification) => {
-    if (!item.readAt) {
-      await api<void>({ method: 'post', url: `/notifications/${item.id}/read` })
-      setNotifications((current) => current?.map((value) =>
-        value.id === item.id ? { ...value, readAt: new Date().toISOString() } : value) ?? current)
-      setUnreadCount((count) => Math.max(0, count - 1))
-    }
-    const feedbackUrl = feedbackThreadUrl(item)
-    if (feedbackUrl) {
-      setNotificationOpen(false)
-      navigate(feedbackUrl)
-    } else if (item.contentHtml) {
-      setNotificationOpen(false)
-      navigate(`/notifications/${item.id}`)
-    } else if (item.actionUrl) {
-      setNotificationOpen(false)
-      navigate(item.actionUrl)
-    }
+  const openNotification = (item: Notification) => {
+    const target = feedbackThreadUrl(item) || (!item.contentHtml && item.actionUrl)
+    // 普通详情页在拿到内容后自行标记，避免发两次回执。
+    if (target && !item.readAt) void markNotificationRead(item.id)
+    setNotificationOpen(false)
+    navigate(target || `/notifications/${item.id}`)
   }
   const markAllRead = async () => {
-    await api<void>({ method: 'post', url: '/notifications/read-all' })
-    setNotifications((current) => current?.map((item) => ({ ...item, readAt: item.readAt || new Date().toISOString() })) ?? current)
-    setUnreadCount(0)
+    if (marking) return
+    setMarking(true)
+    setMarkFailed(false)
+    try {
+      await api<void>({ method: 'post', url: '/notifications/read-all' })
+      window.dispatchEvent(new CustomEvent(notificationRead, { detail: null }))
+    } catch {
+      setMarkFailed(true)
+    } finally {
+      setMarking(false)
+    }
   }
 
   return (
     <Popover open={notificationOpen} onOpenChange={(open) => {
       setNotificationOpen(open)
       if (open) void loadNotifications()
-    }} trigger="click" placement="bottomRight" content={
+    }} trigger="click" placement="bottom" content={
       // The element itself must stay truthy even while closed: antd keeps a popover with
       // empty content shut, which would leave the bell dead until the panel loads.
       <Suspense fallback={notificationLoading}>
-        {notificationOpen && (notifications
+        {notificationOpen && (notifications || listFailed
           ? <NotificationPanel notifications={notifications} unreadCount={unreadCount}
-            onOpen={(item) => void markRead(item)} onMarkAllRead={() => void markAllRead()}
+            listFailed={listFailed} onRetry={() => void loadNotifications()}
+            marking={marking} markFailed={markFailed}
+            onOpen={openNotification} onMarkAllRead={() => void markAllRead()}
             onViewAll={() => { setNotificationOpen(false); navigate('/notifications') }} />
           : notificationLoading)}
       </Suspense>}>
@@ -427,8 +443,9 @@ function Shell({ showMyWorklogs }: { showMyWorklogs: boolean }) {
             aria-label="进入管理员面板" onClick={() => navigate('/admin')}>
             {!mobile && '管理员面板'}
           </Button>}
-          <ShellNotificationBell shellPollingEnabled={shellPollingEnabled} />
-          <Dropdown menu={{ items: [
+          <DownloadTaskEntry userId={user.id} />
+          <ShellNotificationBell key={user.id} shellPollingEnabled={shellPollingEnabled} />
+          <Dropdown trigger={['click']} menu={{ items: [
             { key: 'profile', icon: <UserOutlined />, label: '个人头像', onClick: () => setAvatarSettingsOpen(true) },
             { key: 'shortcuts', icon: <KeyOutlined />, label: '图片快捷键', onClick: () => setShortcutSettingsOpen(true) },
             ...(canManageTwoFactor(user) ? [{ key: 'two-factor', icon: <SafetyCertificateOutlined />,

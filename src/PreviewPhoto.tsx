@@ -1,5 +1,5 @@
 import { Image, type ImageProps } from 'antd'
-import { useEffect, useRef, useState, type ImgHTMLAttributes } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ImgHTMLAttributes } from 'react'
 import { PREVIEW_CROSS_ORIGIN, type PreviewUrlRefresher } from './previewImage'
 import { attemptFor, loadFailed, refreshed, startAttempt, type PreviewAttempt } from './previewRetry'
 
@@ -59,15 +59,58 @@ export interface PreviewPhotoProps
   fallback?: string
 }
 
-/**
- * 网格里一屏常有几十上百张，解码默认放到主线程之外，滚动和点选不被整批解码卡住。
- *
- * 这里不默认 `loading="lazy"`：antd 的 `<Image>` 会另起一个 `<img>` 探测同一个地址
- * （见 `src/previewImage.ts`），那一份总是立即下载，给可见的这张加 lazy 也省不下流量。
- * 真要按需加载得用下面的 `PreviewPhotoImg`。
- */
+// antd Image 挂载时会另外发出探测请求。所有卡片共用一个观察器，提前约一行
+// 挂载，滚出视口不卸载，避免预览关闭或重置失败重试。无观察器的浏览器直接加载。
+const waiting = new Map<Element, () => void>()
+let observer: IntersectionObserver | undefined
+
+function stopObserving(node: Element) {
+  waiting.delete(node)
+  observer?.unobserve(node)
+  if (!waiting.size) {
+    observer?.disconnect()
+    observer = undefined
+  }
+}
+
 export default function PreviewPhoto({ src, refresh, fallback, decoding = 'async', ...rest }: PreviewPhotoProps) {
   const retry = usePreviewRetry(src, refresh)
+  const placeholder = useRef<HTMLSpanElement>(null)
+  const focusParent = useRef<HTMLElement | null>(null)
+  const [nearby, setNearby] = useState(false)
+  const open = typeof rest.preview === 'object' && rest.preview?.open
+  const defer = rest.loading === 'lazy' && !nearby && !open && typeof IntersectionObserver !== 'undefined'
+  useEffect(() => {
+    const node = placeholder.current
+    if (!defer || !node) return
+    observer ??= new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) waiting.get(entry.target)?.()
+      }
+    }, { rootMargin: '280px 0px' })
+    waiting.set(node, () => {
+      stopObserving(node)
+      setNearby(true)
+    })
+    observer.observe(node)
+    return () => stopObserving(node)
+  }, [defer])
+  // 只读相册靠 antd 预览按钮接受键盘焦点。即使 Tab 跳到了视口外，也要先挂载再交还焦点。
+  useLayoutEffect(() => {
+    if (!defer && focusParent.current) {
+      focusParent.current.querySelector<HTMLElement>('.ant-image[role="button"]')?.focus()
+      focusParent.current = null
+    }
+  }, [defer])
+  const keyboardPreview = rest.preview !== false && rest.tabIndex !== -1
+  if (defer) return <span ref={placeholder} style={{ display: 'block', height: '100%' }}
+    role={keyboardPreview ? 'button' : undefined}
+    tabIndex={keyboardPreview ? rest.tabIndex ?? 0 : undefined}
+    aria-label={keyboardPreview ? rest.alt : undefined}
+    onFocus={event => {
+      focusParent.current = event.currentTarget.parentElement
+      setNearby(true)
+    }} />
   return <Image {...rest} decoding={decoding} src={retry.src} crossOrigin={PREVIEW_CROSS_ORIGIN}
     onError={retry.onError} fallback={retry.failed ? fallback : undefined} />
 }

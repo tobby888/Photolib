@@ -20,6 +20,7 @@ export const PROJECT_ALBUM_PAGE_SIZES = GRID_PAGE_SIZES
 export const PROJECT_ALBUM_PAGE_SIZE = PHOTO_LIBRARY_PAGE_SIZE
 
 export interface ProjectPhotoNavState {
+  photoListKey?: string
   /** 相册当时（套过筛选之后）的图片顺序。 */
   projectPhotoIds: string[]
 }

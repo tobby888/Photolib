@@ -9,7 +9,7 @@ import {
   InboxOutlined, PictureOutlined, SendOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, emptyPage } from '../api'
 import { AnimatedHoverLayer, useHoverPlayback } from '../AnimatedPhoto'
@@ -20,7 +20,7 @@ import { describeBytes } from '../uploadLimits'
 import { useUploadLimits } from '../useUploadLimits'
 import { useAuth } from '../auth'
 import { DataState, StatusTag, PhotoStatusTag } from '../components'
-import { useLoad, useRefreshOnResume } from '../hooks'
+import { useLoad, useRefreshOnResume, useStableCallback } from '../hooks'
 import type { Campus, CampusMember, EntityId, PageData, Photo, PhotoRequest, Project, TagOptions } from '../types'
 import MarkdownRenderer from '../MarkdownRenderer'
 import CreatorCard from '../CreatorCard'
@@ -38,9 +38,17 @@ import {
 } from '../publicPhoto'
 import { isPortalEvent, selectablePreview, usePhotoCardClick } from '../usePhotoCardClick'
 import { matchPhotoCardShortcut, photoCardHint, usePhotoCardShortcuts } from '../photoCardShortcuts'
+import { sendDeliveryFiles, type DeliveryFailure, type DeliveryFile, type DeliveryProgress } from '../deliveryUploads'
+import { useUploadLeaveGuard } from '../useUploadLeaveGuard'
+import { sha256Hex } from '../photoEdit'
+import { turnPage } from '../pagination'
+import { PHOTO_LIBRARY_PAGE_SIZE } from '../photoLibrarySearch'
+import ListPagination from '../ListPagination'
+import PhotoCardTitle from '../PhotoCardTitle'
+import './uploads.css'
 
 type UploadValues = {
-  files: { originFileObj?: File }[]
+  files: DeliveryFile[]
   photographerContactId: EntityId
   takenAt: dayjs.Dayjs
   tags?: string[]
@@ -56,17 +64,21 @@ const photoStatuses = [
 
 export default function RequestDeliveryPage() {
   const { requestId = '' } = useParams()
+  return <RequestDelivery key={requestId} requestId={requestId} />
+}
+
+function RequestDelivery({ requestId }: { requestId: string }) {
   const navigate = useNavigate()
   const { user } = useAuth()
   const { message, modal } = App.useApp()
   // 动图格子：鼠标停住 3 秒播放（src/AnimatedPhoto.tsx）。
   const hoverPlayback = useHoverPlayback()
-  const uploadLimits = useUploadLimits()
   const placeholderImages = usePlaceholderImages()
-  const [form] = Form.useForm<UploadValues>()
-  const [photoStatus, setPhotoStatus] = useState('AVAILABLE')
+  const [query, setQuery] = useState({ page: 1, pageSize: PHOTO_LIBRARY_PAGE_SIZE, status: 'AVAILABLE' })
+  const { status: photoStatus, page, pageSize } = query
+  const galleryHeading = useRef<HTMLSpanElement>(null)
+  const uploadTarget = useRef<HTMLDivElement>(null)
   const [uploading, setUploading] = useState(false)
-  const [progress, setProgress] = useState(0)
   const [actioning, setActioning] = useState(false)
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<EntityId[]>([])
   const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null)
@@ -87,43 +99,29 @@ export default function RequestDeliveryPage() {
     campuses: [] as Campus[] }, [requestId])
 
   const photosState = useLoad(
-    () => api<PageData<Photo>>({
-      url: '/photos',
-      params: { page: 1, pageSize: 100, requestId, status: photoStatus },
+    async () => ({
+      ...await api<PageData<Photo>>({ url: '/photos', params: { requestId, ...query } }),
+      status: photoStatus,
     }),
-    emptyPage<Photo>(),
-    [requestId, photoStatus],
+    { ...emptyPage<Photo>(), status: '' },
+    [requestId, query],
   )
   useRefreshOnResume(photosState.refresh)
+  const { data, loading, error } = photosState
+  const pageMatches = data.status === photoStatus && data.page === page && data.pageSize === pageSize
+  const lastPage = Math.max(1, data.totalPages)
+  // 批量删除末页最后几张图片后退回仍然存在的一页。
+  useEffect(() => {
+    if (pageMatches && !loading && !error && page > lastPage) {
+      setQuery(current => ({ ...current, page: lastPage }))
+    }
+  }, [pageMatches, loading, error, page, lastPage])
 
   const request = requestState.data.request
   const campusScoped = user?.dataScope === 'CAMPUS'
   const canManagePhotos = hasPermission(user, 'REQUEST_PHOTO_MANAGE')
   const canUpload = canManagePhotos && request?.status === 'ACCEPTED'
   const canDelete = canManagePhotos && request?.status !== 'COMPLETED' && request?.status !== 'CANCELLED'
-  const membersState = useLoad(
-    () => canUpload && request
-      ? api<CampusMember[]>({
-          url: '/campus-members', params: { enabled: true, campusId: request.campusId },
-        })
-      : Promise.resolve([] as CampusMember[]),
-    [] as CampusMember[],
-    [canUpload, request?.campusId],
-  )
-  // 上传者不一定能看选题详情，预设标签单独从需求取，见 GET /requests/{id}/tag-options。
-  const tagOptionsState = useLoad(
-    () => canUpload && request
-      ? api<TagOptions>({ url: `/requests/${request.id}/tag-options` })
-      : Promise.resolve({ restricted: false, tags: [] } as TagOptions),
-    { restricted: false, tags: [] } as TagOptions,
-    [canUpload, request?.id],
-  )
-  const tagOptions = tagOptionsState.data
-  const publicPhotosOnly = !!tagOptions.publicPhotosOnly
-  // 需求所属选题只收公共照片：拍摄者直接选好并锁住（后端同样会拦）。
-  useEffect(() => {
-    if (publicPhotosOnly) form.setFieldValue('photographerContactId', PUBLIC_PHOTOGRAPHER_VALUE)
-  }, [form, publicPhotosOnly])
   const campusName = useMemo(() => request
     ? requestState.data.campuses.find(campus => campus.id === request.campusId)?.name || `校区 #${request.campusId}`
     : '', [request, requestState.data.campuses])
@@ -155,16 +153,26 @@ export default function RequestDeliveryPage() {
   const openPreview = (photo: Photo) => {
     if (photo.thumbnailUrl) setPreviewPhotoId(photo.id)
   }
-  const { click: queuePhotoSelect, doubleClick: handlePhotoDoubleClick } = usePhotoCardClick<Photo>(
+  const { click: queuePhotoSelect, doubleClick: handlePhotoDoubleClick, cancel: cancelPhotoClick } = usePhotoCardClick<Photo>(
     photo => {
       if (!canSelectPhoto(photo)) return
       toggleDeliveryPhoto(photo.id, !selectedPhotoIds.includes(photo.id))
     },
     openPreview,
   )
-  useEffect(() => {
+  const changeStatus = (status: string) => {
+    cancelPhotoClick()
+    setSelectedPhotoIds([])
     setSelectionAnchor(null)
-  }, [photoStatus])
+    setPreviewPhotoId(null)
+    if (status === photoStatus && page === 1) void photosState.reload()
+    else setQuery({ page: 1, pageSize, status })
+  }
+  const uploadFinished = useStableCallback((complete: boolean) => {
+    if (complete) changeStatus('PROCESSING')
+    else void photosState.refresh()
+  })
+  const selectedElsewhere = selectedPhotoIds.length - data.items.filter(p => selectedPhotoIds.includes(p.id)).length
   useEffect(() => {
     if (!selectedPhotoIds.length) setSelectionAnchor(null)
   }, [selectedPhotoIds.length])
@@ -194,56 +202,6 @@ export default function RequestDeliveryPage() {
       message.error((error as Error).message)
     } finally {
       setActioning(false)
-    }
-  }
-
-  const upload = async () => {
-    if (!request) return
-    const values = await form.validateFields()
-    const files = values.files.map(item => item.originFileObj).filter((file): file is File => !!file)
-    if (!files.length) return
-    setUploading(true)
-    setProgress(0)
-    try {
-      for (let index = 0; index < files.length; index += 1) {
-        const file = await prepareImageForUpload(files[index])
-        const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())))
-          .map(byte => byte.toString(16).padStart(2, '0')).join('')
-        const ticket = await api<{ photoId: string; uploadUrl: string; method: string; contentType: string }>({
-          method: 'POST',
-          url: '/photos/upload-tickets',
-          data: {
-            requestId: request.id,
-            projectId: request.projectId,
-            fileName: file.name,
-            contentType: file.type,
-            size: file.size,
-            sha256: hash,
-            ...photographerPayload(values.photographerContactId),
-            takenAt: values.takenAt.format('YYYY-MM-DDTHH:mm:ss'),
-          },
-        })
-        await uploadToObjectStorage(ticket, file)
-        await api({
-          method: 'POST',
-          url: `/photos/${ticket.photoId}/complete-upload`,
-          data: {
-            title: photoTitleFromFileName(file.name),
-            description: values.description,
-            tags: normalizeTags(values.tags),
-          },
-        })
-        setProgress(Math.round(((index + 1) / files.length) * 100))
-      }
-      message.success(`${files.length} 张图片已上传，正在后台处理`)
-      form.resetFields()
-      if (publicPhotosOnly) form.setFieldValue('photographerContactId', PUBLIC_PHOTOGRAPHER_VALUE)
-      setPhotoStatus('PROCESSING')
-      await photosState.reload()
-    } catch (error) {
-      message.error((error as Error).message)
-    } finally {
-      setUploading(false)
     }
   }
 
@@ -283,7 +241,7 @@ export default function RequestDeliveryPage() {
     emptyText="找不到这个需求"
     emptyHint="它可能已经被删除，或者已经不在你的授权校区里。">
     {request && <div className="request-delivery">
-      <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate('/requests')}>返回需求列表</Button>
+      <Button type="text" icon={<ArrowLeftOutlined />} disabled={uploading} onClick={() => navigate('/requests')}>返回需求列表</Button>
 
       <section className="delivery-hero">
         <div>
@@ -297,10 +255,15 @@ export default function RequestDeliveryPage() {
           </Space>
         </div>
         <Space wrap>
+          {canUpload && <Button className="delivery-upload-shortcut" size="large" icon={<CloudUploadOutlined />}
+            onClick={() => {
+              uploadTarget.current?.focus({ preventScroll: true })
+              uploadTarget.current?.scrollIntoView({ block: 'start' })
+            }}>上传图片</Button>}
           {campusScoped && request.status === 'PUBLISHED' &&
             <Button size="large" type="primary" loading={actioning} onClick={() => void accept()}>接受任务</Button>}
           {campusScoped && request.status === 'ACCEPTED' &&
-            <Button size="large" icon={<SendOutlined />} loading={actioning}
+            <Button size="large" icon={<SendOutlined />} loading={actioning} disabled={uploading}
               onClick={() => void submit()}>提交交付</Button>}
         </Space>
       </section>
@@ -315,7 +278,7 @@ export default function RequestDeliveryPage() {
         </Space>} />}
 
       <Row gutter={[18, 18]} className="delivery-metrics">
-        <Col xs={12} md={8}><Statistic title="当前图片" value={photosState.data.total} suffix="张" /></Col>
+        <Col xs={12} md={8}><Statistic title="当前图片" value={data.status === photoStatus && !error ? data.total : '—'} suffix="张" /></Col>
         <Col xs={12} md={8}><Statistic title="截止日期"
           value={dayjs(request.deadline).isBefore(dayjs()) ? '已截止'
             : dayjs(request.deadline).isSame(dayjs(), 'day') ? '今天' : dayjs(request.deadline).format('M 月 D 日')} /></Col>
@@ -326,17 +289,25 @@ export default function RequestDeliveryPage() {
 
       <Row gutter={[20, 20]}>
         <Col xs={24} xl={canUpload ? 15 : 24}>
-          <Card title="需求图片" extra={<Space wrap>
-            {!!selectedPhotoIds.length && <Typography.Text>已选 {selectedPhotoIds.length} 张</Typography.Text>}
-            {canManagePhotos && <Button icon={<DownloadOutlined />} disabled={!selectedPhotoIds.length}
-              loading={batchWorking || batchProgress.running} onClick={() => void batchDownload()}>批量下载</Button>}
-            {canDelete && <Button danger icon={<DeleteOutlined />} disabled={!selectedPhotoIds.length}
-              loading={batchWorking} onClick={batchDelete}>批量删除</Button>}
-            <Select value={photoStatus} options={photoStatuses} onChange={value => {
-              setPhotoStatus(value); setSelectedPhotoIds([])
-            }} style={{ width: 130 }} />
-          </Space>}>
-            <DataState loading={photosState.loading} error={photosState.error}
+          <Card className="delivery-gallery-card" title={<span ref={galleryHeading} tabIndex={-1}>需求图片</span>}
+            extra={<Select aria-label="图片状态" value={photoStatus} options={photoStatuses}
+              onChange={changeStatus} disabled={batchWorking} style={{ width: 168 }} />}>
+            {canManagePhotos && <div className="delivery-actions">
+              <Button icon={<DownloadOutlined />} disabled={!selectedPhotoIds.length || batchWorking}
+                loading={batchProgress.running} onClick={() => void batchDownload()}>批量下载</Button>
+              {canDelete && <Button danger icon={<DeleteOutlined />} disabled={!selectedPhotoIds.length}
+                loading={batchWorking} onClick={batchDelete}>批量删除</Button>}
+              <Typography.Text role="status">
+                已选 {selectedPhotoIds.length} / 200 张
+                {pageMatches && !loading && !error && selectedElsewhere > 0 && `（其他页 ${selectedElsewhere} 张）`}
+              </Typography.Text>
+              <Button type="link" disabled={!selectedPhotoIds.length || batchWorking}
+                onClick={() => { cancelPhotoClick(); setSelectedPhotoIds([]) }}>清空选择</Button>
+            </div>}
+            <DataState loading={loading || (!error && (!pageMatches || page > lastPage))} error={error}
+              fallback={<div className="delivery-gallery" role="status" aria-label="正在加载需求图片">
+                {Array.from({ length: 6 }, (_, index) => <article key={index} aria-hidden><div /></article>)}
+              </div>}
               empty={!photosState.data.items.length} onRetry={photosState.reload}
               emptyText="暂无此状态的图片"
               emptyHint="新图可在“处理中”查看。">
@@ -375,7 +346,7 @@ export default function RequestDeliveryPage() {
                       else toggleDeliveryPhoto(photo.id, !selectedPhotoIds.includes(photo.id))
                     }}>
                     {canManagePhotos && (photo.status === 'AVAILABLE' || photo.status === 'ARCHIVED') &&
-                      <Checkbox checked={selectedPhotoIds.includes(photo.id)}
+                      <Checkbox aria-label={`勾选图片 ${photo.title || photo.id}`} checked={selectedPhotoIds.includes(photo.id)}
                         disabled={selectedPhotoIds.length >= 200 && !selectedPhotoIds.includes(photo.id)}
                         onClick={event => event.stopPropagation()}
                         onChange={event => toggleDeliveryPhoto(photo.id, event.target.checked)} />}
@@ -386,7 +357,8 @@ export default function RequestDeliveryPage() {
                         onClick={event => { event.stopPropagation(); openPreview(photo) }}
                         onKeyDown={event => event.stopPropagation()} />}
                     {photo.thumbnailUrl
-                      ? <PreviewPhoto preview={canSelectPhoto(photo)
+                      ? <PreviewPhoto loading="lazy" tabIndex={canSelectPhoto(photo) ? -1 : undefined}
+                          preview={canSelectPhoto(photo)
                           ? selectablePreview(previewPhotoId === photo.id, () => setPreviewPhotoId(null))
                           : true}
                           src={photo.thumbnailUrl} alt={photo.title}
@@ -399,81 +371,28 @@ export default function RequestDeliveryPage() {
                       playing={hoverPlayback.playingKey === String(photo.id)} />}
                     {photo.status !== 'AVAILABLE' && <PhotoStatusTag photo={photo} />}
                   </div>
-                  <strong>{photo.title || '未命名图片'}</strong>
+                  <PhotoCardTitle title={photo.title} />
+                  {photo.failureReason && <Typography.Text className="delivery-failure" type="danger">{photo.failureReason}</Typography.Text>}
                   <span>{dayjs(photo.createdAt).format('MM-DD HH:mm')}</span>
                 </article>)}
               </div>
+              <ListPagination page={page} pageSize={pageSize} total={data.total}
+                showTotal={total => `共 ${total} 张`}
+                onChange={(page, pageSize) => {
+                  cancelPhotoClick()
+                  setSelectionAnchor(null)
+                  setPreviewPhotoId(null)
+                  setQuery(turnPage(query, page, pageSize))
+                  galleryHeading.current?.focus({ preventScroll: true })
+                  galleryHeading.current?.scrollIntoView({ block: 'start' })
+                }} />
             </DataState>
           </Card>
         </Col>
 
-        {canUpload && <Col xs={24} xl={9}>
-          <Card className="delivery-upload-card" title={<Space><CloudUploadOutlined />上传交付图片</Space>}
-            extra={<Button type="link" icon={<InboxOutlined />}
-              {...quickButton(() => navigate(`/photos/batch-upload?requestId=${request.id}&projectId=${request.projectId}`))}>
-              上传 ZIP
-            </Button>}>
-            {membersState.error && <Alert showIcon type="warning"
-              title="拍摄者通讯录加载失败"
-              description={membersState.error} />}
-            <Form form={form} layout="vertical" requiredMark={false}
-              initialValues={{ takenAt: dayjs() }}>
-              <Form.Item name="files" valuePropName="fileList" getValueFromEvent={event => event.fileList}
-                rules={[{ required: true, message: '请选择图片' }]}>
-                <Upload.Dragger multiple accept=".jpg,.jpeg,.png,.gif" beforeUpload={async (file, fileList) => {
-                  if (file.size > uploadLimits.PHOTO_IMAGE_MAX_BYTES) {
-                    message.error(`${file.name}：单张图片不得超过 ${describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)}`)
-                    return Upload.LIST_IGNORE
-                  }
-                  // 批量上传共用一个拍摄时间，自动读取取自第一张
-                  if (fileList[0] === file) {
-                    const takenAt = await readTakenAt(file)
-                    if (takenAt) {
-                      form.setFieldsValue({ takenAt })
-                      message.info('已根据第一张照片的 EXIF 自动填入拍摄时间')
-                    } else {
-                      message.warning('未能识别照片拍摄时间，请手动选择')
-                    }
-                  }
-                  return false
-                }}>
-                  <p className="ant-upload-drag-icon"><InboxOutlined /></p>
-                  <p className="ant-upload-text">拖入或选择需求图片</p>
-                  <p className="ant-upload-hint">
-                    支持多张 JPG / PNG / GIF（动图原样保存，不压缩），单张不超过 {describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)}
-                  </p>
-                </Upload.Dragger>
-              </Form.Item>
-              <Form.Item label="拍摄者" name="photographerContactId"
-                extra={publicPhotosOnly
-                  ? '这个选题只收公共照片，拍摄者固定为「公共照片」。'
-                  : `从需求所属校区通讯录选择，通讯录在「通讯录」页维护。${PUBLIC_PHOTO_HINT}`}
-                rules={[{ required: true, message: '请从通讯录选择拍摄者，或选「公共照片」' }]}>
-                <Select showSearch optionFilterProp="label" loading={membersState.loading}
-                  disabled={publicPhotosOnly}
-                  placeholder={membersState.data.length ? '按姓名或学号选择' : '该校区通讯录为空，可选「公共照片」'}
-                  notFoundContent="该校区通讯录中没有可用成员"
-                  options={photographerOptionsFor(membersState.data.map(member => ({
-                    value: member.id, label: `${member.name} · ${member.studentId}`,
-                  })), publicPhotosOnly)} />
-              </Form.Item>
-              <Form.Item label="拍摄时间" name="takenAt" rules={[{ required: true }]}
-                extra="批量上传统一采用该时间，已自动取自第一张照片的 EXIF，可手动调整">
-                <DatePicker showTime style={{ width: '100%' }} />
-              </Form.Item>
-              <Form.Item label="标签" name="tags" rules={tagRules}
-                extra={tagOptions.restricted
-                  ? '这个选题设置了预设标签，只能从中选择，也可以不加标签'
-                  : '这个选题没有预设标签，可以自定义'}>
-                <TagSelect restricted={tagOptions.restricted} presets={tagOptions.tags}
-                  loading={tagOptionsState.loading} />
-              </Form.Item>
-              <Form.Item label="统一说明" name="description"><Input.TextArea rows={2} /></Form.Item>
-              {uploading && <Progress percent={progress} status="active" />}
-              <Button block size="large" type="primary" icon={<CloudUploadOutlined />}
-                loading={uploading} onClick={() => void upload()}>开始上传</Button>
-            </Form>
-          </Card>
+        {canUpload && <Col xs={24} xl={9} ref={uploadTarget} tabIndex={-1} className="delivery-upload-target">
+          <DeliveryUploadCard request={request} actioning={actioning} uploading={uploading} setUploading={setUploading}
+            onFinished={uploadFinished} />
         </Col>}
       </Row>
 
@@ -488,4 +407,192 @@ export default function RequestDeliveryPage() {
     </div>}
     {batchProgress.modal}
   </DataState>
+}
+
+const stageLabels = { preparing: '准备上传', uploading: '正在上传', confirming: '提交处理', checking: '核对处理状态' }
+
+// 直传进度只更新表单，不让整个图片网格跟着每次进度回调重绘。
+function DeliveryUploadCard({ request, actioning, uploading, setUploading, onFinished }: {
+  request: PhotoRequest
+  actioning: boolean
+  uploading: boolean
+  setUploading: (active: boolean) => void
+  onFinished: (complete: boolean) => void
+}) {
+  const navigate = useNavigate()
+  const { message } = App.useApp()
+  const uploadLimits = useUploadLimits()
+  const [form] = Form.useForm<UploadValues>()
+  const files: DeliveryFile[] = Form.useWatch('files', form) ?? []
+  const [progress, setProgress] = useState<DeliveryProgress>()
+  const [lastFailure, setLastFailure] = useState<DeliveryFailure>()
+  const [completed, setCompleted] = useState(0)
+  const failure = files[0]?.uid === lastFailure?.uid ? lastFailure : undefined
+  const active = useRef<AbortController | null>(null)
+  const disabled = uploading || actioning
+  useLayoutEffect(() => () => active.current?.abort(), [])
+  useUploadLeaveGuard(uploading, '图片还没有全部上传。离开后需要重新选择剩余文件，确定离开吗？')
+  const membersState = useLoad(
+    () => api<CampusMember[]>({
+      url: '/campus-members', params: { enabled: true, campusId: request.campusId },
+    }),
+    [] as CampusMember[],
+    [request.campusId],
+  )
+  // 上传者不一定能看选题详情，预设标签单独从需求取，见 GET /requests/{id}/tag-options。
+  const tagOptionsState = useLoad(
+    () => api<TagOptions>({ url: `/requests/${request.id}/tag-options` }),
+    { restricted: false, tags: [] } as TagOptions,
+    [request.id],
+  )
+  const tagOptions = tagOptionsState.data
+  const publicPhotosOnly = !!tagOptions.publicPhotosOnly
+  // 需求所属选题只收公共照片：拍摄者直接选好并锁住（后端同样会拦）。
+  useEffect(() => {
+    if (publicPhotosOnly) form.setFieldValue('photographerContactId', PUBLIC_PHOTOGRAPHER_VALUE)
+  }, [form, publicPhotosOnly])
+
+  const upload = async (values: UploadValues) => {
+    if (active.current || actioning) return
+    active.current = new AbortController()
+    const { signal } = active.current
+    setUploading(true)
+    try {
+      const result = await sendDeliveryFiles(values.files, failure, {
+        signal, progress: setProgress,
+        lookup: id => api<Photo>({ url: `/photos/${id}`, signal }),
+        transfer: async (original, onProgress) => {
+          const file = await prepareImageForUpload(original)
+          const hash = await sha256Hex(file)
+          signal.throwIfAborted()
+          const ticket = await api<{ photoId: string; uploadUrl: string; method: string; contentType: string }>({
+            method: 'POST', url: '/photos/upload-tickets', signal,
+            data: {
+              requestId: request.id,
+              projectId: request.projectId,
+              fileName: file.name,
+              contentType: file.type,
+              size: file.size,
+              sha256: hash,
+              ...photographerPayload(values.photographerContactId),
+              takenAt: values.takenAt.format('YYYY-MM-DDTHH:mm:ss'),
+            },
+          })
+          signal.throwIfAborted()
+          await uploadToObjectStorage(ticket, file, onProgress)
+          return ticket.photoId
+        },
+        complete: (id, file) => api<void>({
+          method: 'POST', url: `/photos/${id}/complete-upload`, signal,
+          data: {
+            title: photoTitleFromFileName(file.name),
+            description: values.description,
+            tags: normalizeTags(values.tags),
+          },
+        }),
+      })
+      if (signal.aborted) return
+      setLastFailure(result.failure)
+      if (result.failure) {
+        setCompleted(completed + result.completed)
+        form.setFieldValue('files', values.files.slice(result.completed))
+      } else {
+        message.success(`${completed + result.completed} 张图片已上传，正在后台处理`)
+        form.resetFields()
+        setCompleted(0)
+        if (publicPhotosOnly) form.setFieldValue('photographerContactId', PUBLIC_PHOTOGRAPHER_VALUE)
+      }
+      onFinished(!result.failure)
+    } catch (error) {
+      if (!signal.aborted) throw error
+    } finally {
+      if (!signal.aborted) {
+        setProgress(undefined)
+        setUploading(false)
+        active.current = null
+      }
+    }
+  }
+
+  return <Card className="delivery-upload-card" title={<Space><CloudUploadOutlined />上传交付图片</Space>}
+    extra={<Button type="link" disabled={disabled} icon={<InboxOutlined />}
+      {...(!disabled && quickButton(() => navigate(`/photos/batch-upload?requestId=${request.id}&projectId=${request.projectId}`)))}>
+      上传 ZIP
+    </Button>}>
+    {membersState.error && <Alert showIcon type="warning"
+      title="拍摄者通讯录加载失败"
+      description={membersState.error} />}
+    <Form form={form} layout="vertical" requiredMark={false} disabled={disabled} onFinish={upload} scrollToFirstError
+      initialValues={{ takenAt: dayjs() }}>
+      <Form.Item name="files" valuePropName="fileList" getValueFromEvent={event => event.fileList}
+        rules={[{ required: true, message: '请选择图片' }]}>
+        <Upload.Dragger multiple accept=".jpg,.jpeg,.png,.gif" beforeUpload={async (file, fileList) => {
+          if (file.size > uploadLimits.PHOTO_IMAGE_MAX_BYTES) {
+            message.error(`${file.name}：单张图片不得超过 ${describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)}`)
+            return Upload.LIST_IGNORE
+          }
+          // 批量上传共用一个拍摄时间，自动读取取自第一张
+          if (fileList[0] === file && !form.getFieldValue('files')?.length) {
+            const takenAt = await readTakenAt(file)
+            if (takenAt) {
+              form.setFieldsValue({ takenAt })
+              message.info('已根据第一张照片的 EXIF 自动填入拍摄时间')
+            } else {
+              message.warning('未能识别照片拍摄时间，请手动选择')
+            }
+          }
+          return false
+        }}>
+          <p className="ant-upload-drag-icon"><InboxOutlined /></p>
+          <p className="ant-upload-text">拖入或选择需求图片</p>
+          <p className="ant-upload-hint">
+            支持多张 JPG / PNG / GIF（动图原样保存，不压缩），单张不超过 {describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)}
+          </p>
+        </Upload.Dragger>
+      </Form.Item>
+      <Form.Item label="拍摄者" name="photographerContactId"
+        extra={publicPhotosOnly
+          ? '这个选题只收公共照片，拍摄者固定为「公共照片」。'
+          : `从需求所属校区通讯录选择，通讯录在「通讯录」页维护。${PUBLIC_PHOTO_HINT}`}
+        rules={[{ required: true, message: '请从通讯录选择拍摄者，或选「公共照片」' }]}>
+        <Select showSearch optionFilterProp="label" loading={membersState.loading}
+          disabled={publicPhotosOnly || disabled || !!failure?.pendingPhotoId}
+          placeholder={membersState.data.length ? '按姓名或学号选择' : '该校区通讯录为空，可选「公共照片」'}
+          notFoundContent="该校区通讯录中没有可用成员"
+          options={photographerOptionsFor(membersState.data.map(member => ({
+            value: member.id, label: `${member.name} · ${member.studentId}`,
+          })), publicPhotosOnly)} />
+      </Form.Item>
+      <Form.Item label="拍摄时间" name="takenAt" rules={[{ required: true }]}
+        extra="批量上传统一采用该时间，已自动取自第一张照片的 EXIF，可手动调整">
+        <DatePicker disabled={disabled || !!failure?.pendingPhotoId} showTime style={{ width: '100%' }} />
+      </Form.Item>
+      <Form.Item label="标签" name="tags" rules={tagRules}
+        extra={tagOptions.restricted
+          ? '这个选题设置了预设标签，只能从中选择，也可以不加标签'
+          : '这个选题没有预设标签，可以自定义'}>
+        <TagSelect restricted={tagOptions.restricted} presets={tagOptions.tags}
+          loading={tagOptionsState.loading} />
+      </Form.Item>
+      <Form.Item label="统一说明" name="description"><Input.TextArea rows={2} /></Form.Item>
+      {progress && <div className="upload-feedback">
+        <div role="status">
+          <strong>{stageLabels[progress.stage]} · {files[progress.index]?.name}</strong>
+          <div>已完成 {completed + progress.index} 张，另有 {files.length - progress.index - 1} 张待上传。请保持页面打开。</div>
+        </div>
+        {progress.stage === 'uploading' && <Progress percent={progress.percent} status="active" />}
+      </div>}
+      {!uploading && failure && <Alert className="upload-feedback" type="error" showIcon
+        title={`${files[0]?.name} · ${failure.reason}`}
+        description={`已完成 ${completed} 张，另有 ${files.length - 1} 张待上传。` +
+          (failure.pendingPhotoId ? '继续时先核对这张图片的处理状态。' : '可移除失败项后继续。') +
+          '已完成的图片不会重复上传。'} />}
+      {!uploading && !failure && completed > 0 && <Alert className="upload-feedback" showIcon
+        title={`已完成 ${completed} 张，还有 ${files.length} 张待上传`} />}
+      <Button block size="large" type="primary" icon={<CloudUploadOutlined />}
+        loading={uploading} htmlType="submit">
+        {uploading ? '正在上传' : failure ? (failure.pendingPhotoId ? '核对并继续' : '重试并继续') : completed ? '继续上传' : '开始上传'}
+      </Button>
+    </Form>
+  </Card>
 }

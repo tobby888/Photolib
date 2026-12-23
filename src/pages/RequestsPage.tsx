@@ -26,6 +26,8 @@ import { REQUEST_ACTION_MIN_WIDTH } from '../tableActionWidths'
 import ListPagination from '../ListPagination'
 import { TABLE_PAGE_SIZES } from '../pagination'
 import { usePagedQuery } from '../usePagedQuery'
+import useRowActions from '../useRowActions'
+import ReasonDialog, { type ReasonPrompt } from '../ReasonDialog'
 
 const statuses = [
   ['DRAFT', '草稿'], ['PUBLISHED', '待接单'], ['ACCEPTED', '执行中'],
@@ -52,6 +54,8 @@ export default function RequestsPage() {
   // 部分校区发布失败时记下已成功的那一批；重试时带回这个批次号，重试成功的校区才会并进同一行。
   const [retryBatch, setRetryBatch] = useState<{ projectId: EntityId; batchId: string } | null>(null)
   const [saving, setSaving] = useState(false)
+  const [reasonPrompt, setReasonPrompt] = useState<ReasonPrompt | null>(null)
+  const { run, buttonProps, pending } = useRowActions()
   const filters = {
     ...pagination,
     status: statuses.find(item => item.value === searchParams.get('status'))?.value ?? '',
@@ -87,7 +91,8 @@ export default function RequestsPage() {
   }
 
   const create = async () => {
-    const values = await form.validateFields()
+    const values = await form.validateFields().catch(() => null)
+    if (!values || saving) return
     if (values.publishMode === 'draft' && values.campusIds.length !== 1) {
       message.warning('保存草稿时只能选择一个校区')
       return
@@ -129,13 +134,18 @@ export default function RequestsPage() {
       await reload()
     } catch (e) { message.error((e as Error).message) } finally { setSaving(false) }
   }
-  const action = async (item: PhotoRequest, type: string) => {
-    try {
-      await api({ method: 'POST', url: `/requests/${item.id}/${type}`, data: type === 'accept' ? undefined : { version: item.version } })
-      message.success(type === 'accept' ? '已接下这项拍摄任务' : type === 'publish' ? '需求已发布' : type === 'submit' ? '需求已提交' : '需求已完成')
-      setDetail(null); await reload()
-    } catch (e) { message.error((e as Error).message) }
+  const finishAction = async (item: PhotoRequest, notice: string) => {
+    setDetail(current => current?.id === item.id ? null : current)
+    message.success(notice)
+    await reload()
   }
+  const action = (item: PhotoRequest, type: 'accept' | 'publish' | 'submit' | 'complete') =>
+    run([item.id], type, async () => {
+      try {
+        await api({ method: 'POST', url: `/requests/${item.id}/${type}`, data: type === 'accept' ? undefined : { version: item.version } })
+        await finishAction(item, type === 'accept' ? '已接下这项拍摄任务' : type === 'publish' ? '需求已发布' : type === 'submit' ? '需求已提交' : '需求已完成')
+      } catch (e) { message.error((e as Error).message) }
+    })
   const deleteRequest = (item: PhotoRequest) => {
     modal.confirm({
       title: '删除图片需求',
@@ -143,78 +153,61 @@ export default function RequestsPage() {
       okText: '删除',
       okButtonProps: { danger: true },
       cancelText: '取消',
-      onOk: async () => {
+      onOk: () => run([item.id], 'delete', async () => {
         try {
           await api({ method: 'DELETE', url: `/requests/${item.id}` })
-          if (detail?.id === item.id) setDetail(null)
-          message.success('需求已删除')
-          await reload()
+          await finishAction(item, '需求已删除')
         } catch (e) {
           message.error((e as Error).message)
           throw e
         }
-      },
+      }),
     })
   }
-  const returnForRevision = (item: PhotoRequest) => {
-    let reason = ''
-    modal.confirm({
-      title: '退回图片需求',
-      content: <Input.TextArea rows={4} maxLength={500} showCount
-        placeholder="请说明需要负责人修改或补充的内容"
-        onChange={event => { reason = event.target.value }} />,
-      okText: '确认退回',
-      cancelText: '取消',
-      onOk: async () => {
-        if (!reason.trim()) throw new Error('请填写退回原因')
-        try {
-          await api({
-            method: 'POST', url: `/requests/${item.id}/return`,
-            data: { reason: reason.trim(), version: item.version },
-          })
-          if (detail?.id === item.id) setDetail(null)
-          message.success('需求已退回，参与负责人将收到通知')
-          await reload()
-        } catch (e) {
-          message.error((e as Error).message)
-          throw e
-        }
-      },
-    })
-  }
-  const closeRequest = (item: PhotoRequest) => {
-    let reason = ''
-    modal.confirm({
-      title: '关闭图片需求',
-      content: <Input.TextArea rows={3} maxLength={500} showCount placeholder="请填写关闭原因"
-        onChange={event => { reason = event.target.value }} />,
-      okText: '确认关闭', okButtonProps: { danger: true }, cancelText: '取消',
-      onOk: async () => {
-        if (!reason.trim()) throw new Error('请填写关闭原因')
-        await api({ method: 'POST', url: `/requests/${item.id}/cancel`,
-          data: { reason: reason.trim(), version: item.version } })
-        setDetail(null); message.success('需求已关闭'); await reload()
-      },
+  const requestReason = (item: PhotoRequest, type: 'return' | 'cancel') => {
+    const closing = type === 'cancel'
+    setReasonPrompt({
+      title: closing ? '关闭图片需求' : '退回图片需求',
+      label: closing ? '关闭原因' : '退回原因',
+      placeholder: closing ? '请填写关闭原因' : '请说明需要负责人修改或补充的内容',
+      okText: closing ? '确认关闭' : '确认退回',
+      danger: closing,
+      onSubmit: reason => run([item.id], type, async () => {
+        await api({ method: 'POST', url: `/requests/${item.id}/${type}`, data: { reason, version: item.version } })
+        await finishAction(item, closing ? '需求已关闭' : '需求已退回，参与负责人将收到通知')
+      }),
     })
   }
   const projectName = (item: PhotoRequest) =>
     options.projects.find(project => project.id === item.projectId)?.title || `项目 #${item.projectId}`
   const actions = (item: PhotoRequest) => <Space wrap={mobile}>
-    {(!campusScoped || item.status !== 'PUBLISHED') && <Button type="text" icon={<EyeOutlined />} onClick={() => navigate(`/requests/${item.id}`)}>
+    {(!campusScoped || item.status !== 'PUBLISHED') && <Button type="text" icon={<EyeOutlined />}
+      disabled={pending.has(item.id)} onClick={() => navigate(`/requests/${item.id}`)}>
       {campusScoped ? '交付图片' : '详情'}
     </Button>}
-    {campusScoped && item.status === 'PUBLISHED' && <Button type="primary" onClick={() => void action(item, 'accept')}>接受任务</Button>}
-    {canCreate && item.status === 'DRAFT' && <Button onClick={() => void action(item, 'publish')}>发布</Button>}
-    {campusScoped && item.status === 'ACCEPTED' && <Button onClick={() => void action(item, 'submit')}>提交</Button>}
+    {campusScoped && item.status === 'PUBLISHED' &&
+      <Button type="primary" className="row-action-plain" {...buttonProps(item.id, 'accept')}
+        onClick={() => void action(item, 'accept')}>接受任务</Button>}
+    {canCreate && item.status === 'DRAFT' &&
+      <Button className="row-action-plain" {...buttonProps(item.id, 'publish')}
+        onClick={() => void action(item, 'publish')}>发布</Button>}
+    {campusScoped && item.status === 'ACCEPTED' &&
+      <Button className="row-action-plain" {...buttonProps(item.id, 'submit')}
+        onClick={() => void action(item, 'submit')}>提交</Button>}
     {canConfirm && item.status === 'SUBMITTED' &&
-      <Button icon={<RollbackOutlined />} onClick={() => returnForRevision(item)}>退回</Button>}
+      <Button icon={<RollbackOutlined />} {...buttonProps(item.id, 'return')}
+        onClick={() => requestReason(item, 'return')}>退回</Button>}
     {canConfirm && item.status === 'SUBMITTED' &&
-      <Button type="primary" onClick={() => void action(item, 'complete')}>确认完成</Button>}
+      <Button type="primary" className="row-action-plain" {...buttonProps(item.id, 'complete')}
+        onClick={() => void action(item, 'complete')}>确认完成</Button>}
     {canClose && !['COMPLETED', 'CANCELLED'].includes(item.status) &&
-      <Button type="text" danger onClick={() => closeRequest(item)}>关闭</Button>}
-    {canDelete && <Button type="text" danger icon={<DeleteOutlined />} onClick={() => deleteRequest(item)}>删除</Button>}
+      <Button type="text" danger className="row-action-plain" {...buttonProps(item.id, 'cancel')}
+        onClick={() => requestReason(item, 'cancel')}>关闭</Button>}
+    {canDelete && <Button type="text" danger icon={<DeleteOutlined />} {...buttonProps(item.id, 'delete')}
+      onClick={() => deleteRequest(item)}>删除</Button>}
   </Space>
   return <>
+    {reasonPrompt && <ReasonDialog prompt={reasonPrompt} onClose={() => setReasonPrompt(null)} />}
     <PageTitle title="图片需求" description={campusScoped ? '接单后可查看详情并交付图片。' : undefined}
       extra={canCreate && <Button type="primary" size="large" icon={<PlusOutlined />} onClick={() => setOpen(true)}>新建需求</Button>} />
     <Card className="filter-card">

@@ -6,13 +6,15 @@ import {
   ArrowLeftOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, FolderAddOutlined, LeftOutlined,
   RightOutlined, StarFilled, StarOutlined,
 } from '@ant-design/icons'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { api, emptyPage, qs } from '../api'
 import { DataState, PageTitle, PhotoStatusTag } from '../components'
 import { useAuth } from '../auth'
 import { useLoad, useRefreshOnResume } from '../hooks'
+import { useAlbumLoader } from '../useAlbumLoader'
+import { collectAlbumPages, forgetSelectedPhoto, photoListKey, photoScope, rememberViewedPhoto } from '../photoBrowse'
 import { hasPermission, isAdministrator } from '../permissions'
 import PhotoMetadataModal from '../PhotoMetadataModal'
 import PhotoAnalysis from '../photoAnalysis/PhotoAnalysis'
@@ -35,11 +37,29 @@ const ProjectPickerTable = lazy(() => import('../ProjectPickerTable'))
 
 /** 详情页连续翻「上一张 / 下一张」时复用同一屏图库列表，避免因路由重挂每翻一张都重拉整页 /photos。 */
 const LIBRARY_PAGE_CACHE_TTL_MS = 60_000
-let cachedLibraryPage: { key: string; at: number; data: PageData<Photo> } | null = null
+let cachedLibraryPage: { key: string; at: number; data: PageData<Pick<Photo, 'id'>> } | null = null
 if (typeof window !== 'undefined') {
   window.addEventListener('preview-generation-succeeded', () => { cachedLibraryPage = null })
 }
 import type { ProjectPhotoNavState } from '../projectPhotoContext'
+
+function AnalysisPlaceholder() {
+  return <Row gutter={[24, 24]} className="photo-detail-layout" aria-busy="true" aria-label="正在加载图片">
+    <Col span={24}>
+      <section className="pa-workbench pa-placeholder">
+        <div className="pa-layout">
+          <div className="pa-visual">
+            <div className="pa-stage" />
+            <div className="pa-sampling"><Skeleton title={false} paragraph={{ rows: 2 }} /></div>
+          </div>
+          <div className="pa-panel"><Skeleton paragraph={{ rows: 7 }} /></div>
+        </div>
+      </section>
+    </Col>
+    <Col xs={24} lg={14}><div className="pa-placeholder"><Skeleton paragraph={{ rows: 3 }} /></div></Col>
+    <Col xs={24} lg={10}><div className="pa-placeholder"><Skeleton paragraph={{ rows: 3 }} /></div></Col>
+  </Row>
+}
 
 function isLinkedToProject(photo: Photo, projectId: EntityId) {
   return photo.relatedProjects?.some(project => String(project.id) === String(projectId))
@@ -68,6 +88,7 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
   // 见 src/projectPhotoContext.ts。
   const projectContext = favoritesOnly ? null : readProjectContext(location.search)
   const navProjectPhotoIds = readProjectNavState(location.state)
+  const listKey = photoListKey(location.state)
   const { message, modal } = App.useApp()
   const { user } = useAuth()
   const canAddToProject = hasPermission(user, 'PROJECT_ADOPT')
@@ -81,6 +102,9 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
   const [projectSaving, setProjectSaving] = useState(false)
   const [selectedProjectId, setSelectedProjectId] = useState<EntityId | null>(null)
   const [projectFilters, setProjectFilters] = useState({ page: 1, keyword: '' })
+  // 路由先于 useLoad 的 effect 切换。此时上一张的错误或空态都不属于新图片。
+  const [requestedId, setRequestedId] = useState(photoId)
+  useEffect(() => { setRequestedId(photoId) }, [photoId])
   const { data: loadedPhoto, setData: setPhoto, loading, error, reload, refresh } = useLoad(
     () => photoId
       ? api<Photo>({ url: `/photos/${photoId}` })
@@ -89,7 +113,8 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
     [photoId],
   )
   useRefreshOnResume(refresh)
-  const photo = loadedPhoto && String(loadedPhoto.id) === photoId ? loadedPhoto : null
+  const photo = requestedId === photoId && !loading && !error && loadedPhoto && String(loadedPhoto.id) === photoId
+    ? loadedPhoto : null
   const technical = useTechnicalInfo(photo)
   // 预览图取不回来多半只是签名过期，先重取一次地址（详见 src/previewRetry.ts）。
   // 大图和直方图共用这一份结果，所以重试一次两处一起恢复。
@@ -122,32 +147,34 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
   const libraryFilters = readPhotoLibraryFilters(new URLSearchParams(location.search))
   const libraryTagKey = JSON.stringify(libraryFilters.tags)
   const libraryPageParams = (page: number) => photoLibraryRequestParams(libraryFilters, { page, favoritesOnly })
-  const libraryPageCacheKey = JSON.stringify(libraryPageParams(libraryFilters.page))
-  const { data: libraryPage } = useLoad(
+  // JSON.stringify(URLSearchParams) 总是 "{}"。用实际查询串隔离页码、收藏与筛选，缓存仅存顺序。
+  const libraryPageCacheKey = `${photoScope(user, libraryRoot)}:${libraryPageParams(libraryFilters.page)}`
+  const { data: loadedPage } = useLoad(
     async () => {
-      if (projectContext) return emptyPage<Photo>()
+      if (projectContext) return null
       if (cachedLibraryPage && cachedLibraryPage.key === libraryPageCacheKey
           && Date.now() - cachedLibraryPage.at < LIBRARY_PAGE_CACHE_TTL_MS) {
-        return cachedLibraryPage.data
+        return cachedLibraryPage
       }
       const pageData = await api<PageData<Photo>>({ url: '/photos', params: libraryPageParams(libraryFilters.page) })
-      cachedLibraryPage = { key: libraryPageCacheKey, at: Date.now(), data: pageData }
-      return pageData
+      const data = { ...pageData, items: pageData.items.map(({ id }) => ({ id })) }
+      cachedLibraryPage = { key: libraryPageCacheKey, at: Date.now(), data }
+      return cachedLibraryPage
     },
-    emptyPage<Photo>(),
+    null,
     [libraryFilters.page, libraryFilters.pageSize, libraryFilters.keyword, libraryFilters.status,
       libraryTagKey, favoritesOnly, projectContext, libraryPageCacheKey],
   )
+  const libraryPage = loadedPage?.key === libraryPageCacheKey ? loadedPage.data : emptyPage<Photo>()
   const photoAsList = useMemo(() => (photo ? [photo] : []), [photo])
   // 选题里的顺序优先用点进来时带的那一份（套过相册筛选）；直链或刷新丢了 state 时，
   // 退回按整个相册的顺序翻——和选题详情页不加筛选时看到的一样。
-  const { data: fallbackProjectPhotoIds } = useLoad(async () => {
+  const { data: fallbackProjectPhotoIds } = useAlbumLoader(async signal => {
     if (!projectContext || navProjectPhotoIds) return null
     const params = { pageSize: 100, projectId: projectContext, includeAllStatuses: true }
-    const first = await api<PageData<Photo>>({ url: '/photos', params: { ...params, page: 1 } })
-    const rest = await Promise.all(Array.from({ length: Math.max(0, first.totalPages - 1) },
-      (_, index) => api<PageData<Photo>>({ url: '/photos', params: { ...params, page: index + 2 } })))
-    return [first, ...rest].flatMap(page => page.items).map(item => String(item.id))
+    const photosAt = (page: number) => api<PageData<Photo>>({ url: '/photos', params: { ...params, page }, signal })
+    const photos = await collectAlbumPages(await photosAt(1), photosAt, signal)
+    return photos.map(item => String(item.id))
   }, null as string[] | null, [projectContext, !!navProjectPhotoIds])
   const projectPhotoIds = navProjectPhotoIds ?? fallbackProjectPhotoIds
   const projectNeighbors = neighborsInList(projectPhotoIds, photoId)
@@ -156,31 +183,48 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
     ? { positioned: projectNeighbors.positioned, previous: projectNeighbors.previous, next: projectNeighbors.next }
     : libraryNeighbors
   const [movingTo, setMovingTo] = useState<'previous' | 'next' | null>(null)
+  const neighborRequest = useRef<AbortController | null>(null)
+  // 跨页取下一张时用户仍能返回。旧请求即使稍后完成，也不能把用户带回详情页。
+  useLayoutEffect(() => {
+    setMovingTo(null)
+    return () => {
+      neighborRequest.current?.abort()
+      neighborRequest.current = null
+    }
+  }, [location.key])
+  const currentIndex = projectContext ? projectPhotoIds?.indexOf(photoId ?? '') ?? -1
+    : libraryPage.items.findIndex(item => item.id === photoId)
   useEffect(() => {
-    // 记下最后看的那张，回到选题时滚到它那里。
-    if (projectContext && photoId) rememberProjectAlbumFocus(projectContext, photoId)
-  }, [projectContext, photoId])
+    if (!photoId) return
+    rememberViewedPhoto(listKey, photoId, currentIndex)
+    if (projectContext) rememberProjectAlbumFocus(`${user?.id}:${projectContext}`, photoId)
+  }, [projectContext, photoId, listKey, currentIndex, user?.id])
   const backToProject = (replace = false) => {
-    if (projectContext) navigate(`/projects/${projectContext}`, { replace })
+    if (projectContext) navigate(`/projects/${projectContext}`, { replace, state: { photoListKey: listKey } })
   }
+  const backToLibrary = (replace = false) => navigate(withPhotoLibrarySearch(libraryRoot, location.search),
+    { replace, state: { photoListKey: listKey } })
 
   const goToNeighbor = async (direction: 'previous' | 'next') => {
     if (projectContext) {
       const targetId = direction === 'previous' ? projectNeighbors.previous : projectNeighbors.next
       if (!targetId) return
-      const state: ProjectPhotoNavState = { projectPhotoIds: projectPhotoIds ?? [] }
+      const state: ProjectPhotoNavState = { projectPhotoIds: projectPhotoIds ?? [], photoListKey: listKey }
       navigate(projectPhotoDetailPath(targetId, projectContext), { state })
       return
     }
     const neighbor = direction === 'previous' ? libraryNeighbors.previous : libraryNeighbors.next
-    if (!neighbor || movingTo) return
+    if (!neighbor || neighborRequest.current) return
+    const controller = new AbortController()
+    neighborRequest.current = controller
     setMovingTo(direction)
     try {
       // 同页内相邻图片的 ID 已经在手上，只有跨页才需要再取一页拿边上那张。
       const targetId = neighbor.id ?? pickEdgePhotoId(
-        await api<PageData<Photo>>({ url: '/photos', params: libraryPageParams(neighbor.page) }),
+        await api<PageData<Photo>>({ url: '/photos', params: libraryPageParams(neighbor.page), signal: controller.signal }),
         direction === 'previous' ? 'last' : 'first',
       )
+      if (controller.signal.aborted) return
       if (targetId === null) {
         message.warning('这个方向上已经没有图片了，可能刚被删除或移出了当前筛选条件。')
         return
@@ -188,11 +232,14 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
       navigate(withPhotoLibrarySearch(
         `${libraryRoot}/${targetId}`,
         `?${writePhotoLibraryFilters({ ...libraryFilters, page: neighbor.page })}`,
-      ))
+      ), { state: { photoListKey: listKey } })
     } catch (reason) {
-      message.error(`切换图片失败：${(reason as Error).message}`)
+      if (!controller.signal.aborted) message.error(`切换图片失败：${(reason as Error).message}`)
     } finally {
-      setMovingTo(null)
+      if (neighborRequest.current === controller) {
+        neighborRequest.current = null
+        setMovingTo(null)
+      }
     }
   }
 
@@ -229,6 +276,10 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
         url: `/photos/${photo.id}/favorite`,
       })
       message.success(nextFavorited ? '已收藏图片' : '已取消收藏')
+      if (favoritesOnly && !nextFavorited) {
+        forgetSelectedPhoto(listKey, photo.id)
+        cachedLibraryPage = null
+      }
     } catch (reason) {
       setPhoto(current => current?.id === photo.id ? { ...current, favorited: photo.favorited } : current)
       message.error(`${nextFavorited ? '收藏' : '取消收藏'}失败：${(reason as Error).message}`)
@@ -248,8 +299,10 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
       async onOk() {
         await api({ method: 'DELETE', url: `/photos/${photo.id}` })
         message.success('图片已删除')
+        forgetSelectedPhoto(listKey, photo.id)
+        cachedLibraryPage = null
         if (projectContext) backToProject(true)
-        else navigate(withPhotoLibrarySearch(libraryRoot, location.search), { replace: true })
+        else backToLibrary(true)
       },
     })
   }
@@ -284,7 +337,7 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
         url: `/projects/${project.id}/photos`,
         data: { photoIds: [photo.id] },
       })
-      setPhoto(current => current ? withProjectLink(current, project) : current)
+      setPhoto(current => current?.id === photo.id ? withProjectLink(current, project) : current)
       closeProjectPicker()
       message.success(`已将图片添加到选题项目“${project.title}”`)
     } catch (reason) {
@@ -300,34 +353,35 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
         {projectContext
           ? <Button icon={<ArrowLeftOutlined />} onClick={() => backToProject()}>返回选题</Button>
           : <Button icon={<ArrowLeftOutlined />}
-              onClick={() => navigate(withPhotoLibrarySearch(libraryRoot, location.search))}>
+              onClick={() => backToLibrary()}>
               {favoritesOnly ? '返回收藏图片' : '返回图片库'}
             </Button>}
-        <Button icon={<LeftOutlined />} disabled={!neighbors.previous} loading={movingTo === 'previous'}
+        <Button icon={<LeftOutlined />} disabled={!neighbors.previous || !!movingTo} loading={movingTo === 'previous'}
           title={neighborTitle('previous')} onClick={() => void goToNeighbor('previous')}>上一张</Button>
-        <Button icon={<RightOutlined />} disabled={!neighbors.next} loading={movingTo === 'next'}
+        <Button icon={<RightOutlined />} disabled={!neighbors.next || !!movingTo} loading={movingTo === 'next'}
           title={neighborTitle('next')} onClick={() => void goToNeighbor('next')}>下一张</Button>
-        {photo && <Button icon={photo.favorited ? <StarFilled /> : <StarOutlined />}
-          loading={favoriteSaving} aria-pressed={photo.favorited}
-          aria-label={photo.favorited ? '取消收藏当前图片' : '收藏当前图片'}
-          title={photo.favorited ? '取消收藏当前图片' : '收藏当前图片'}
+        <Button icon={photo?.favorited ? <StarFilled /> : <StarOutlined />}
+          disabled={!photo} loading={favoriteSaving} aria-pressed={photo?.favorited}
+          aria-label={photo?.favorited ? '取消收藏当前图片' : '收藏当前图片'}
+          title={photo?.favorited ? '取消收藏当前图片' : '收藏当前图片'}
           onClick={event => { event.stopPropagation(); void toggleFavorite() }}>
-          {photo.favorited ? '取消收藏' : '收藏图片'}
-        </Button>}
-        {photo && canAddToProject && <Button icon={<FolderAddOutlined />}
-          disabled={photo.status !== 'AVAILABLE'}
-          title={photo.status === 'AVAILABLE' ? undefined : '仅可用图片可以添加到项目'}
+          {photo?.favorited ? '取消收藏' : '收藏图片'}
+        </Button>
+        {canAddToProject && <Button icon={<FolderAddOutlined />}
+          disabled={photo?.status !== 'AVAILABLE'}
+          title={photo?.status === 'AVAILABLE' ? undefined : '仅可用图片可以添加到项目'}
           {...quickButton(openProjectPicker)}>添加到项目</Button>}
-        {photo && canEditMetadata && <Button icon={<EditOutlined />}
-          disabled={photo.status !== 'AVAILABLE' && photo.status !== 'ARCHIVED'}
-          title={photo.status === 'AVAILABLE' || photo.status === 'ARCHIVED' ? undefined : '图片处理完成后才能修改信息'}
+        {canEditMetadata && <Button icon={<EditOutlined />}
+          disabled={photo?.status !== 'AVAILABLE' && photo?.status !== 'ARCHIVED'}
+          title={photo?.status === 'AVAILABLE' || photo?.status === 'ARCHIVED' ? undefined : '图片处理完成后才能修改信息'}
           {...quickButton(() => setEditingMetadata(true))}>编辑信息</Button>}
-        {photo && canDelete && <Button danger icon={<DeleteOutlined />} onClick={remove}>删除图片</Button>}
-        {photo && canDownload && <Button type="primary" icon={<DownloadOutlined />}
+        {canDelete && <Button disabled={!photo} danger icon={<DeleteOutlined />} onClick={remove}>删除图片</Button>}
+        {canDownload && <Button disabled={!photo} type="primary" icon={<DownloadOutlined />}
           onClick={() => void download()}>下载原图</Button>}
       </>} />
 
-    <DataState loading={loading} error={error} empty={!photo} onRetry={reload}
+    <DataState loading={requestedId !== photoId || loading || (!!photo && !photo.animated && localImage.status === 'loading')}
+      fallback={<AnalysisPlaceholder />} error={error} empty={!photo} onRetry={reload}
       emptyText="找不到这张图片"
       emptyHint="它可能已经被删除，或者不在你有权查看的校区里。">
       {photo && <Row gutter={[24, 24]} className="photo-detail-layout">
@@ -395,7 +449,7 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
     {photo && canEditMetadata && <PhotoMetadataModal key={`${photo.id}:${photo.version}`} photo={photo}
       open={editingMetadata} onClose={() => setEditingMetadata(false)}
       onSaved={saved => {
-        setPhoto(saved)
+        setPhoto(current => current?.id === saved.id ? saved : current)
         setEditingMetadata(false)
       }} />}
 

@@ -1,0 +1,100 @@
+.worklog-batch-result {
+  margin-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+
+.worklog-batch-result summary,
+.worklog-review-item summary {
+  cursor: pointer;
+  padding-block: 6px;
+}
+
+.worklog-batch-result ul {
+  padding-inline-start: 18px;
+  margin: 0;
+}
+
+.worklog-review-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.worklog-review-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-block: 16px;
+  color: var(--v2-ink);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.worklog-review-item + .worklog-review-item {
+  border-top: 1px solid var(--v2-border);
+}
+
+.worklog-review-item header,
+.worklog-review-item header > div,
+.worklog-review-time {
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+}
+
+.worklog-review-item header > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.worklog-review-item .ant-tag {
+  margin-inline-end: 0;
+}
+
+.worklog-review-item .worklog-review-title {
+  margin: 0;
+  max-width: 100%;
+  font: inherit;
+}
+
+.worklog-review-item header > div > span,
+.worklog-review-item time,
+.worklog-review-item details {
+  color: var(--v2-muted);
+}
+
+.worklog-review-item details div {
+  white-space: pre-wrap;
+}
+
+.worklog-review-item > .ant-space {
+  justify-content: end;
+}
+
+@media (max-width: 767px) {
+  .worklog-filter-card .ant-card-body > .ant-space:first-child {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .worklog-filter-card .ant-space-item:first-child,
+  .worklog-filter-card .ant-space-item:has(.compact-date-range) {
+    grid-column: 1 / -1;
+  }
+
+  .worklog-filter-card .ant-space-item > .ant-select {
+    width: 100% !important;
+  }
+
+  .worklog-filter-card .worklog-batch-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .worklog-review-list .ant-btn,
+  .worklog-review-list .ant-checkbox-wrapper {
+    min-height: 40px;
+    align-items: center;
+  }
+}

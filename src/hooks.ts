@@ -1,41 +1,22 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createResumeRefresh } from './previewFreshness'
+import { createLoadRunner } from './loadRunner'
 
 export function useLoad<T>(loader: () => Promise<T>, initial: T, deps: unknown[] = []) {
   const [data, setData] = useState(initial)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const loaderRef = useRef(loader)
-  const requestSequence = useRef(0)
   loaderRef.current = loader
-  // `quiet` 是后台刷新：不亮加载态、失败也不接管画面。用户没有主动要求这次
-  // 请求，把已经渲染好的一屏换成骨架屏或错误页只会让人莫名其妙——息屏期间
-  // 断网就会走到失败分支，而那时原来那一屏仍然是他想看的东西。
-  const run = useCallback(async (quiet: boolean) => {
-    const requestId = ++requestSequence.current
-    if (!quiet) {
-      setLoading(true)
-      setError('')
-    }
-    try {
-      const next = await loaderRef.current()
-      if (requestId !== requestSequence.current) return
-      setData(next)
-      setError('')
-    } catch (reason) {
-      if (requestId === requestSequence.current && !quiet) setError((reason as Error).message)
-    } finally {
-      if (requestId === requestSequence.current && !quiet) setLoading(false)
-    }
-  }, [])
-  const load = useCallback(() => run(false), [run])
-  const refresh = useCallback(() => run(true), [run])
+  const [runner] = useState(() => createLoadRunner(() => loaderRef.current(), {
+    data: setData, loading: setLoading, error: setError,
+  }))
   useEffect(() => {
-    void load()
-    return () => { requestSequence.current += 1 }
+    void runner.reload()
+    return runner.invalidate
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)
-  return { data, setData, loading, error, reload: load, refresh }
+  return { data, setData, loading, error, reload: runner.reload, refresh: runner.refresh }
 }
 
 /**

@@ -8,7 +8,19 @@
   overflow: hidden;
   font-variant-numeric: tabular-nums;
 }
-.pa-layout { display: grid; grid-template-columns: minmax(0, 1fr) clamp(365px, 37%, 495px); }
+.pa-layout {
+  --pa-panel-width: clamp(365px, 37cqw, 495px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--pa-panel-width);
+}
+/* 用默认曝光面板和 3:2 图像 + 取色栏的尺寸一起预留空间，其他宽高比依旧完整展示。 */
+.photo-detail-layout .pa-layout {
+  --pa-image-height: min(70vh, 780px, (100cqw - var(--pa-panel-width)) * 2 / 3);
+  min-height: max(673px, var(--pa-image-height) + 105px);
+}
+.pa-placeholder .pa-sampling { height: 105px; }
+.pa-placeholder .ant-skeleton { animation: pa-show-placeholder .12s ease-out .3s backwards; }
+@keyframes pa-show-placeholder { from { opacity: 0; } }
 .pa-visual { display: flex; flex-direction: column; min-width: 0; }
 .pa-stage {
   --pa-height: min(70vh, 780px);
@@ -265,6 +277,12 @@
 .pa-rows div:last-child:nth-child(odd) { grid-column: 1 / -1; }
 @container (max-width: 790px) {
   .pa-layout { grid-template-columns: minmax(0, 1fr); }
+  .photo-detail-layout .pa-layout { min-height: 0; }
+  .photo-detail-layout .pa-layout:not(.pa-quality) .pa-stage {
+    min-height: clamp(150px, 66.67cqw, 55vh);
+  }
+  .photo-detail-layout .pa-sampling { min-height: 125px; }
+  .photo-detail-layout .pa-panel { min-height: 696px; }
   .pa-stage { --pa-height: 55vh; min-height: 150px; }
   /* 竖屏下让照片与对焦开关相邻，避免看图时还要在取色板和统计值之间来回滚动。 */
   .pa-quality .pa-visual { display: contents; }

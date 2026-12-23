@@ -1,0 +1,89 @@
+.upload-feedback {
+  margin-block-end: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.zip-steps.ant-steps { margin-block-end: 24px; }
+.zip-history summary { cursor: pointer; padding-block: 8px; }
+.zip-history > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block: 6px;
+}
+.zip-failures {
+  max-height: min(36dvh, 260px);
+  overflow: auto;
+  padding-inline-start: 20px;
+  margin-block: 0;
+}
+.delivery-upload-card .ant-upload-list {
+  max-height: min(28dvh, 248px);
+  overflow-y: auto;
+}
+.delivery-gallery-card .ant-card-head-title > span,
+.delivery-upload-target { scroll-margin-top: 104px; }
+@media (min-width: 1200px) {
+  .request-delivery .delivery-upload-shortcut { display: none; }
+}
+.delivery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-block-end: 16px;
+}
+.delivery-actions .ant-typography { font-variant-numeric: tabular-nums; }
+.delivery-gallery .photo-card-title {
+  display: flex;
+  margin: 9px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.delivery-gallery article > span.delivery-failure {
+  color: var(--ant-color-error, #c43a37);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.delivery-gallery article > div > .ant-checkbox-wrapper {
+  display: flex;
+  position: absolute;
+  z-index: 2;
+  top: 9px;
+  left: 9px;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  background: var(--ant-color-bg-container, white);
+  border-radius: 8px;
+}
+.delivery-gallery article > div[aria-pressed="true"] {
+  outline: 3px solid var(--ant-color-primary, #126b56);
+  outline-offset: 1px;
+}
+.delivery-gallery[role="status"] article { padding-bottom: 50px; }
+@media (pointer: coarse) {
+  .delivery-gallery article > div > .ant-checkbox-wrapper,
+  .delivery-gallery article > div > .delivery-view-button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+@media (max-width: 575px) {
+  .delivery-gallery-card .ant-card-head-wrapper,
+  .delivery-upload-card .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    padding-block: 8px;
+    gap: 8px;
+  }
+  .delivery-gallery-card .ant-card-head-title,
+  .delivery-upload-card .ant-card-head-title { flex: 1 0 auto; }
+  .delivery-actions > button:not(.ant-btn-link) { flex: 1; }
+  .delivery-gallery-card .list-pagination { flex-wrap: wrap; }
+}
