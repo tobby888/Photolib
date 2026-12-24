@@ -124,7 +124,7 @@ export default function SiteContentPage() {
           footerLinks: branding.footerLinks || [],
         }}>
         <Form.Item label="登录页主标题" name="loginHeadline"
-          extra="登录页左侧的大标题，支持换行。" rules={[{ max: 120, message: '主标题不能超过 120 个字符' }]}>
+          extra="本地密码登录页左侧的大标题，支持换行。启用统一身份登录时，蝴蝶下方显示品牌标题。" rules={[{ max: 120, message: '主标题不能超过 120 个字符' }]}>
           <Input.TextArea rows={2} showCount maxLength={120}
             placeholder="例如：让每一次快门，都抵达它该去的地方。" />
         </Form.Item>

@@ -1,9 +1,11 @@
-import { Button, Result } from 'antd'
+import { Button } from 'antd'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api, type LoginResult } from '../api'
 import { useAuth } from '../auth'
 import { afterLoginRoute } from '../loginRedirect'
+import AuthShell from '../idp/AuthShell'
+import LoadingMark from '../idp/LoadingMark'
 
 export default function IdpCallbackPage() {
   const { updateSession } = useAuth()
@@ -37,14 +39,16 @@ export default function IdpCallbackPage() {
     })
   }, [code, navigate, state, updateSession])
 
-  if (error) {
-    return <Result
-      status="error"
-      title="统一认证登录未完成"
-      subTitle={error}
-      extra={<Button type="primary" onClick={() => navigate('/login', { replace: true })}>返回登录页</Button>}
-    />
-  }
-
-  return <Result status="info" title="正在验证统一认证中心登录…" subTitle="请稍候，正在同步账号信息。" />
+  return <AuthShell>
+    {error ? <div className="idp-controls">
+      <h1>统一认证登录未完成</h1>
+      <p className="idp-error" role="alert">{error}</p>
+      <Button block size="large" type="primary" onClick={() => navigate('/login', { replace: true })}>
+        返回登录页
+      </Button>
+    </div> : <div className="idp-controls" role="status">
+      <h1>正在验证身份</h1>
+      <p className="idp-progress"><LoadingMark />正在同步账号信息…</p>
+    </div>}
+  </AuthShell>
 }

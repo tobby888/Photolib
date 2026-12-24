@@ -1,6 +1,6 @@
 .desk { --desk-gap: clamp(20px, 2vw, 36px); }
-.desk h1, .desk h2 { margin: 0; font-weight: 650; color: var(--v2-ink); line-height: 1.4; }
-.desk h1 { font-size: 28px; letter-spacing: -.025em; }
+.desk h1, .desk h2 { margin: 0; font-weight: 600; color: var(--v2-ink); line-height: 1.4; }
+.desk h1 { font-size: 26px; letter-spacing: -.025em; }
 .desk h2 { font-size: 18px; }
 .desk a { color: inherit; text-decoration: none; }
 .desk button { border: 0; padding: 0; cursor: pointer; }
@@ -26,7 +26,7 @@
 .desk-cover img, .desk-strip img, .desk-project-art img {
   width: 100%; height: 100%; object-fit: cover; position: absolute; inset: 0;
 }
-.desk-stage .desk-cover { position: absolute; inset: 0; border-radius: 16px; background: #243631; color: white; }
+.desk-stage .desk-cover { position: absolute; inset: 0; border-radius: var(--v2-radius-lg); background: #243631; color: white; }
 .desk-cover::after {
   content: ''; position: absolute; inset: 0;
   background: linear-gradient(0deg, rgb(6 16 18 / 75%), rgb(6 16 18 / 20%) 26%, transparent 54%);
@@ -42,22 +42,25 @@
 .desk .desk-library, .desk-paging button {
   color: white; border-radius: 999px; background: rgba(22, 30, 31, .42);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 28%); backdrop-filter: blur(12px);
-  transition: background-color .2s ease;
+  transition: background-color var(--motion-fast) var(--ease-out);
 }
 .desk .desk-library { position: absolute; left: 22px; top: 22px; padding: 7px 13px; gap: 8px; font-size: 13px; }
 .desk-paging button { display: grid; place-items: center; width: 34px; height: 34px; font-size: 13px; }
 .desk-stage :is(.desk-library, button):hover { background: rgba(10, 18, 18, .76); }
 .desk-strip { display: grid; gap: 9px; grid-template-columns: repeat(8, minmax(0, 1fr)); margin: 0 3px; }
-.desk-strip button { width: 100%; aspect-ratio: 1.38; border-radius: 7px; }
+.desk-strip button { width: 100%; aspect-ratio: 1.38; border-radius: var(--v2-radius); }
 .desk-strip button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--v2-bg), 0 0 0 4px var(--v2-accent); }
-.desk-strip button:hover img { filter: brightness(1.12); }
+.desk-strip button img { transition: filter var(--motion-fast) var(--ease-out); }
+@media (hover: hover) and (pointer: fine) {
+  .desk-strip button:hover img { filter: brightness(1.1); }
+}
 .desk-strip button:focus-visible { outline-offset: 5px; }
 .desk-section-title { margin-bottom: 16px; }
 .desk-section-title h2 span { color: var(--v2-muted); font: 500 14px/1 system-ui; margin-left: 5px; }
 .desk-section-title a { color: var(--v2-muted); font-size: 13px; gap: 6px; }
 .desk-section-title a:hover, .desk-project:hover strong, .desk-event:hover .desk-event-copy strong { color: var(--v2-accent); }
 .desk-schedule, .desk-project, .desk-grid > .desk-empty {
-  background: var(--v2-surface); border-radius: 16px; border: 1px solid var(--v2-border);
+  background: var(--v2-surface); border-radius: var(--v2-radius-lg); border: 1px solid var(--v2-border);
 }
 .desk-schedule { padding: 22px 24px 10px; display: flex; flex-direction: column; }
 .desk-schedule .desk-section-title { margin-bottom: 8px; }
@@ -75,9 +78,9 @@
 .desk-status[data-status="ACCEPTED"]::before { background: #139478; }
 .desk-status[data-status="SUBMITTED"]::before { background: #8b78c8; }
 .desk-projects { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
-.desk-project { gap: 16px; padding: 14px 18px 14px 14px; transition: border-color .18s, box-shadow .18s; }
+.desk-project { gap: 16px; padding: 12px 16px 12px 12px; transition: border-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out); }
 .desk-project:hover { border-color: var(--v2-accent-border); box-shadow: var(--v2-shadow-sm); }
-.desk-project-art { width: clamp(60px, 5.6vw, 96px); aspect-ratio: 1.1; border-radius: 9px; flex: none; }
+.desk-project-art { width: clamp(60px, 5.6vw, 96px); aspect-ratio: 1.1; border-radius: var(--v2-radius); flex: none; }
 .desk-project strong { font-size: 15px; }
 .desk-project > .anticon { margin-left: auto; font-size: 12px; color: var(--v2-faint); }
 .desk-empty { min-height: 200px; display: grid; place-content: center; justify-items: center; gap: 10px; color: var(--v2-muted); flex: 1; }
@@ -104,7 +107,6 @@
   .desk-title .desk-actions { gap: 6px; }
   .desk-title .ant-btn { padding-inline: 11px; height: 35px; font-size: 13px; }
   .desk-stage { aspect-ratio: 1.4; }
-  .desk-stage .desk-cover, .desk-schedule { border-radius: 13px; }
   .desk .desk-library { top: 14px; left: 14px; padding: 6px 10px; font-size: 12px; }
   .desk-caption { left: 16px; bottom: 16px; right: 100px; }
   .desk-caption span { margin-top: 2px; font-size: 12px; }
@@ -112,7 +114,7 @@
   .desk-paging > span { display: none; }
   .desk-viewer { gap: 12px; }
   .desk-strip { gap: 7px; }
-  .desk-strip button { aspect-ratio: 1; border-radius: 5px; }
+  .desk-strip button { aspect-ratio: 1; border-radius: var(--v2-radius-sm); }
   .desk-schedule { padding: 16px 14px 5px; }
   .desk-event { gap: 8px; }
   .desk-event time { width: 34px; }

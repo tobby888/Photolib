@@ -70,6 +70,16 @@ test('登录页文案全部来自后台配置，页面里不再写死任何一�
   assert.doesNotMatch(login, /首次登录后，系统会引导你修改初始密码/)
 })
 
+test('单点登录与回调共用蝴蝶插画，插画下方显示站点品牌标题', async () => {
+  const [login, callback, shell] = await Promise.all([
+    read('pages/LoginPage.tsx'), read('pages/IdpCallbackPage.tsx'), read('idp/AuthShell.tsx'),
+  ])
+  assert.match(login, /if \(idpConfig\?\.enabled\) \{\s*return <AuthShell/)
+  assert.match(callback, /<AuthShell>/)
+  assert.match(shell, /<Butterfly \/>[\s\S]*className="idp-brand-title">\{branding\.title\}/)
+  assert.doesNotMatch(shell, /loginHeadline/)
+})
+
 test('页脚对每个角色都渲染：工作台、未分配权限组的账号和登录页各挂一处', async () => {
   const [app, login, footer] = await Promise.all([
     read('App.tsx'), read('pages/LoginPage.tsx'), read('SiteFooter.tsx'),

@@ -15,6 +15,7 @@ import type { BatchPublishResult, Campus, EntityId, PageData, PhotoRequest, Proj
 import { groupPhotoRequests, selectedRequestFor } from '../requestBatch'
 import type { RequestBatchRow } from '../requestBatch'
 import { RequestBatchCampusCell, RequestBatchStatusCell } from '../RequestBatchCells'
+import RequestSummary from '../RequestSummary'
 import { DataState, PageTitle, StatusTag } from '../components'
 import { ContentFitTable } from '../ContentFitTable'
 import { useLoad } from '../hooks'
@@ -233,18 +234,10 @@ export default function RequestsPage() {
             : '在项目中创建需求并发布到校区。'}>
         {mobile ? batches.map(batch => {
           const item = selectedRequest(batch)
-          return <article key={batch.key} className="request-summary">
-            <div>
-              <strong>{item.title}</strong>
-              <RequestBatchStatusCell batch={batch} selected={item} />
-            </div>
-            <span>{projectName(item)} · {dayjs(item.deadline).format('MM-DD HH:mm')} 截止</span>
-            <div>
-              <RequestBatchCampusCell batch={batch} selected={item} campusName={campusName}
-                onSelect={requestId => selectRequest(batch, requestId)} />
-              {actions(item)}
-            </div>
-          </article>
+          return <RequestSummary key={batch.key} batch={batch} selected={item} campusName={campusName}
+            onSelect={requestId => selectRequest(batch, requestId)} projectName={projectName(item)}>
+            {actions(item)}
+          </RequestSummary>
         }) : <ContentFitTable<RequestBatchRow> rowKey="key" dataSource={batches} pagination={false} columns={[
           { title: '需求', render: (_, batch) => {
             const item = batch.representative

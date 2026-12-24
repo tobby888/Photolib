@@ -1,0 +1,149 @@
+/* 移植自 PhotolibIdp 的 AuthShell。保留相同的底图、灰度叠印、插画比例和移动端断点。 */
+.idp-checking, .idp-page {
+  display: grid;
+  place-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: #faf9f5;
+}
+.idp-page {
+  --idp-ink: #22221f;
+  --idp-muted: #686963;
+  --idp-accent: #53663a;
+  --idp-line: #e8e6df;
+  --idp-serif: Georgia, "Songti SC", "Noto Serif SC", SimSun, serif;
+  color: var(--idp-ink);
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-synthesis: none;
+  position: relative;
+  isolation: isolate;
+  padding: clamp(16px, 4vh, 56px) 4vw;
+}
+.idp-page::before, .idp-illustration::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: url('./autumn.webp') center / cover;
+}
+.idp-sheet {
+  display: grid;
+  grid-template-columns: 48% minmax(0, 1fr);
+  width: min(100%, 1080px);
+  min-height: clamp(596px, min(61vw, 91dvh), 676px);
+  padding: 18px;
+  overflow-wrap: anywhere;
+  background: #fffefc;
+  border-radius: 28px;
+  box-shadow: 0 18px 56px #34271826, 0 2px 6px #3427180d;
+}
+.idp-illustration {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: #f4f5e9;
+}
+.idp-illustration::before {
+  filter: grayscale(1);
+  mix-blend-mode: multiply;
+  opacity: .13;
+}
+.idp-flight-area { position: relative; flex: 1; min-height: 320px; overflow: hidden; }
+.idp-caption { text-align: left; padding: 0 32px 32px; }
+.idp-caption .idp-brand-title {
+  font: 600 clamp(21px, 2vw, 28px)/1.4 var(--idp-serif);
+  letter-spacing: .03em;
+  white-space: pre-line;
+  color: #3e4c2c;
+  margin: 0;
+}
+.idp-caption .ant-typography {
+  margin: 8px 0 0;
+  white-space: pre-line;
+  color: #545947;
+}
+.idp-keywords { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 16px; font-size: 12px; color: var(--idp-accent); }
+.idp-form-area { width: min(342px, 84%); min-width: 0; margin: auto; padding: 36px 0; }
+.idp-controls h1, .idp-controls h2.ant-typography {
+  font: 650 clamp(27px, 2.5vw, 33px)/1.35 var(--idp-serif);
+  letter-spacing: -.025em;
+  color: var(--idp-ink);
+  margin: 0 0 24px;
+}
+.idp-controls .ant-form-item { margin-bottom: 18px; }
+.idp-controls .ant-form .ant-input-affix-wrapper {
+  min-height: 44px;
+  font-size: 16px;
+  border-color: #d6d5cd;
+}
+.idp-controls .ant-form .ant-input-affix-wrapper:focus-within {
+  border-color: var(--idp-accent);
+  box-shadow: 0 0 0 2px #73895042;
+}
+.idp-controls .form-between { margin-bottom: 18px; gap: 8px; flex-wrap: wrap; }
+.idp-controls .form-between .ant-typography { font-size: 12px; }
+.idp-controls .ant-btn { min-height: 44px; white-space: normal; height: auto; }
+.idp-controls .ant-btn:focus-visible { outline: 2px solid var(--idp-accent); outline-offset: 3px; }
+.idp-controls .ant-btn-default {
+  border-color: #d6d5cd;
+  color: var(--idp-ink);
+  background: transparent !important;
+}
+.idp-controls .ant-btn-default:not(:disabled):hover {
+  color: var(--idp-ink) !important;
+  background: #f4f3ee !important;
+  border-color: #b0aea5 !important;
+}
+.idp-controls .ant-btn-primary {
+  border-color: var(--idp-ink);
+  background: linear-gradient(#373832, #22231f) !important;
+  color: white;
+  font-size: 16px;
+  box-shadow: 0 2px 4px #1818111a !important;
+}
+.idp-controls .ant-btn-primary:not(:disabled):hover { background: #141413 !important; border-color: #141413 !important; }
+.idp-start { position: relative; --idp-loader-size: 20px; --idp-loader-color: currentColor; }
+.idp-start-label { display: inline-flex; gap: 10px; align-items: center; }
+.idp-start[aria-busy="true"] .idp-start-label { opacity: 0; }
+.idp-start .idp-loading-mark { position: absolute; }
+.idp-controls form + .idp-start { margin-top: 10px; }
+.idp-controls .register-entry, .idp-form-area .site-footer-links a { color: var(--idp-accent); }
+.idp-controls .register-entry { margin-top: 4px; }
+.idp-controls .register-entry:not(:disabled):hover { color: var(--idp-ink) !important; }
+.idp-controls .ant-divider { margin: 20px 0 16px; border-color: var(--idp-line); color: var(--idp-muted); font-size: 13px; }
+.idp-controls .ant-space-compact .ant-btn { font-size: 14px; padding-inline: 8px; }
+.idp-controls .login-help, .idp-form-area .login-footer.site-footer {
+  font-size: 12px;
+  color: var(--idp-muted) !important;
+  white-space: pre-line;
+}
+.idp-form-area .login-footer.site-footer { padding: 12px 0 0; }
+.idp-error { margin: 0 0 24px; color: #a33d30; }
+.idp-progress { display: flex; align-items: center; gap: 12px; color: var(--idp-muted); margin: 0; --idp-loader-size: 20px; }
+
+@supports (corner-shape: superellipse(1.25)) {
+  .idp-sheet, .idp-illustration { corner-shape: superellipse(1.25); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .idp-page, .idp-controls { animation: idp-reveal 160ms var(--ease-out); }
+}
+@keyframes idp-reveal { from { opacity: 0; } to { opacity: 1; } }
+
+@media (max-width: 760px) {
+  .idp-page { padding: 14px; }
+  .idp-sheet { grid-template-columns: minmax(0, 1fr); width: min(100%, 460px); min-height: 0; padding: 10px; border-radius: 22px; }
+  .idp-illustration { border-radius: 14px; }
+  .idp-flight-area { min-height: clamp(100px, 18svh, 160px); }
+  .idp-caption, .idp-form-area { width: min(100% - 28px, 356px); margin-inline: auto; }
+  .idp-caption { padding: 0 0 16px; }
+  .idp-caption .idp-brand-title { font-size: 19px; }
+  .idp-caption .ant-typography { font-size: 13px; }
+  .idp-keywords { margin-top: 8px; }
+  .idp-form-area { padding: 26px 0 16px; }
+  .idp-controls h1, .idp-controls h2.ant-typography { margin-bottom: 18px; }
+  .idp-controls .ant-form-item { margin-bottom: 15px; }
+}

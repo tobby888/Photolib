@@ -1,4 +1,5 @@
-import { quickButton } from '../quickButton'
+import PageActionMenu from '../PageActionMenu'
+import './photoDetail.css'
 import {
   Alert, App, Button, Card, Col, Descriptions, Image, Input, Modal, Row, Skeleton, Space, Tag, Typography,
 } from 'antd'
@@ -10,7 +11,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { api, emptyPage, qs } from '../api'
-import { DataState, PageTitle, PhotoStatusTag } from '../components'
+import { DataState, PhotoStatusTag } from '../components'
 import { useAuth } from '../auth'
 import { useLoad, useRefreshOnResume } from '../hooks'
 import { useAlbumLoader } from '../useAlbumLoader'
@@ -347,38 +348,37 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
     }
   }
 
+  const backLabel = projectContext ? '返回选题' : favoritesOnly ? '返回收藏图片' : '返回图片库'
+  const favoriteLabel = photo?.favorited ? '取消收藏当前图片' : '收藏当前图片'
   return <>
-    <PageTitle title={photo?.title || '图片详情'}
-      extra={<>
-        {projectContext
-          ? <Button icon={<ArrowLeftOutlined />} onClick={() => backToProject()}>返回选题</Button>
-          : <Button icon={<ArrowLeftOutlined />}
-              onClick={() => backToLibrary()}>
-              {favoritesOnly ? '返回收藏图片' : '返回图片库'}
-            </Button>}
-        <Button icon={<LeftOutlined />} disabled={!neighbors.previous || !!movingTo} loading={movingTo === 'previous'}
-          title={neighborTitle('previous')} onClick={() => void goToNeighbor('previous')}>上一张</Button>
-        <Button icon={<RightOutlined />} disabled={!neighbors.next || !!movingTo} loading={movingTo === 'next'}
-          title={neighborTitle('next')} onClick={() => void goToNeighbor('next')}>下一张</Button>
-        <Button icon={photo?.favorited ? <StarFilled /> : <StarOutlined />}
+    <div className="page-heading photo-heading">
+      <div className="photo-heading-title">
+        <Button type="text" icon={<ArrowLeftOutlined />} aria-label={backLabel} title={backLabel}
+          onClick={() => projectContext ? backToProject() : backToLibrary()} />
+        <Typography.Title level={2}>{photo?.title || '图片详情'}</Typography.Title>
+      </div>
+      <div className="photo-tools" role="group" aria-label="图片操作">
+        <Space.Compact className="photo-paging">
+          <Button icon={<LeftOutlined />} disabled={!neighbors.previous || !!movingTo} loading={movingTo === 'previous'}
+            aria-label="上一张" title={neighborTitle('previous')} onClick={() => void goToNeighbor('previous')} />
+          <Button icon={<RightOutlined />} disabled={!neighbors.next || !!movingTo} loading={movingTo === 'next'}
+            aria-label="下一张" title={neighborTitle('next')} onClick={() => void goToNeighbor('next')} />
+        </Space.Compact>
+        <Button className="photo-star" type="text" icon={photo?.favorited ? <StarFilled /> : <StarOutlined />}
           disabled={!photo} loading={favoriteSaving} aria-pressed={photo?.favorited}
-          aria-label={photo?.favorited ? '取消收藏当前图片' : '收藏当前图片'}
-          title={photo?.favorited ? '取消收藏当前图片' : '收藏当前图片'}
-          onClick={event => { event.stopPropagation(); void toggleFavorite() }}>
-          {photo?.favorited ? '取消收藏' : '收藏图片'}
-        </Button>
-        {canAddToProject && <Button icon={<FolderAddOutlined />}
-          disabled={photo?.status !== 'AVAILABLE'}
-          title={photo?.status === 'AVAILABLE' ? undefined : '仅可用图片可以添加到项目'}
-          {...quickButton(openProjectPicker)}>添加到项目</Button>}
-        {canEditMetadata && <Button icon={<EditOutlined />}
-          disabled={photo?.status !== 'AVAILABLE' && photo?.status !== 'ARCHIVED'}
-          title={photo?.status === 'AVAILABLE' || photo?.status === 'ARCHIVED' ? undefined : '图片处理完成后才能修改信息'}
-          {...quickButton(() => setEditingMetadata(true))}>编辑信息</Button>}
-        {canDelete && <Button disabled={!photo} danger icon={<DeleteOutlined />} onClick={remove}>删除图片</Button>}
+          aria-label={favoriteLabel} title={favoriteLabel} onClick={() => void toggleFavorite()} />
+        <PageActionMenu ariaLabel="更多图片操作" items={[
+          canAddToProject && { label: '添加到项目', icon: <FolderAddOutlined />, quick: true,
+            disabled: photo?.status !== 'AVAILABLE', reason: '仅可用图片可以添加到项目', onClick: openProjectPicker },
+          canEditMetadata && { label: '编辑信息', icon: <EditOutlined />, quick: true,
+            disabled: photo?.status !== 'AVAILABLE' && photo?.status !== 'ARCHIVED',
+            reason: '图片处理完成后才能修改信息', onClick: () => setEditingMetadata(true) },
+          canDelete && { label: '删除图片', icon: <DeleteOutlined />, disabled: !photo, danger: true, onClick: remove },
+        ]} />
         {canDownload && <Button disabled={!photo} type="primary" icon={<DownloadOutlined />}
           onClick={() => void download()}>下载原图</Button>}
-      </>} />
+      </div>
+    </div>
 
     <DataState loading={requestedId !== photoId || loading || (!!photo && !photo.animated && localImage.status === 'loading')}
       fallback={<AnalysisPlaceholder />} error={error} empty={!photo} onRetry={reload}

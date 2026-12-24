@@ -1,0 +1,111 @@
+@media (max-width: 767px) {
+  .project-detail-hero > .ant-btn { margin-bottom: 0; }
+  .project-detail-hero .project-detail-heading { gap: 12px; align-items: stretch; }
+  .project-detail-heading h1.ant-typography {
+    margin-block: 4px 0;
+    font-size: 22px;
+    line-height: 1.35;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+  .project-actions .ant-btn { height: 38px; padding-inline: 10px; font-size: 13px; }
+  .project-jumps {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px;
+    margin-inline: -4px;
+    color: var(--v2-muted);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  .project-jumps > * {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 44px;
+    padding: 0 4px;
+  }
+  .project-jumps button {
+    border: 0;
+    background: none;
+    font: inherit;
+    color: var(--v2-accent);
+    cursor: pointer;
+  }
+  .project-jumps strong { font-size: 16px; }
+  .project-jumps .anticon, .project-info summary > .anticon { font-size: 11px; }
+  .project-info {
+    border-top: 1px solid var(--v2-border);
+    margin-bottom: 12px;
+    overflow-wrap: anywhere;
+  }
+  .project-info summary {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--v2-ink-2);
+    white-space: nowrap;
+    list-style: none;
+  }
+  .project-info summary::-webkit-details-marker { display: none; }
+  .project-info summary > span:not(.anticon) {
+    min-width: 0;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    color: var(--v2-muted);
+  }
+  .project-info summary > .anticon {
+    margin-left: auto;
+    transition: transform var(--motion-fast) var(--ease-in-out);
+  }
+  .project-info[open] summary > .anticon { transform: rotate(180deg); }
+  .project-jumps button:active, .project-info summary:active { color: var(--v2-accent-hover); }
+  .project-jumps button:focus-visible, .project-info summary:focus-visible {
+    outline: 2px solid var(--v2-accent);
+    outline-offset: 2px;
+  }
+  .project-info > p { color: var(--v2-muted); font-size: 13px; }
+  .project-info .project-preset-tags .ant-tag, .project-filter-options .ant-tag {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .project-info .creator-card { margin-top: 16px; }
+  /* 固定顶栏下留出一行间距，需求与相册跳转共用。 */
+  .project-requests, .project-photo-gallery { scroll-margin-top: 76px; }
+  .project-requests { margin-bottom: 16px; }
+  .project-requests > .ant-card-body { padding: 0; }
+  .project-empty-requests { padding: 16px; color: var(--v2-muted); font-size: 13px; }
+  .project-requests > .ant-card-head, .project-photo-gallery > .ant-card-head { padding-inline: 16px; }
+  .project-photo-gallery > .ant-card-body { padding: 16px; }
+  .project-filters-compact {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    border: none;
+    padding: 0;
+    margin-bottom: 16px;
+  }
+  .project-filters-compact > .ant-btn-link { grid-column: 1 / -1; justify-self: end; padding: 0; }
+  .project-filter-options:not([hidden]) {
+    display: grid;
+    gap: 8px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-column: 1 / -1;
+  }
+  .project-filters-compact .ant-select { min-width: 0; width: 100%; }
+  .project-filter-options .ant-space-item { min-width: 0; max-width: 100%; }
+}
+
+@media (max-width: 767px) and (prefers-reduced-motion: no-preference) {
+  .project-info[open] > :not(summary), .project-filter-options:not([hidden]) {
+    animation: project-reveal var(--motion-base) var(--ease-out);
+  }
+}
+@keyframes project-reveal {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}

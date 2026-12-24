@@ -1,5 +1,48 @@
+.worklog-results {
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+}
+
+.worklog-results > .ant-card-body {
+  padding: 0;
+}
+
+.worklog-results .ant-table-wrapper .ant-table {
+  border: 0;
+}
+
+.worklog-results .ant-table-wrapper :is(.ant-table-thead, .ant-table-tbody) > tr > .ant-table-cell {
+  padding-inline: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.worklog-results .ant-table-wrapper .ant-table-tbody > tr > td {
+  padding-block: 12px;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+.worklog-results .worklog-member,
+.worklog-results .worklog-topic,
+.worklog-results .worklog-note {
+  overflow-wrap: anywhere;
+}
+
+.worklog-results .worklog-member { max-width: 88px; }
+.worklog-results .worklog-student-id { white-space: normal; color: var(--v2-muted); }
+/* 多出的宽度分给标题与说明。长文本只在列内换行，不参与表格的固有宽度计算。 */
+.worklog-results .worklog-topic, .worklog-results .worklog-note { container-type: inline-size; }
+.worklog-results .worklog-note { color: var(--v2-muted); }
+.worklog-results .ant-tag { margin-inline-end: 0; }
+.worklog-results .ant-pagination { padding: 0 16px 16px; }
+.worklog-results .ant-empty, .worklog-results .ant-skeleton { padding: 20px; }
+.worklog-results .ant-alert { margin: 16px; }
+
+.worklog-row-actions .ant-btn-icon-only {
+  width: 40px;
+  color: var(--v2-ink-2);
+}
+
 .worklog-batch-result {
-  margin-bottom: 16px;
   overflow-wrap: anywhere;
 }
 
@@ -17,6 +60,7 @@
 .worklog-review-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  padding: 4px 16px 0;
 }
 
 .worklog-review-item {
@@ -38,7 +82,7 @@
 .worklog-review-time {
   display: flex;
   align-items: center;
-  gap: 4px 10px;
+  gap: 4px 12px;
   flex-wrap: wrap;
 }
 
@@ -47,13 +91,10 @@
   min-width: 0;
 }
 
-.worklog-review-item .ant-tag {
-  margin-inline-end: 0;
-}
-
-.worklog-review-item .worklog-review-title {
+.worklog-results .worklog-review-title {
   margin: 0;
   max-width: 100%;
+  overflow-wrap: anywhere;
   font: inherit;
 }
 
@@ -67,8 +108,31 @@
   white-space: pre-wrap;
 }
 
-.worklog-review-item > .ant-space {
+.worklog-review-item > .worklog-row-actions {
   justify-content: end;
+}
+
+.worklog-review-list .ant-btn,
+.worklog-review-list .ant-checkbox-wrapper {
+  min-height: 40px;
+  align-items: center;
+}
+
+/* 平板上保留三行信息，操作在右侧；手机上按钮顺延到时长下面。 */
+@container (min-width: 600px) {
+  .worklog-review-item {
+    /* 给批准、退回、更多留同样的宽度，各行的状态能纵向对齐。 */
+    grid-template-columns: minmax(0, 1fr) minmax(220px, max-content);
+    gap: 4px 24px;
+  }
+
+  .worklog-review-item > * { grid-column: 1; }
+  .worklog-review-item > details { grid-column: 1 / -1; }
+  .worklog-review-item > .worklog-row-actions {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    align-self: center;
+  }
 }
 
 @media (max-width: 767px) {
@@ -90,11 +154,5 @@
   .worklog-filter-card .worklog-batch-actions {
     width: 100%;
     justify-content: space-between;
-  }
-
-  .worklog-review-list .ant-btn,
-  .worklog-review-list .ant-checkbox-wrapper {
-    min-height: 40px;
-    align-items: center;
   }
 }

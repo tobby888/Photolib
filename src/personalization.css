@@ -10,11 +10,9 @@
 .topbar .quick-trigger { color: var(--v2-ink-2); font-size: 18px; }
 .topbar .quick-trigger:hover { background: var(--v2-accent-soft); color: var(--v2-accent); }
 .personal-panel .ant-modal-container {
-  border-radius: 22px;
-  border: 1px solid white;
-  background: rgb(252 253 253 / 96%);
-  box-shadow: 0 16px 60px #10282829;
-  backdrop-filter: blur(24px);
+  border-radius: var(--v2-radius-dialog);
+  background: var(--v2-surface);
+  box-shadow: var(--v2-shadow-lg);
 }
 .personal-panel .ant-modal-header { background: transparent; }
 .personal-panel .ant-modal-title { font-size: 20px; }
@@ -34,7 +32,7 @@
 .quick-row > button:first-child .anticon, .quick-row > button:first-child:hover strong { color: var(--v2-accent); }
 .quick-row strong, .search-destinations strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 550; }
 .quick-row small, .search-destinations small { margin-left: auto; color: var(--v2-muted); flex: none; }
-.quick-empty { border: 1px dashed var(--v2-border-strong); min-height: 110px; display: grid; place-content: center; text-align: center; gap: 9px; border-radius: 14px; color: var(--v2-muted); }
+.quick-empty { border: 1px dashed var(--v2-border-strong); min-height: 110px; display: grid; place-content: center; text-align: center; gap: 8px; border-radius: var(--v2-radius-lg); color: var(--v2-muted); }
 .quick-empty .anticon { display: block; font-size: 18px; color: var(--v2-accent); }
 .quick-located { animation: quick-highlight 4.5s both; }
 @keyframes quick-highlight {
@@ -45,7 +43,7 @@
   justify-content: space-between;
   background: radial-gradient(ellipse at 90% 120%, #ffffff40, transparent 65%),
     linear-gradient(125deg, var(--v2-accent-hover), var(--v2-accent));
-  border-radius: 14px; color: white; padding: 22px;
+  border-radius: var(--v2-radius-lg); color: white; padding: 20px;
 }
 .theme-sample span { border-radius: 20px; background: #ffffff25; border: 1px solid #ffffff60; padding: 6px 12px; font-size: 12px; }
 .theme-sample span { flex: none; }
@@ -63,26 +61,6 @@
 .search-modes button.search-settings { margin-left: auto; font-size: 16px; padding-inline: 7px; }
 .search-modes button small { font-size: 11px; font-variant-numeric: tabular-nums; }
 .search-fields { color: var(--v2-muted); font-size: 12px; margin: -4px 16px 12px; }
-/* 让玻璃层仍能采到环境光。滑动指示器只用渐变和阴影。 */
-[data-personal-color] .app-shell .app-shell-ambient {
-  background:
-    radial-gradient(510px 430px at 6% 6%, color-mix(in srgb, var(--theme-light) 26%, transparent), transparent 76%),
-    radial-gradient(380px 410px at 12% 62%, color-mix(in srgb, var(--v2-accent) 13%, transparent), transparent 75%),
-    radial-gradient(690px 360px at 83% -50px, color-mix(in srgb, var(--theme-light) 15%, transparent), transparent 76%),
-    color-mix(in srgb, var(--theme-light) 2%, #f8f9fb);
-}
-[data-personal-color] .side-nav-glass-indicator-light {
-  background: linear-gradient(130deg, var(--v2-ring), #ffffffca, var(--v2-ring));
-  box-shadow: inset 0 1px 0 white, 0 5px 14px var(--v2-ring);
-}
-[data-personal-color] .side-nav-glass-indicator-dark {
-  background: linear-gradient(125deg, var(--v2-accent), color-mix(in srgb, var(--v2-accent) 55%, #ffffff30));
-  box-shadow: inset 0 1px 0 #ffffff70, 0 3px 16px var(--v2-ring);
-}
-[data-personal-color] .admin-shell .admin-side-nav[data-liquidgl-active="true"]::before,
-[data-personal-color] .admin-shell .admin-side-nav .liquid-glass-backdrop {
-  background: linear-gradient(155deg, color-mix(in srgb, var(--v2-accent) 40%, #142338da), #182331cd);
-}
 [data-personal-color] .admin-side-nav .brand-mark:has(> svg) { color: var(--v2-accent-border); }
 [data-personal-color] .admin-dashboard .dashboard-widget-type-stat[data-metric="users.total"] {
   background: repeating-radial-gradient(circle at 105% 150%, transparent 0 12px, #ffffff10 13px 14px),

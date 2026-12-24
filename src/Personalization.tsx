@@ -10,7 +10,7 @@ import { searchCatalog, type Destination } from './searchCatalog'
 import { applyShortcuts, defaultColor, isColor, makeShortcut, palette, resolveShortcut,
   shortcutId, shortcutPage, type Catalog, type Shortcut } from './quickAccess'
 import { AccessContext, useQuickAccess } from './useQuickAccess'
-import { buttonHandler } from './quickButton'
+import { buttonCommands, type PageCommand } from './quickButton'
 import './personalization.css'
 
 type Settings = 'shortcuts' | 'theme'
@@ -28,16 +28,17 @@ function loadPreferences(key: string): Preferences {
 
 // 只提取当前业务页中可见、命名唯一的按钮。列表行、弹窗和搜索建议里的操作依赖临时上下文。
 function pageButtons(registeredOnly = false) {
-  const buttons = new Map<string, HTMLButtonElement>()
+  const buttons = new Map<string, PageCommand & { node: HTMLButtonElement }>()
   const duplicates = new Set<string>()
   for (const node of document.querySelectorAll<HTMLButtonElement>('.route-stage button')) {
-    if (registeredOnly && !buttonHandler(node)) continue
-    if (node.disabled || node.closest('tr, [role="dialog"], [hidden], .ant-tabs-tabpane-hidden, .library-search, .ant-pagination, .ant-list-item, .message-list-item, .photo-card, .photo-selection-dock, .desk-strip, .project-card')
+    if (node.disabled || node.closest('tr, [role="dialog"], [hidden], .ant-tabs-tabpane-hidden, .library-search, .ant-pagination, .ant-list-item, .worklog-review-item, .message-list-item, .photo-card, .photo-selection-dock, .desk-strip, .project-card')
       || !node.getClientRects().length || getComputedStyle(node).visibility !== 'visible') continue
-    const label = (node.ariaLabel || node.innerText || node.title).replace(/\s+/g, ' ').trim()
-    if (!label || label.length > 64) continue
-    if (buttons.has(label)) duplicates.add(label)
-    buttons.set(label, node)
+    for (const command of buttonCommands(node, registeredOnly)) {
+      const label = command.label.replace(/\s+/g, ' ').trim()
+      if (!label || label.length > 64) continue
+      if (buttons.has(label)) duplicates.add(label)
+      buttons.set(label, { ...command, node })
+    }
   }
   for (const name of duplicates) buttons.delete(name)
   return buttons
@@ -62,16 +63,19 @@ function useLocateButton() {
     }
     const locate = () => {
       if (finished) return
-      const button = pageButtons().get(target.label)
-      if (!button) return
+      const command = pageButtons().get(target.label)
+      if (!command) return
       stop()
       setTarget(undefined)
-      const open = buttonHandler(button)
+      const { open, reveal, node: button } = command
       if (target.open && open) return open()
       button.focus({ preventScroll: true })
       button.scrollIntoView({ block: 'center', inline: 'nearest' })
-      button.classList.add('quick-located')
-      button.addEventListener('animationend', () => button.classList.remove('quick-located'), { once: true })
+      if (reveal) reveal()
+      else {
+        button.classList.add('quick-located')
+        button.addEventListener('animationend', () => button.classList.remove('quick-located'), { once: true })
+      }
       message.info('已定位「' + target.label + '」，请手动操作')
     }
     const observer = new MutationObserver(locate)
@@ -143,11 +147,11 @@ export function Personalization({ storageKey, children }: { storageKey: string; 
   function pageActions(registeredOnly = false) {
     const page = shortcutPage(location.pathname + location.search, base, user)
     if (!page) return []
-    return [...pageButtons(registeredOnly)].map(([button, node]) => {
+    return [...pageButtons(registeredOnly)].map(([button, command]) => {
       const action = base.commands.find(item => (item.key.split('?')[0] === location.pathname
         || location.pathname === '/' || (location.pathname === '/photos' && item.key === '/photos/batch-upload'))
         && (item.label === button || (item.dialog === 'refreshDashboard' && button === '刷新')))
-      const openButton = !!buttonHandler(node)
+      const openButton = !!command.open
       return action ?? { key: page.key, label: button, button, openButton, group: openButton ? '本页指令' : '定位按钮' }
     })
   }

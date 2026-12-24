@@ -7,12 +7,10 @@ import {
 } from './sideNavGlide'
 
 export interface SlidingNavStageProps {
-  /** 当前选中菜单项的 key；变化时触发液态玻璃胶囊平滑滑动。 */
+  /** 当前选中菜单项的 key；变化时触发选中背景平滑滑动。 */
   activeKey: string
   /** 侧栏折叠状态；切换时重新测量尺寸并平滑对齐。 */
   collapsed: boolean
-  /** 管理员深色侧栏使用深色光学胶囊主题。 */
-  variant?: 'light' | 'dark'
   children: ReactNode
 }
 
@@ -30,24 +28,14 @@ function measureSelectedItem(stage: HTMLElement): NavIndicatorRect | null {
   }
 }
 
-/**
- * 苹果 Liquid Glass 风格的侧栏滑动选中胶囊容器。
- *
- * 采用真物理二阶阻尼弹簧（240Hz 子步积分）与瞬时速度耦合液滴形变：
- * - 单条连续物理轨迹，无分段贝塞尔曲线的速度断层；
- * - 连续快速点击时保留实时位置与动量无缝转向；
- * - 首帧 dt 保护，避免路由页面挂载耗时造成胶囊跳帧；
- * - 动画期间仅更新 GPU 合成属性 `transform` 与高光层 `opacity`，静止后立刻停掉 rAF。
- */
+// 工作台与管理页共用一个可打断的滑动选中背景。
 export default function SlidingNavStage({
   activeKey,
   collapsed,
-  variant = 'light',
   children,
 }: SlidingNavStageProps) {
   const stageRef = useRef<HTMLDivElement>(null)
   const pillRef = useRef<HTMLDivElement>(null)
-  const sheenRef = useRef<HTMLSpanElement>(null)
   const springYRef = useRef<SpringAxisState | null>(null)
   const targetRef = useRef<NavIndicatorRect | null>(null)
   const rafRef = useRef<number | null>(null)
@@ -67,12 +55,9 @@ export default function SlidingNavStage({
     }
 
     const paintFrame = (y: number, velocity: number) => {
-      const { y: roundedY, scaleX, scaleY, sheenOpacity } = computeLiquidPillTransform(y, velocity)
+      const { y: roundedY, scaleX, scaleY } = computeLiquidPillTransform(y, velocity)
       pill.style.transform = `translate3d(0, ${roundedY}px, 0) scale3d(${scaleX}, ${scaleY}, 1)`
       pill.style.opacity = '1'
-      if (sheenRef.current) {
-        sheenRef.current.style.opacity = String(sheenOpacity)
-      }
       stage.setAttribute('data-sliding-indicator', 'ready')
     }
 
@@ -190,14 +175,8 @@ export default function SlidingNavStage({
   }, [])
 
   return (
-    <div ref={stageRef} className={`side-nav-menu-stage side-nav-menu-stage-${variant}`}>
-      <div
-        ref={pillRef}
-        aria-hidden="true"
-        className={`side-nav-glass-indicator side-nav-glass-indicator-${variant}`}
-      >
-        <span ref={sheenRef} className="side-nav-glass-sheen" />
-      </div>
+    <div ref={stageRef} className="side-nav-menu-stage">
+      <div ref={pillRef} aria-hidden="true" className="side-nav-indicator" />
       {children}
     </div>
   )

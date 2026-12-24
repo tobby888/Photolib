@@ -1,0 +1,12 @@
+.request-summary { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.request-summary time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.request-summary-description {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+/* 多校区状态汇总在表格中保持单行，在手机摘要中允许换行。 */
+.request-summary > div:first-child .ant-typography { white-space: normal !important; }
+.request-summary > div .ant-select { max-width: 100%; }
+.request-summary > div:last-child > .ant-btn { margin-left: auto; }

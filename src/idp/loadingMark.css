@@ -1,0 +1,56 @@
+/* UI Ball LDRS 1.1.9 – Quantum (MIT, see /assets/ldrs-LICENSE.txt).
+   Bundle the CSS locally because our CSP disallows inline shadow styles. */
+.idp-loading-mark {
+  --size: var(--idp-loader-size, 45px);
+  --speed: 1.4s;
+  color: var(--idp-loader-color, #c65e39);
+  position: relative;
+  display: inline-block;
+  pointer-events: none;
+  flex: none;
+  width: var(--size);
+  height: var(--size);
+  animation: idp-rotate calc(var(--speed) * 4) linear infinite;
+}
+.idp-loading-mark i {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.idp-loading-mark i:nth-child(1)  { --delay: 0;   transform: rotate(8deg); }
+.idp-loading-mark i:nth-child(2)  { --delay: -.4; transform: rotate(36deg); }
+.idp-loading-mark i:nth-child(3)  { --delay: -.9; transform: rotate(72deg); }
+.idp-loading-mark i:nth-child(4)  { --delay: -.5; transform: rotate(90deg); }
+.idp-loading-mark i:nth-child(5)  { --delay: -.3; transform: rotate(144deg); }
+.idp-loading-mark i:nth-child(6)  { --delay: -.2; transform: rotate(180deg); }
+.idp-loading-mark i:nth-child(7)  { --delay: -.6; transform: rotate(216deg); }
+.idp-loading-mark i:nth-child(8)  { --delay: -.7; transform: rotate(252deg); }
+.idp-loading-mark i:nth-child(9)  { --delay: -.1; transform: rotate(300deg); }
+.idp-loading-mark i:nth-child(10) { --delay: -.8; transform: rotate(324deg); }
+.idp-loading-mark i:nth-child(11) { --delay: -1.2; transform: rotate(335deg); }
+.idp-loading-mark i:nth-child(12) { --delay: -.5; transform: rotate(290deg); }
+.idp-loading-mark i:nth-child(13) { --delay: -.2; transform: rotate(240deg); }
+.idp-loading-mark i::before {
+  content: "";
+  position: absolute;
+  width: 17.5%;
+  height: 17.5%;
+  border-radius: 50%;
+  background: currentColor;
+  animation: idp-orbit var(--speed) linear calc(var(--delay) * var(--speed)) infinite;
+}
+
+@keyframes idp-rotate {
+  to { transform: rotate(1turn); }
+}
+/* The intermediate 5% stops in the original are linear interpolations. */
+@keyframes idp-orbit {
+  0%, 100% { transform: translateX(calc(var(--size) * .5)) scale(.73684); opacity: .65; }
+  25% { transform: translateX(0) scale(.47368); opacity: .3; }
+  50% { transform: translateX(calc(var(--size) * -.5)) scale(.73684); opacity: .65; }
+  75% { transform: translateX(0) scale(1); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .idp-loading-mark, .idp-loading-mark i::before { animation-play-state: paused; }
+}

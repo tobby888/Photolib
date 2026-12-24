@@ -64,21 +64,21 @@ test('单帧卡顿 250ms 会被 dt 上限夹住，避免路由挂载首帧把胶
 
 test('瞬时速度耦合形变：静止精确还原 (1, 1)，高速平滑拉伸并受上限约束', () => {
   const rest = computeLiquidPillTransform(120, 0)
-  assert.deepEqual(rest, { y: 120, scaleX: 1, scaleY: 1, sheenOpacity: 0 })
+  assert.deepEqual(rest, { y: 120, scaleX: 1, scaleY: 1 })
 
   const fast = computeLiquidPillTransform(120, 1800)
   assert.ok(fast.scaleY > 1.08 && fast.scaleY <= 1.14)
   assert.ok(fast.scaleX < 1 && fast.scaleX >= 0.958)
-  assert.ok(fast.sheenOpacity > 0.5 && fast.sheenOpacity <= 0.85)
 })
 
-test('主工作台和管理员侧栏均接入 SlidingNavStage，且滑动胶囊不在 WebGL 上叠 backdrop-filter', () => {
+test('主工作台和管理员侧栏均接入 SlidingNavStage，选中背景只使用主题色', () => {
   assert.match(readFileSync(appSource, 'utf8'), /<SlidingNavStage\b/)
   assert.match(readFileSync(adminShellSource, 'utf8'), /<SlidingNavStage\b/)
   const css = readFileSync(themeCssSource, 'utf8')
   const indicatorBlock = css.slice(
-    css.indexOf('.side-nav-glass-indicator {'),
+    css.indexOf('.side-nav-indicator {'),
     css.indexOf('.side-nav .ant-menu {'),
   )
-  assert.doesNotMatch(indicatorBlock, /backdrop-filter:/, '滑动胶囊位于 liquidGL WebGL 画布上方，不得叠加 backdrop-filter 导致掉帧')
+  assert.match(indicatorBlock, /background: var\(--v2-accent-soft\)/)
+  assert.doesNotMatch(indicatorBlock, /backdrop-filter:|box-shadow:|gradient\(/)
 })

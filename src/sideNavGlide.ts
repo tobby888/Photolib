@@ -25,8 +25,6 @@ export interface LiquidPillTransform {
   y: number
   scaleX: number
   scaleY: number
-  /** 速度驱动的掠光强度 [0, 1]，只驱动合成层 opacity，零重绘。 */
-  sheenOpacity: number
 }
 
 /**
@@ -87,7 +85,7 @@ export function stepNavSpring(
 }
 
 /**
- * 根据弹簧瞬时速度计算液态玻璃胶囊的连续形变：
+ * 根据弹簧瞬时速度计算导航选中背景的连续形变：
  * 使用 C∞ 平滑的 tanh 曲线，速度为 0（起点、过冲折返点、终点）时自然回到 (1, 1)，
  * 彻底消除分段关键帧带来的“顿挫/变速断层”。
  */
@@ -95,11 +93,9 @@ export function computeLiquidPillTransform(positionY: number, velocityY: number)
   const intensity = Math.tanh(Math.abs(velocityY) / 1700)
   const scaleY = Number((1 + intensity * 0.14).toFixed(4))
   const scaleX = Number((1 - intensity * 0.042).toFixed(4))
-  const sheenOpacity = Number((intensity * 0.85).toFixed(3))
   return {
     y: Number(positionY.toFixed(2)),
     scaleX,
     scaleY,
-    sheenOpacity,
   }
 }

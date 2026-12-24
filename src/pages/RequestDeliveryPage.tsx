@@ -1,7 +1,7 @@
 import { quickButton } from '../quickButton'
 import {
   Alert, App, Button, Card, Checkbox, Col, DatePicker, Descriptions, Form, Input, Progress,
-  Result, Row, Select, Space, Statistic, Tag, Typography, Upload,
+  Result, Row, Select, Space, Typography, Upload,
 } from 'antd'
 import { useBatchDownloadProgress } from '../BatchDownloadModal'
 import {
@@ -237,6 +237,11 @@ function RequestDelivery({ requestId }: { requestId: string }) {
       extra={<Button onClick={() => navigate('/requests')}>返回需求列表</Button>} />
   }
 
+  const deadline = dayjs(request?.deadline)
+  const now = dayjs()
+  const pastDeadline = deadline.isBefore(now)
+  const deadlineLabel = pastDeadline ? '已截止' : deadline.isSame(now, 'day') ? '今天截止' : '截止'
+
   return <DataState loading={requestState.loading} error={undefined} empty={!request} onRetry={requestState.reload}
     emptyText="找不到这个需求"
     emptyHint="它可能已经被删除，或者已经不在你的授权校区里。">
@@ -244,15 +249,18 @@ function RequestDelivery({ requestId }: { requestId: string }) {
       <Button type="text" icon={<ArrowLeftOutlined />} disabled={uploading} onClick={() => navigate('/requests')}>返回需求列表</Button>
 
       <section className="delivery-hero">
-        <div>
+        <div className="delivery-summary">
           <Typography.Text type="secondary">需求 #{request.id}</Typography.Text>
           <Typography.Title>{request.title}</Typography.Title>
-          {request.description && <MarkdownRenderer value={request.description} />}
-          <Space wrap>
+          <div className="delivery-meta">
             <StatusTag value={request.status} />
-            <Tag>{campusName}</Tag>
-            <Tag>截止 {dayjs(request.deadline).format('YYYY-MM-DD HH:mm')}</Tag>
-          </Space>
+            <span>{campusName}</span>
+            <span>项目 {requestState.data.project?.title || `#${request.projectId}`}</span>
+            <time dateTime={request.deadline} className={pastDeadline ? 'is-overdue' : undefined}>
+              {deadlineLabel} {deadline.format('YYYY-MM-DD HH:mm')}
+            </time>
+          </div>
+          {request.description && <MarkdownRenderer value={request.description} />}
         </div>
         <Space wrap>
           {canUpload && <Button className="delivery-upload-shortcut" size="large" icon={<CloudUploadOutlined />}
@@ -277,19 +285,13 @@ function RequestDelivery({ requestId }: { requestId: string }) {
           </Typography.Text>}
         </Space>} />}
 
-      <Row gutter={[18, 18]} className="delivery-metrics">
-        <Col xs={12} md={8}><Statistic title="当前图片" value={data.status === photoStatus && !error ? data.total : '—'} suffix="张" /></Col>
-        <Col xs={12} md={8}><Statistic title="截止日期"
-          value={dayjs(request.deadline).isBefore(dayjs()) ? '已截止'
-            : dayjs(request.deadline).isSame(dayjs(), 'day') ? '今天' : dayjs(request.deadline).format('M 月 D 日')} /></Col>
-        <Col xs={24} md={8}><Statistic title="项目" value={requestState.data.project?.title || `#${request.projectId}`} /></Col>
-      </Row>
-
       <CreatorCard title="需求创建人" creator={request.creator} createdAt={request.createdAt} />
 
       <Row gutter={[20, 20]}>
         <Col xs={24} xl={canUpload ? 15 : 24}>
-          <Card className="delivery-gallery-card" title={<span ref={galleryHeading} tabIndex={-1}>需求图片</span>}
+          <Card className="delivery-gallery-card" title={<span ref={galleryHeading} tabIndex={-1}>
+            需求图片<small role="status">{data.status === photoStatus && !error ? data.total : '—'} 张</small>
+          </span>}
             extra={<Select aria-label="图片状态" value={photoStatus} options={photoStatuses}
               onChange={changeStatus} disabled={batchWorking} style={{ width: 168 }} />}>
             {canManagePhotos && <div className="delivery-actions">
