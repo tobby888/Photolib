@@ -25,6 +25,28 @@
   max-height: min(28dvh, 248px);
   overflow-y: auto;
 }
+.delivery-summary { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.delivery-hero .delivery-summary .markdown-body { margin-block: 12px 0; }
+.delivery-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  color: var(--v2-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.delivery-meta .ant-tag { margin-inline-end: 0; }
+.delivery-meta time { font-variant-numeric: tabular-nums; }
+.delivery-meta time.is-overdue { color: var(--v2-warning); }
+.request-delivery > .ant-alert { margin-bottom: 16px; }
+.delivery-gallery-card .ant-card-head-title small {
+  margin-inline-start: 8px;
+  color: var(--v2-muted);
+  font-size: 13px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
 .delivery-gallery-card .ant-card-head-title > span,
 .delivery-upload-target { scroll-margin-top: 104px; }
 @media (min-width: 1200px) {

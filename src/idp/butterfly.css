@@ -1,0 +1,51 @@
+.idp-butterfly-path {
+  position: absolute;
+  inset: 0;
+  container-type: inline-size;
+  text-align: left;
+  letter-spacing: normal;
+  font-synthesis: none;
+  pointer-events: none;
+  user-select: none;
+}
+.idp-butterfly {
+  position: absolute;
+  width: 94%;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  container-type: inline-size;
+  color: #899c54;
+}
+.idp-butterfly-flight {
+  position: relative;
+  aspect-ratio: 5 / 3;
+  transform: scale(.9) perspective(180cqw) rotateZ(-14deg) rotateX(16deg) rotateY(12deg);
+  transform-style: preserve-3d;
+}
+.idp-butterfly-wing, .idp-butterfly-body {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  white-space: pre;
+  font: 500 1.5cqw/.91 "Courier New", monospace;
+  text-shadow: 0 0 .45em #98ae668c;
+}
+.idp-butterfly-wing {
+  display: flex;
+  transform-style: preserve-3d;
+  transform-origin: left center;
+  transform: translateY(-50%) rotateY(-14deg);
+}
+.idp-butterfly-wing span { opacity: .72; }
+.idp-butterfly-tip { transform-origin: left center; }
+.idp-butterfly-left { scale: -1 1; }
+.idp-butterfly-body {
+  transform: translate(-50%, -50%);
+  font-weight: bold;
+  color: #77894d;
+}
+@media (max-width: 760px) {
+  .idp-butterfly-path { inset: 32% -9%; }
+  .idp-butterfly { width: min(52%, clamp(108px, 19svh, 170px)); }
+}

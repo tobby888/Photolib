@@ -1,6 +1,6 @@
 import DownloadTaskEntry from './DownloadTaskEntry'
 import {
-  Alert, App as AntApp, Button, Card, Dropdown, Grid, Layout, Menu, Typography,
+  Alert, App as AntApp, Button, Card, Dropdown, Layout, Menu, Typography,
 } from 'antd'
 import type { MenuProps } from 'antd'
 import {
@@ -20,7 +20,8 @@ import { ADMIN_SECTION_ICONS as ICONS } from './adminIcons'
 import RouteErrorBoundary from './RouteErrorBoundary'
 import TwoFactorVerify from './TwoFactorVerify'
 import UserAvatar from './UserAvatar'
-import LiquidGlassSurface from './LiquidGlassSurface'
+import ShellSidebar from './ShellSidebar'
+import useShellNavigation from './useShellNavigation'
 import SlidingNavStage from './SlidingNavIndicator'
 import { api, withoutStepUpPrompt } from './api'
 import { LibrarySearch } from './PhotoSearch'
@@ -44,7 +45,7 @@ const PerformancePage = lazy(() => import('./pages/admin/PerformancePage'))
 const OssConsistencyPage = lazy(() => import('./pages/admin/OssConsistencyPage'))
 const StepUpHost = lazy(() => import('./StepUpHost'))
 
-const { Header, Sider, Content } = Layout
+const { Header, Content } = Layout
 
 
 /** 各项管理页的外框：标题 + 卡片。数据面板自己排版，不套这一层。 */
@@ -147,23 +148,10 @@ export default function AdminShell() {
   const branding = useBranding()
   const navigate = useNavigate()
   const location = useLocation()
-  const screens = Grid.useBreakpoint()
-  const mobile = screens.md === undefined ? window.innerWidth < 768 : !screens.md
-  const [collapsed, setCollapsed] = useState(() => window.innerWidth < 768)
+  const { mobile, collapsed, setCollapsed } = useShellNavigation(`photolib.sidebar.admin.${user?.id}`)
   useEffect(() => {
     document.querySelector('.admin-content')?.scrollTo(0, 0)
   }, [location.pathname])
-  useEffect(() => {
-    setCollapsed(mobile)
-  }, [mobile])
-  useEffect(() => {
-    if (!mobile || collapsed) return
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setCollapsed(true)
-    }
-    window.addEventListener('keydown', dismiss)
-    return () => window.removeEventListener('keydown', dismiss)
-  }, [mobile, collapsed])
 
   if (!user) return <Navigate to="/login" replace state={{ from: location }} />
   if (user.mfa?.enrollmentRequired) {
@@ -179,62 +167,47 @@ export default function AdminShell() {
   const menuItems: MenuProps['items'] = ADMIN_GROUPS.map(group => ({
     type: 'group' as const,
     key: group,
-    label: collapsed ? null : group,
+    label: group,
     children: ADMIN_PAGES.filter(item => item.group === group).map(item => ({
       key: adminPath(item.key), icon: ICONS[item.key], label: item.label,
     })),
   }))
   const backToGallery = () => navigate('/')
 
-  return <Layout className="app-shell admin-shell">
-    <div className="app-shell-ambient admin-shell-ambient" aria-hidden="true" />
-    {mobile && !collapsed && <button type="button" className="nav-scrim" aria-label="关闭菜单" onClick={() => setCollapsed(true)} />}
-    <Sider className="side-nav admin-side-nav liquid-glass-host liquid-glass-dark" width={218} collapsedWidth={mobile ? 0 : 72}
-      collapsed={collapsed} breakpoint="md" trigger={null} theme="light">
-      <LiquidGlassSurface
-        preset="adminSidebar"
-        snapshot=".admin-shell-ambient"
-        refreshKey={collapsed ? 'collapsed' : 'expanded'}
-        disabled={mobile}
-      />
-      <button type="button" className="brand" data-liquid-ignore="" aria-label="管理员面板"
+  return <Layout hasSider={!mobile} className="app-shell admin-shell">
+    <ShellSidebar admin mobile={mobile} collapsed={collapsed} close={() => setCollapsed(true)}>
+      <button type="button" className="brand" aria-label="管理员面板"
         onClick={() => { navigate('/admin'); if (mobile) setCollapsed(true) }}>
         <div className={`brand-mark ${(branding.displayIconType ?? branding.iconType) === 'custom' ? 'brand-mark-custom' : ''}`}>
           <BrandGlyph branding={branding} />
         </div>
-        {!collapsed && <div className="brand-copy">
+        {(!collapsed || mobile) && <div className="brand-copy">
           <strong className="brand-title">管理员面板</strong>
           <span title={branding.title}>{branding.title}</span>
         </div>}
       </button>
-      <div className="side-nav-scroll" data-liquid-ignore="">
-        <SlidingNavStage activeKey={current ? adminPath(current.key) : ''} collapsed={collapsed} variant="dark">
+      <div className="side-nav-scroll">
+        <SlidingNavStage activeKey={current ? adminPath(current.key) : ''} collapsed={collapsed && !mobile}>
           <Menu theme="light" mode="inline" selectedKeys={current ? [adminPath(current.key)] : []} items={menuItems}
             onClick={({ key }) => { navigate(key); if (mobile) setCollapsed(true) }} />
         </SlidingNavStage>
       </div>
-      <div className="side-foot" data-liquid-ignore="">
+      <div className="side-foot">
         <Button block className="admin-back-button" icon={<AppstoreOutlined />} onClick={backToGallery}
           aria-label="返回图库面板">
-          {!collapsed && '返回工作台'}
+          {(!collapsed || mobile) && '返回工作台'}
         </Button>
       </div>
-    </Sider>
+    </ShellSidebar>
     <Layout className="app-shell-main admin-shell-main">
-      <Header className="topbar liquid-glass-host">
-        <LiquidGlassSurface
-          preset="topbar"
-          snapshot=".admin-shell-main"
-          refreshKey={`${location.pathname}${location.search}:${collapsed}`}
-          disabled={mobile}
-        />
-        <div className="topbar-leading" data-liquid-ignore="">
+      <Header className="topbar">
+        <div className="topbar-leading">
           <Button type="text" className="collapse-button" aria-label={collapsed ? '展开侧栏' : '收起侧栏'} aria-expanded={!collapsed}
             icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
             onClick={() => setCollapsed(!collapsed)} />
           {mobile ? <strong className="bar-brand">管理员面板</strong> : <LibrarySearch key={location.pathname} mobile={false} />}
         </div>
-        <div className="topbar-actions" data-liquid-ignore="">
+        <div className="topbar-actions">
           {mobile && <LibrarySearch key={location.pathname} mobile />}
           <QuickAccessButton />
           <DownloadTaskEntry userId={user.id} />

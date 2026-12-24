@@ -1,0 +1,29 @@
+.photo-heading-title, .photo-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.photo-heading-title { flex: 1 1 220px; }
+.photo-heading-title .ant-btn { flex: none; margin-inline-start: -8px; }
+.photo-heading-title h2 { min-width: 0; text-wrap: balance; }
+.photo-tools .photo-star { font-size: 18px; }
+.photo-tools .photo-star[aria-pressed="true"] { color: var(--v2-accent); background: var(--v2-accent-soft); }
+.photo-tools .photo-star:active:not(:disabled) .anticon { transform: scale(.88); }
+.photo-tools .photo-star .anticon { transition: transform var(--motion-fast) var(--ease-out-strong); }
+.photo-tools .photo-paging { flex: none; }
+.photo-tools .photo-paging .ant-btn { width: 40px; }
+
+@media (max-width: 767px) {
+  .photo-heading .photo-heading-title { flex-basis: 100%; }
+  .photo-heading .photo-tools { width: 100%; }
+  .photo-heading .photo-tools .ant-btn { height: 40px; padding-inline: 10px; }
+  .photo-heading .photo-tools .ant-btn-icon-only { width: 40px; font-size: 16px; }
+  .photo-heading .photo-paging { margin-inline-end: auto; }
+}
+@media (max-width: 359px) {
+  .photo-heading .photo-tools { gap: 4px; }
+  .photo-tools .page-more > span:not(.ant-btn-icon) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .photo-tools .photo-star:active:not(:disabled) .anticon { transform: none; }
+}

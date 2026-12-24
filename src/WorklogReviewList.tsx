@@ -12,6 +12,17 @@ interface ReviewListProps {
   renderActions: (item: Worklog) => ReactNode
 }
 
+function WorklogNotes({ item }: { item: Worklog }) {
+  // 重提后的记录可能仍带有上次的退回原因。
+  const reason = item.status === 'REJECTED' && item.rejectReason
+  if (!item.remark && !reason) return null
+  return <details>
+    <summary>{reason ? '说明与退回原因' : '查看说明'}</summary>
+    {item.remark && <div>{item.remark}</div>}
+    {reason && <div>退回原因：{reason}</div>}
+  </details>
+}
+
 export default function WorklogReviewList({
   items, selectedIds, onSelect, pending, renderSource, renderActions,
 }: ReviewListProps) {
@@ -47,11 +58,7 @@ export default function WorklogReviewList({
         <span>拍摄 <strong>{formatMinutes(item.shootingMinutes)}</strong></span>
         <span>修图 <strong>{formatMinutes(item.retouchingMinutes)}</strong></span>
       </div>
-      {(item.remark || item.rejectReason) && <details>
-        <summary>{item.rejectReason ? '说明与退回原因' : '查看说明'}</summary>
-        {item.remark && <div>{item.remark}</div>}
-        {item.rejectReason && <div>退回原因：{item.rejectReason}</div>}
-      </details>}
+      <WorklogNotes item={item} />
       {renderActions(item)}
     </article>)}
   </div>

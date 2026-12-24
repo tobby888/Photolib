@@ -11,18 +11,6 @@
   overscroll-behavior: contain;
   scroll-padding-block: 16px;
 }
-.admin-shell .admin-shell-ambient {
-  background:
-    radial-gradient(440px 530px at 5% 3%, #6ec8b396, transparent 73%),
-    radial-gradient(400px 440px at 8% 78%, #7baee05e, transparent 76%),
-    radial-gradient(620px 400px at 85% 0, #afdfce55, transparent 81%),
-    var(--v2-bg);
-}
-.admin-shell .admin-side-nav { box-shadow: 0 12px 32px #14393229, 0 2px 4px #14393221 !important; }
-.admin-shell .admin-side-nav[data-liquidgl-active="true"]::before {
-  background: linear-gradient(156deg, #082c2db3, #13282f99 58%, #122433b0);
-}
-.admin-shell .admin-side-nav .liquid-glass-backdrop { background: linear-gradient(155deg, #0c383be3, #152636de); }
 .admin-side-nav button.brand {
   width: 100%; border: 0; text-align: left; background: transparent; cursor: pointer; padding-inline: 20px;
 }
@@ -32,10 +20,9 @@
 .admin-side-nav .side-nav-scroll { scrollbar-color: #ffffff38 transparent; }
 .admin-side-nav .ant-menu-item-group-title { font-size: 11px; letter-spacing: .07em; padding-block: 13px 5px !important; }
 .admin-side-nav .ant-menu-item-group:first-child .ant-menu-item-group-title { display: none; }
-.admin-side-nav .side-nav-menu-stage .ant-menu-item { margin-block: 2px; height: 39px; line-height: 39px; }
 .admin-side-nav .ant-menu-item-group-list { margin: 0; }
 .admin-side-nav .side-foot { padding: 12px 16px 16px; }
-.admin-side-nav .admin-back-button { border-radius: 11px; height: 39px; }
+.admin-side-nav .admin-back-button { border-radius: var(--v2-radius); height: 40px; }
 .admin-shell .admin-content { padding: 26px 30px 48px; }
 .admin-shell .page-heading { margin-bottom: 18px; }
 .admin-shell .admin-section-card { margin-top: 0; border-radius: 18px; border: 1px solid #21483c14; box-shadow: 0 4px 18px #23463508; }

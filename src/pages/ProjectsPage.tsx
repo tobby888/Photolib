@@ -1,9 +1,9 @@
 import { useDialogCommand } from '../useDialogCommand'
 import {
-  App, Button, Card, Checkbox, Col, Form, Input, Modal, Radio, Row, Select, Space, Tag, Typography,
+  App, Button, Card, Checkbox, Col, Form, Input, Modal, Radio, Row, Select, Space, Typography,
 } from 'antd'
 import {
-  ArrowRightOutlined, FolderOpenOutlined, PlusOutlined, PushpinFilled, PushpinOutlined, SearchOutlined,
+  ArrowRightOutlined, PlusOutlined, SearchOutlined,
 } from '@ant-design/icons'
 import { useEffect, useState } from 'react'
 import dayjs from 'dayjs'
@@ -11,7 +11,8 @@ import { Link } from 'react-router-dom'
 import { useAuth } from '../auth'
 import { api, emptyPage, qs } from '../api'
 import type { EntityId, PageData, Project } from '../types'
-import { DataState, PageTitle, StatusTag } from '../components'
+import { DataState, PageTitle } from '../components'
+import ProjectIdentity from '../ProjectIdentity'
 import { useLoad } from '../hooks'
 import MarkdownEditor from '../LazyMarkdownEditor'
 import { markdownExcerpt } from '../markdownExcerpt'
@@ -35,6 +36,20 @@ const statusOptions = [
   { value: 'DRAFT', label: '草稿' }, { value: 'ACTIVE', label: '进行中' },
   { value: 'COMPLETED', label: '已完成' }, { value: 'CANCELLED', label: '已取消' },
 ]
+
+const VISIBLE_TAGS = 3
+
+function ProjectTags({ tags, onSearch }: { tags: string[]; onSearch: (tag: string) => void }) {
+  const [expanded, setExpanded] = useState(false)
+  const more = tags.length - VISIBLE_TAGS
+  return <div className="project-card-tags">
+    {(expanded ? tags : tags.slice(0, VISIBLE_TAGS)).map(tag =>
+      <button key={tag} type="button" className="project-tag" onClick={() => onSearch(tag)}>{tag}</button>)}
+    {more > 0 && <button type="button" className="project-tag project-tag-toggle"
+      aria-expanded={expanded} aria-label={expanded ? '收起标签' : `展开其余 ${more} 个标签`}
+      onClick={() => setExpanded(!expanded)}>{expanded ? '收起' : `+${more}`}</button>}
+  </div>
+}
 
 export default function ProjectsPage() {
   const { user } = useAuth()
@@ -96,30 +111,13 @@ export default function ProjectsPage() {
         : '新建项目后即可发布需求。'}>
       <Row gutter={[16, 16]} className="project-grid">
         {data.items.map((item) => <Col xs={24} md={12} xl={8} key={item.id}>
-          <Card className={`project-card${item.pinned ? ' project-card-pinned' : ''}`} hoverable>
-            <div className="project-card-top"><div className="folder-icon"><FolderOpenOutlined /></div>
-              <Space size={4} wrap>
-                {item.pinned && <Tag color="gold" variant="filled">已置顶</Tag>}
-                {item.type === 'EVENT' && <Tag color="purple" variant="filled">活动选题</Tag>}
-                {item.publicPhotosOnly && <Tag color="cyan" variant="filled">仅收公共照片</Tag>}
-                <StatusTag value={item.status} />
-                <Button type="text" size="small" loading={pinningId === item.id}
-                  icon={item.pinned ? <PushpinFilled /> : <PushpinOutlined />}
-                  aria-pressed={!!item.pinned}
-                  aria-label={item.pinned ? `取消置顶 ${item.title}` : `置顶 ${item.title}`}
-                  title={item.pinned ? '取消置顶' : '置顶到列表最前面（只影响你自己的列表）'}
-                  onClick={() => void togglePin(item)} />
-              </Space>
-            </div>
+          <Card className="project-card" hoverable>
+            <ProjectIdentity project={item} pinning={pinningId === item.id} onPin={() => void togglePin(item)} list />
             <Typography.Title level={4}>
               <Link className="project-open" to={`/projects/${item.id}`}>{item.title}<ArrowRightOutlined /></Link>
             </Typography.Title>
             {item.description && <Typography.Paragraph ellipsis={{ rows: 2 }}>{markdownExcerpt(item.description)}</Typography.Paragraph>}
-            {!!item.tags?.length && <div className="project-card-tags">
-              {item.tags.slice(0, 5).map(tag => <button key={tag} className="project-tag"
-                onClick={() => searchKeyword(tag)}>{tag}</button>)}
-              {item.tags.length > 5 && <Tag variant="filled">+{item.tags.length - 5}</Tag>}
-            </div>}
+            {!!item.tags?.length && <ProjectTags tags={item.tags} onSearch={searchKeyword} />}
             <div className="project-meta">
               <span>{item.photoCount ?? 0} 张图片 · {item.requestCount ?? 0} 项需求</span>
               <span>{dayjs(item.createdAt).format('YYYY.MM.DD')}</span>

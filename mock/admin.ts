@@ -4,6 +4,7 @@ import { members, user } from './data'
 
 export const administrator: User = {
   ...user, role: 'ADMIN', permissionGroupId: '1', permissionGroupCode: 'ADMIN', permissionGroupName: '系统管理员',
+  permissions: [...user.permissions!, 'PHOTO_DELETE'],
 }
 export const users = members.map((member, i) => ({
   ...(i === 0 ? administrator : user), id: member.id, displayName: member.name,

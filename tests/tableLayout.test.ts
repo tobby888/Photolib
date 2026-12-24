@@ -2,6 +2,11 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
+  WORKLOG_OWNER_ACTION_MIN_WIDTH,
+  WORKLOG_REVIEW_ACTION_MIN_WIDTH,
+  worklogTableMinWidth,
+} from '../src/tableActionWidths.ts'
+import {
   calculateActionColumnWidth,
   fallbackTableTextWidth,
   measureTableText,
@@ -37,7 +42,7 @@ test('critical fixed columns consume their shared measured widths', async () => 
 
   assert.match(widths, /REQUEST_ACTION_MIN_WIDTH[\s\S]*交付图片[\s\S]*确认完成/)
   assert.match(requests, /minWidth: REQUEST_ACTION_MIN_WIDTH/)
-  assert.match(worklogs, /minWidth: reviewer \? WORKLOG_REVIEW_ACTION_MIN_WIDTH : WORKLOG_OWNER_ACTION_MIN_WIDTH/)
+  assert.match(worklogs, /width: reviewer \? WORKLOG_REVIEW_ACTION_MIN_WIDTH : WORKLOG_OWNER_ACTION_MIN_WIDTH/)
 })
 
 test('mobile tables release oversized sticky action columns into horizontal scroll', async () => {
@@ -56,14 +61,17 @@ test('action column width uses the widest control variant and all component chro
   assert.equal(width, 278)
 })
 
-test('owner worklog actions cannot regress to the former 120px column', () => {
-  const width = calculateActionColumnWidth([[
-    { label: '提交' },
-    { label: '删除', icon: true },
-  ]], { measureText: tenPixelsPerCharacter })
+test('worklog actions reserve one menu and keep review buttons visible', () => {
+  // 按钮内文字、图标、按钮间隙和单元格内边距都要能放下。
+  assert.ok(WORKLOG_OWNER_ACTION_MIN_WIDTH >= 60 + 8 + 40 + 24)
+  assert.ok(WORKLOG_REVIEW_ACTION_MIN_WIDTH >= 2 * 82 + 16 + 40 + 24)
+  assert.ok(WORKLOG_REVIEW_ACTION_MIN_WIDTH <= 260)
+})
 
-  assert.equal(width, 174)
-  assert.ok(width > 120)
+test('worklog review fits desktop panel and switches to the list on tablet', () => {
+  assert.ok(worklogTableMinWidth(true) <= 1120)
+  assert.ok(worklogTableMinWidth(false) < worklogTableMinWidth(true))
+  assert.ok(worklogTableMinWidth(false) > 750)
 })
 
 test('fixed-width controls and long labels both contribute to the action width', () => {

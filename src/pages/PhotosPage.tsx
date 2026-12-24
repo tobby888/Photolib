@@ -762,7 +762,10 @@ function PhotoList({ scope, favoritesOnly }: { scope: string; favoritesOnly: boo
             <PhotoCardTitle title={photo.title} />
             {!!photo.tags?.length && <div className="library-tags">{photo.tags.slice(0, 3).map(tag =>
               <button key={tag} title={tag} onClick={() => { selectTags([tag]); setMoreFilters(true) }}>{tag}</button>)}</div>}
-            <div className="photo-meta"><span>{photo.photographerName}</span><span>{dayjs(photo.takenAt).format('YYYY.MM.DD')}</span></div>
+            <div className="photo-meta">
+              <span>{photo.photographerName}</span>
+              <time dateTime={photo.takenAt}>{dayjs(photo.takenAt).format('YYYY.MM.DD')}</time>
+            </div>
           </Card>
         </Col>
         })}

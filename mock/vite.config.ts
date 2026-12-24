@@ -14,8 +14,18 @@ const uploads = new Map<string, { photo: Photo; bytes?: Buffer }>()
 const samples = new Map(photos.map(photo => [photo.id, readFileSync('.' + photo.thumbnailUrl)]))
 const imageBytes = (id: string) => uploads.get(id)?.bytes ?? samples.get(id)
 let nextPhotoId = 1000
+let nextWorklogId = 1000 + worklogs.length
 const adoptions: Adoption[] = []
 let nextAdoptionId = 1
+
+// 登录预览由当前标签页的查询参数选择，不切换整个 Mock 服务的模式。
+const loginPreviews = new Map([
+  ['sso', { enabled: true, idpOnly: true }],
+  ['mixed', { enabled: true, idpOnly: false }],
+  ['password', { enabled: false, idpOnly: false }],
+])
+const demoCallback = { code: 'mock-login', state: 'local-preview' }
+
 const mockApi: Connect.NextHandleFunction = async (req, res) => {
   const { pathname: path, searchParams: params } = new URL(req.url!, 'http://localhost')
   const method = req.method
@@ -45,7 +55,8 @@ const mockApi: Connect.NextHandleFunction = async (req, res) => {
   const [, resource, id, action, subAction] = path.split('/')
   const now = new Date().toISOString()
 
-  const admin = new URL(req.headers.referer || 'http://localhost').searchParams.get('role') === 'admin'
+  const query = new URL(req.headers.referer || 'http://localhost').searchParams
+  const admin = query.get('role') === 'admin'
   if (path === '/auth/me') return send(admin ? administrator : user)
   if (admin) {
     if (path === '/admin-dashboard/layout') {
@@ -74,7 +85,19 @@ const mockApi: Connect.NextHandleFunction = async (req, res) => {
       if (models.has(path)) return send(models.get(path))
     }
   }
-  if (path === '/auth/idp/config') return send({ enabled: admin, idpOnly: admin })
+  const idp = loginPreviews.get(query.get('preview') ?? '') ?? { enabled: admin, idpOnly: admin }
+  if (path === '/auth/idp/config') return send({ ...idp, registerUrl: '' })
+  if (method === 'POST' && idp.enabled && path === '/auth/idp/start') {
+    // 仅进入本页的 Hash 路由，忽略请求中的跳转地址。
+    await new Promise(resolve => setTimeout(resolve, 400))
+    return send({ authorizeUrl: `#/auth/callback?${new URLSearchParams(demoCallback)}` })
+  }
+  if (method === 'POST' && idp.enabled && path === '/auth/idp/exchange') {
+    const { code, state } = await read()
+    if (code !== demoCallback.code || state !== demoCallback.state) return send(null, 400)
+    await new Promise(resolve => setTimeout(resolve, 1400))
+    return send({ user: admin ? administrator : user, accessToken: 'local-preview' })
+  }
   if (admin && method === 'POST' && ['/auth/idp/sync', '/auth/idp/sync/refresh'].includes(path)) {
     return send({ enabled: true, lastAttemptAt: now, lastSyncedAt: now, synced: users.length, skipped: 0, problems: [],
       studentIdReleased: true, studentIds: Object.fromEntries(members.map(member => [member.id, member.studentId])) })
@@ -294,6 +317,27 @@ const mockApi: Connect.NextHandleFunction = async (req, res) => {
       }))
     }
     const photo = photos.find(item => item.id === id)
+    if (admin && photo && action === 'admin-metadata' && method === 'PUT') {
+      const { version, title, description, photographerName, photographerStudentId, takenAt, campusId, tags, syncAdoptions } = await read()
+      if (version !== photo.version) return send(null, 409)
+      Object.assign(photo, { title, description, photographerName, photographerStudentId, takenAt, campusId, tags,
+        updatedAt: now, version: photo.version + 1 })
+      if (syncAdoptions) {
+        for (const adoption of adoptions) {
+          if (adoption.photoId === id) Object.assign(adoption, { photographerName, photographerStudentId })
+        }
+      }
+      return send(photo)
+    }
+    if (admin && photo && !action && method === 'DELETE') {
+      // 预览只改内存中的列表，示例文件留在原处。
+      photos.splice(photos.indexOf(photo), 1)
+      uploads.delete(id)
+      for (let i = adoptions.length - 1; i >= 0; i--) {
+        if (adoptions[i].photoId === id) adoptions.splice(i, 1)
+      }
+      return send(null)
+    }
     if (photo && action === 'technical-info' && get) return send({
       // 仅演示照片带模拟参数，上传的本地文件留空。
       capture: samples.has(photo.id) ? {
@@ -334,7 +378,8 @@ const mockApi: Connect.NextHandleFunction = async (req, res) => {
       const history = [
         ...submittedAt ? [submission] : [],
         ...item.rejectedAt ? [{ action: 'REJECTED', at: item.rejectedAt, backfilled: false, reviewedByMe: true,
-          reason: '请核对拍摄时长' }, { ...submission, at: item.rejectedAt.slice(0, 10) + 'T18:00:00' }] : [],
+          reason: item.rejectReason }] : [],
+        ...item.resubmittedAt ? [{ ...submission, at: item.resubmittedAt }] : [],
         ...reviewedAt ? [{ action: 'CONFIRMED', at: reviewedAt, backfilled: false, reviewedByMe: item.confirmedBy === user.id }] : [],
       ]
       return { ...item, projectId: customProject ? null : item.projectId, projectTitle,
@@ -368,19 +413,37 @@ const mockApi: Connect.NextHandleFunction = async (req, res) => {
     const values = await read()
     const member = members.find(item => item.id === values.memberContactId)
     const request = requests.find(item => item.id === id)
-    worklogs.unshift({ ...values, id: String(1000 + worklogs.length), createdAt: now,
+    worklogs.unshift({ ...values, id: String(nextWorklogId++), createdAt: now, updatedAt: now, version: 1,
       submittedAt: values.status === 'DRAFT' ? null : now,
       memberName: member?.name, memberStudentId: member?.studentId, userId: user.id,
       requestId: request?.id, requestTitle: request?.title, projectId: request?.projectId })
     return send(null)
   }
-  if (resource === 'worklogs' && method === 'POST' && action === 'submit') {
+  if (resource === 'worklogs' && method === 'DELETE' && id && !action) {
+    const index = worklogs.findIndex(item => item.id === id)
+    if (index < 0) return send(null, 404)
+    worklogs.splice(index, 1)
+    return send(null)
+  }
+  if (resource === 'worklogs' && method === 'POST' && ['submit', 'confirm', 'reject'].includes(action)) {
     const item = worklogs.find(item => item.id === id)
-    if (item) Object.assign(item, { status: 'SUBMITTED', submittedAt: now })
+    if (!item) return send(null, 404)
+    const { version, reason } = await read()
+    if (version !== item.version || (action !== 'submit' && item.status !== 'SUBMITTED')) return send(null, 409)
+    if (action === 'submit') Object.assign(item, { status: 'SUBMITTED', [item.rejectedAt ? 'resubmittedAt' : 'submittedAt']: now })
+    if (action === 'confirm') Object.assign(item, { status: 'CONFIRMED', confirmedBy: user.id })
+    if (action === 'reject') Object.assign(item, { status: 'REJECTED', rejectedAt: now, rejectReason: reason, resubmittedAt: undefined })
+    item.updatedAt = now
+    item.version++
     return send(item)
   }
   if (path === '/worklogs' && get) return page(worklogs.filter(item => matches('status', item.status)
-    && matches('projectId', item.projectId) && matches('requestId', item.requestId)))
+    && matches('projectId', item.projectId) && matches('requestId', item.requestId)
+    && matches('source', item.shareLinkId ? 'SHARE_LINK' : 'IN_APP')
+    && matches('campusId', requests.find(request => request.id === item.requestId)?.campusId)
+    && item.workDate >= (params.get('from') || '') && item.workDate <= (params.get('to') || '9999-12-31')
+    && [item.memberName, item.memberStudentId, item.requestTitle, item.remark, item.projectTitle]
+      .some(value => value?.toLowerCase().includes(keyword))))
   if (path === '/featured-collections') return page(matches('status', featured.status)
     && featured.title.includes(keyword) ? [featured] : [])
   if (path === '/featured-collections/1') return send(featured)
@@ -398,16 +461,30 @@ const mockApi: Connect.NextHandleFunction = async (req, res) => {
 
 // 预览使用独立的 Vite 配置，无后端代理。只给预览页注入示例身份。
 export default defineConfig({
-  server: { host: '127.0.0.1', port: 5178, strictPort: true },
+  // 只预构建当前工作站入口，避免将后端构建产物、旧版站点和演示素材当作前端页面扫描。
+  optimizeDeps: { entries: ['index.html'] },
+  server: {
+    host: '127.0.0.1', port: 5178, strictPort: true,
+    watch: { ignored: ['**/backend/**', '**/photowarehouse/**', '**/video/**', '**/.shot-profile*/**'] },
+  },
   define: { 'import.meta.env.VITE_API_BASE_URL': JSON.stringify('/api/v1') },
   plugins: [react(), vipsAssets(), {
     name: 'photolib-local-review',
     apply: 'serve',
     transformIndexHtml() {
       return [{ tag: 'script', injectTo: 'head-prepend', children: `
-        localStorage.setItem('photolib_access_token', 'local-preview')
-        localStorage.setItem('photolib_user', JSON.stringify(new URLSearchParams(location.search).get('role') === 'admin'
-          ? ${JSON.stringify(administrator)} : ${JSON.stringify(user)}))
+        {
+          const query = new URLSearchParams(location.search)
+          const preview = ${JSON.stringify([...loginPreviews.keys()])}.includes(query.get('preview'))
+          if (!preview) {
+            localStorage.setItem('photolib_access_token', 'local-preview')
+            localStorage.setItem('photolib_user', JSON.stringify(query.get('role') === 'admin'
+              ? ${JSON.stringify(administrator)} : ${JSON.stringify(user)}))
+          } else if (['', '#/login', '#/auth/callback'].includes(location.hash.split('?')[0])) {
+            localStorage.removeItem('photolib_access_token')
+            localStorage.removeItem('photolib_user')
+          }
+        }
       ` }]
     },
     configureServer(server) {

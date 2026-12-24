@@ -79,6 +79,8 @@ export const worklogs = requests.map((item, i) => ({
   memberName: i >= 4 ? members[1].name : user.displayName, memberStudentId: members[i >= 4 ? 1 : 0].studentId,
   shareLinkId: i === 1 || i === 4 ? '21' : undefined, workDate: date(-i - 1).slice(0, 10),
   confirmedBy: i >= 4 ? user.id : undefined, rejectedAt: i === 4 ? date(-3, 10) : undefined,
+  rejectReason: i === 4 ? '请核对拍摄时长' : undefined,
+  resubmittedAt: i === 4 ? date(-3, 18) : undefined,
   shootingMinutes: 60 + i * 15, retouchingMinutes: 45, remark: '', status: i === 0 ? 'DRAFT' : i < 3 ? 'SUBMITTED' : 'CONFIRMED',
 }))
 export const featured = {

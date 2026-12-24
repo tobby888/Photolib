@@ -1,13 +1,13 @@
 import { quickButton } from '../quickButton'
 import {
-  App, Button, Card, Checkbox, Col, DatePicker, Form, Input,
+  App, Button, Card, Checkbox, Col, DatePicker, Form, Grid, Input,
   Modal, Radio, Row, Select, Space, Statistic, Tag, Tooltip, Typography,
 } from 'antd'
 import { useBatchDownloadProgress } from '../BatchDownloadModal'
 import PhotoSelectionActions from '../PhotoSelectionActions'
 import {
   ArrowLeftOutlined, CameraOutlined, CheckCircleOutlined, ClockCircleOutlined, DeleteOutlined, DisconnectOutlined,
-  DownloadOutlined, EditOutlined, EyeOutlined,
+  DownOutlined, DownloadOutlined, EditOutlined, EyeOutlined,
   FileImageOutlined, LinkOutlined, MinusCircleOutlined, PlusOutlined, PushpinFilled, PushpinOutlined, SwapOutlined,
   RocketOutlined, ScissorOutlined, ShareAltOutlined, StopOutlined, TagsOutlined, TeamOutlined, UnorderedListOutlined,
 } from '@ant-design/icons'
@@ -33,6 +33,7 @@ import {
 import MarkdownEditor from '../MarkdownEditor'
 import MarkdownRenderer, { markdownExcerpt } from '../MarkdownRenderer'
 import CreatorCard from '../CreatorCard'
+import { creatorHeading } from '../creatorProfile'
 import RequestAssigneeSelect from '../RequestAssigneeSelect'
 import { preparePhotoBatchDownload } from '../photoBatchDownload'
 import { hasAnyPermission, hasPermission } from '../permissions'
@@ -40,6 +41,9 @@ import { selectPhotoRange } from '../photoSelection'
 import { groupPhotoRequests, selectedRequestFor } from '../requestBatch'
 import type { RequestBatchRow } from '../requestBatch'
 import { RequestBatchCampusCell, RequestBatchStatusCell } from '../RequestBatchCells'
+import RequestSummary from '../RequestSummary'
+import ProjectIdentity from '../ProjectIdentity'
+import PageActionMenu, { type Action as ProjectAction } from '../PageActionMenu'
 import PreviewPhoto from '../PreviewPhoto'
 import { refreshPhotoPreviewUrl } from '../previewRefresh'
 import { PhotoPlaceholder, pickPlaceholderImage, usePlaceholderImages } from '../photoPlaceholder'
@@ -67,6 +71,7 @@ import {
   projectPhotoDetailPath, saveProjectAlbumView,
 } from '../projectPhotoContext'
 import type { ProjectPhotoNavState } from '../projectPhotoContext'
+import './projectDetail.css'
 
 const ProjectShareLinksModal = lazy(() => import('../ProjectShareLinksModal'))
 const SelectionCleanupModal = lazy(() => import('../SelectionCleanupModal'))
@@ -102,6 +107,15 @@ const PHOTO_PAGE_SIZES = PROJECT_ALBUM_PAGE_SIZES
 const DEFAULT_PHOTO_PAGE_SIZE = PROJECT_ALBUM_PAGE_SIZE
 
 const isDownloadableStatus = (status: Photo['status']) => status === 'AVAILABLE' || status === 'ARCHIVED'
+
+function projectActions(...actions: (ProjectAction | false | undefined)[]) {
+  return actions.filter((action): action is ProjectAction => !!action)
+}
+
+function jumpToSection(section: HTMLDivElement | null) {
+  section?.focus({ preventScroll: true })
+  section?.scrollIntoView({ block: 'start' })
+}
 
 interface ProjectPhotoCardProps {
   photo: Photo
@@ -260,22 +274,32 @@ const ProjectPhotoCard = memo(function ProjectPhotoCard({
 })
 
 /** 需求表格。单独 memo：它和相册勾选毫无关系，却会跟着每次勾选重算每行的摘要。 */
-const ProjectRequestTable = memo(function ProjectRequestTable({ requests, campuses, emptyText, onOpen }: {
+const ProjectRequestTable = memo(function ProjectRequestTable({ requests, campuses, emptyText, onOpen, mobile }: {
   requests: PhotoRequest[]
   campuses: Campus[]
   emptyText: string
   onOpen: (request: PhotoRequest) => void
+  mobile: boolean
 }) {
   const [selectedRequestByBatch, setSelectedRequestByBatch] = useState<Record<string, string>>({})
   const batches = useMemo(() => groupPhotoRequests(requests), [requests])
-  const columns = useMemo(() => {
-    const campusNames = new Map(campuses.map(campus => [String(campus.id), campus.name]))
-    const campusName = (campusId: EntityId) => campusNames.get(String(campusId)) || `校区 #${campusId}`
-    const selectedRequest = (batch: RequestBatchRow) =>
-      selectedRequestFor(batch, selectedRequestByBatch)
-    const selectRequest = (batch: RequestBatchRow, requestId: string) =>
-      setSelectedRequestByBatch(current => ({ ...current, [batch.key]: requestId }))
-    return [
+  const campusNames = useMemo(() => new Map(campuses.map(campus => [String(campus.id), campus.name])), [campuses])
+  const campusName = (campusId: EntityId) => campusNames.get(String(campusId)) || `校区 #${campusId}`
+  const selectedRequest = (batch: RequestBatchRow) => selectedRequestFor(batch, selectedRequestByBatch)
+  const selectRequest = (batch: RequestBatchRow, requestId: string) =>
+    setSelectedRequestByBatch(current => ({ ...current, [batch.key]: requestId }))
+  if (mobile) {
+    if (!batches.length) return <div className="project-empty-requests">{emptyText}</div>
+    return batches.map(batch => {
+      const item = selectedRequest(batch)
+      return <RequestSummary key={batch.key} batch={batch} selected={item} campusName={campusName}
+        onSelect={id => selectRequest(batch, id)} description={markdownExcerpt(item.description)}>
+        <Button type="link" onClick={() => onOpen(item)}>查看需求</Button>
+      </RequestSummary>
+    })
+  }
+  return <ContentFitTable<RequestBatchRow> rowKey="key" dataSource={batches} pagination={false}
+    locale={{ emptyText }} columns={[
       { title: '需求', render: (_: unknown, batch: RequestBatchRow) => {
         const item = batch.representative
         const title = item.title || '未命名需求'
@@ -289,15 +313,12 @@ const ProjectRequestTable = memo(function ProjectRequestTable({ requests, campus
         <RequestBatchCampusCell batch={batch} selected={selectedRequest(batch)} campusName={campusName}
           onSelect={requestId => selectRequest(batch, requestId)} /> },
       { title: '截止时间', render: (_: unknown, batch: RequestBatchRow) =>
-        dayjs(batch.representative.deadline).format('YYYY-MM-DD HH:mm') },
+        dayjs(selectedRequest(batch).deadline).format('YYYY-MM-DD HH:mm') },
       { title: '状态', render: (_: unknown, batch: RequestBatchRow) =>
         <RequestBatchStatusCell batch={batch} selected={selectedRequest(batch)} /> },
       { title: '操作', render: (_: unknown, batch: RequestBatchRow) =>
         <Button type="link" onClick={() => onOpen(selectedRequest(batch))}>查看需求</Button> },
-    ]
-  }, [campuses, onOpen, selectedRequestByBatch])
-  return <ContentFitTable<RequestBatchRow> rowKey="key" dataSource={batches} pagination={false}
-    locale={{ emptyText }} columns={columns} />
+    ]} />
 })
 
 export default function ProjectDetailPage() {
@@ -308,6 +329,7 @@ export default function ProjectDetailPage() {
 }
 
 function ProjectDetail({ projectId, scope }: { projectId: string; scope: string }) {
+  const mobile = Grid.useBreakpoint().md === false
   const location = useLocation()
   const navigate = useNavigate()
   const { user } = useAuth()
@@ -352,6 +374,7 @@ function ProjectDetail({ projectId, scope }: { projectId: string; scope: string 
   const pendingFocusRef = useRef(returnView?.focusId ?? restoredAlbumView?.focusPhotoId ?? null)
   const [pinning, setPinning] = useState(false)
   const galleryRef = useRef<HTMLDivElement>(null)
+  const requestsRef = useRef<HTMLDivElement>(null)
   const [tagMode, setTagMode] = useState<BatchTagMode | null>(null)
   // 活动选题的选片人维护。候选账号只在弹窗打开时才去取——它是一条全量用户列表，
   // 对只是来看看选题的人没有必要。
@@ -869,8 +892,7 @@ function ProjectDetail({ projectId, scope }: { projectId: string; scope: string 
   const presetTags = project?.tags || []
   const selectedAlbumPhotos = useMemo(
     () => data.photos.filter(photo => selectedAlbumIdSet.has(photo.id)), [data.photos, selectedAlbumIdSet])
-  const downloadablePhotoCount = useMemo(
-    () => data.photos.filter(photo => isDownloadableStatus(photo.status)).length, [data.photos])
+  const hasSelectablePhotos = filteredPhotos.some(photo => isDownloadableStatus(photo.status))
   const selectionFull = selectedAlbumPhotoIds.length >= 200
   const albumActions = [
     ...(canTag ? [
@@ -884,6 +906,88 @@ function ProjectDetail({ projectId, scope }: { projectId: string; scope: string 
     ...(canRemovePhotos ? [{ key: 'detach', label: '移出选题', icon: <DisconnectOutlined />, danger: true,
       loading: removingPhotos, disabled: batchDownloading, onClick: confirmRemovePhotos }] : []),
   ]
+  // 桌面按钮与手机菜单共用权限、确认流程和禁用原因。只有打开面板的操作注册快捷执行。
+  const addPhotos = canAdopt && project?.status === 'ACTIVE'
+  const showAddButton = addPhotos && (!mobile || !project?.canSelect)
+  const openGallery = () => setGalleryOpen(true)
+  const tools = project ? projectActions(
+    addPhotos && !showAddButton && { label: '从图库添加图片', icon: <FileImageOutlined />, quick: true, onClick: openGallery },
+    project.canManageSelection && {
+      label: '指定选片人', icon: <TeamOutlined />, quick: true,
+      onClick: () => {
+        setSelectorIds((project.selectors || []).map(selector => String(selector.userId)))
+        setSelectorsOpen(true)
+      },
+    },
+    { label: '被引图片作者', icon: <TeamOutlined />, quick: true, onClick: () => setPhotographersOpen(true) },
+    canViewWorklogs && { label: '本选题工时', icon: <ClockCircleOutlined />, quick: true, onClick: () => setWorklogsOpen(true) },
+    canEdit && !['COMPLETED', 'CANCELLED'].includes(project.status) && {
+      label: '编辑项目', icon: <EditOutlined />, quick: true,
+      onClick: () => {
+        editForm.setFieldsValue({
+          title: project.title, description: project.description, tags: project.tags || [],
+          publicPhotosOnly: !!project.publicPhotosOnly,
+        })
+        setEditOpen(true)
+      },
+    },
+  ) : []
+  const albumReason = albumError ? '相册加载失败，请重试' : '请等待相册加载完成'
+  const management = project ? projectActions(
+    canEdit && project.status === 'DRAFT' && {
+      label: '启动项目', icon: <RocketOutlined />, onClick: () => void changeStatus('ACTIVE'),
+    },
+    canComplete && project.status === 'ACTIVE' && {
+      label: '标记为已完成', icon: <CheckCircleOutlined />,
+      disabled: isEvent && project.canManageSelection && !albumReady, reason: albumReason,
+      onClick: () => isEvent && project.canManageSelection ? setCleanupMode('complete') : void changeStatus('COMPLETED'),
+    },
+    project.status === 'COMPLETED' && user?.permissionGroupCode === 'ADMIN' && { label: '重新开放', onClick: reopen },
+    canEdit && ['DRAFT', 'ACTIVE'].includes(project.status) && {
+      label: '取消项目', icon: <StopOutlined />, danger: true,
+      onClick: () => modal.confirm({
+        title: '确认取消这个项目？', content: '取消后不能再创建需求，已有记录会继续保留。',
+        okText: '确认取消', okButtonProps: { danger: true }, onOk: () => changeStatus('CANCELLED'),
+      }),
+    },
+    // 只有活动选题在结束时清理图片；创作选题的图是按需求交上来的成品，一张也不删。
+    isEvent && project.canManageSelection && project.status === 'COMPLETED' && {
+      label: `清理图片${project.deprecatedCount ? `（${DEPRECATED_TAG_LABEL} ${project.deprecatedCount}）` : ''}`,
+      icon: <DeleteOutlined />, danger: true, disabled: !albumReady, reason: albumReason,
+      onClick: () => setCleanupMode('cleanup'),
+    },
+    canDelete && {
+      label: '删除选题', icon: <DeleteOutlined />, danger: true, disabled: hasBusinessData,
+      reason: '选题下已有需求、图片或采用记录，只能取消，不能删除', onClick: confirmDelete,
+    },
+  ) : []
+  const projectInfo = project && <>
+    {project.description && <MarkdownRenderer value={project.description} />}
+    <div className="project-preset-tags">
+      <Typography.Text type="secondary"><TagsOutlined /> 预设标签</Typography.Text>
+      {presetTags.length
+        ? presetTags.map(tag => <Tag key={tag} color="blue" variant="filled" className="clickable-tag"
+            onClick={() => onPhotoTagClick(tag)}>
+            {tag}</Tag>)
+        : <Typography.Text type="secondary">
+            {isEvent ? '请先设置选片标签' : '允许自定义'}
+          </Typography.Text>}
+    </div>
+    {project.publicPhotosOnly && <div className="project-preset-tags">
+      <Typography.Text type="secondary"><CameraOutlined /> 拍摄者</Typography.Text>
+      <Tag color="cyan" variant="filled">仅接收公共照片</Tag>
+      <Typography.Text type="secondary">不计被引</Typography.Text>
+    </div>}
+    {(isEvent || !!project.selectors?.length) && <div className="project-preset-tags">
+      <Typography.Text type="secondary"><TeamOutlined /> 选片人</Typography.Text>
+      {project.selectors?.length
+        ? project.selectors.map(selector => <Tag key={String(selector.userId)} variant="filled">
+            {selector.displayName}</Tag>)
+        : <Typography.Text type="secondary">尚未指定</Typography.Text>}
+    </div>}
+  </>
+  const creator = project && <CreatorCard title="选题创建人" creator={project.creator} createdAt={project.createdAt} />
+
   return <DataState loading={loading} error={error} empty={!project} onRetry={reload}
     emptyText="找不到这个项目"
     emptyHint="它可能已经被删除，或者你参与的需求都不在这个项目下。">
@@ -892,123 +996,95 @@ function ProjectDetail({ projectId, scope }: { projectId: string; scope: string 
         <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate('/projects')}>返回项目列表</Button>
         <div className="project-detail-heading">
           <div>
-            <Space><Tag variant="filled">项目 #{project.id}</Tag>
-              <Tag color={isEvent ? 'purple' : 'default'} variant="filled">
-                {isEvent ? '活动选题' : '创作选题'}</Tag>
-              <StatusTag value={project.status} /></Space>
+            {mobile
+              ? <ProjectIdentity project={project} pinning={pinning} onPin={() => void togglePin()} />
+              : <Space><Tag variant="filled">项目 #{project.id}</Tag>
+                  <Tag color={isEvent ? 'purple' : 'default'} variant="filled">
+                    {isEvent ? '活动选题' : '创作选题'}</Tag>
+                  <StatusTag value={project.status} /></Space>}
             <Typography.Title>{project.title}</Typography.Title>
-            {project.description && <MarkdownRenderer value={project.description} />}
-            <div className="project-preset-tags">
-              <Typography.Text type="secondary"><TagsOutlined /> 预设标签</Typography.Text>
-              {presetTags.length
-                ? presetTags.map(tag => <Tag key={tag} color="blue" variant="filled" className="clickable-tag"
-                    onClick={() => onPhotoTagClick(tag)}>
-                    {tag}</Tag>)
-                : <Typography.Text type="secondary">
-                    {isEvent ? '请先设置选片标签' : '允许自定义'}
-                  </Typography.Text>}
-            </div>
-            {project.publicPhotosOnly && <div className="project-preset-tags">
-              <Typography.Text type="secondary"><CameraOutlined /> 拍摄者</Typography.Text>
-              <Tag color="cyan" variant="filled">仅接收公共照片</Tag>
-              <Typography.Text type="secondary">不计被引</Typography.Text>
-            </div>}
-            {(isEvent || !!project.selectors?.length) && <div className="project-preset-tags">
-              <Typography.Text type="secondary"><TeamOutlined /> 选片人</Typography.Text>
-              {project.selectors?.length
-                ? project.selectors.map(selector => <Tag key={String(selector.userId)} variant="filled">
-                    {selector.displayName}</Tag>)
-                : <Typography.Text type="secondary">尚未指定</Typography.Text>}
-            </div>}
+            {!mobile && projectInfo}
           </div>
-          <Space wrap>
-            <Button icon={project.pinned ? <PushpinFilled /> : <PushpinOutlined />} loading={pinning}
+          <Space wrap className="project-actions">
+            {!mobile && <Button icon={project.pinned ? <PushpinFilled /> : <PushpinOutlined />} loading={pinning}
               aria-pressed={!!project.pinned} onClick={() => void togglePin()}>
-              {project.pinned ? '取消置顶' : '置顶'}</Button>
+              {project.pinned ? '取消置顶' : '置顶'}</Button>}
             {project.canSelect && <Button type="primary" icon={<ScissorOutlined />}
               {...quickButton(() => navigate(`/projects/${projectId}/select`))}>进入选片</Button>}
-            {project.canManageSelection && <Button icon={<TeamOutlined />} {...quickButton(() => {
-              setSelectorIds((project.selectors || []).map(selector => String(selector.userId)))
-              setSelectorsOpen(true)
-            })}>指定选片人</Button>}
-            {canAdopt && project.status === 'ACTIVE' &&
-              <Button icon={<FileImageOutlined />} {...quickButton(() => setGalleryOpen(true))}>从图库添加图片</Button>}
-            <Button icon={<TeamOutlined />} {...quickButton(() => setPhotographersOpen(true))}>被引图片作者</Button>
-            {canViewWorklogs && <Button icon={<ClockCircleOutlined />} {...quickButton(() => setWorklogsOpen(true))}>
-              本选题工时</Button>}
+            {showAddButton && <Button icon={<FileImageOutlined />} type={mobile ? 'primary' : 'default'}
+              {...quickButton(openGallery)}>从图库添加图片</Button>}
             {canShare && <Button icon={<ShareAltOutlined />}
               {...quickButton(() => { setShareSelectedOnOpen(false); setShareOpen(true) })}>分享链接</Button>}
-            {canEdit && <>
-            {project.status !== 'COMPLETED' && project.status !== 'CANCELLED' &&
-              <Button icon={<EditOutlined />} {...quickButton(() => {
-                editForm.setFieldsValue({
-                  title: project.title, description: project.description, tags: project.tags || [],
-                  publicPhotosOnly: !!project.publicPhotosOnly,
-                })
-                setEditOpen(true)
-              })}>编辑项目</Button>}
-            </>}
+            {mobile
+              ? <PageActionMenu items={[...tools, ...management]} ariaLabel="更多项目操作" />
+              : tools.map(item => <Button key={item.label} icon={item.icon} {...quickButton(item.onClick)}>{item.label}</Button>)}
           </Space>
         </div>
       </section>
 
-      <Row gutter={[16, 16]} className="project-summary">
-        <Col span={8}><Card><Statistic title="图片需求" value={project.requestCount || 0} prefix={<UnorderedListOutlined />} /></Card></Col>
-        <Col span={8}><Card><Statistic title="项目图片" value={project.photoCount || 0} prefix={<FileImageOutlined />} /></Card></Col>
-        <Col span={8}><Card><Statistic title="已采纳" value={project.adoptionCount || 0} prefix={<CheckCircleOutlined />} /></Card></Col>
-      </Row>
-
-      <CreatorCard title="选题创建人" creator={project.creator} createdAt={project.createdAt} />
-
-      <Card className={`state-guide state-${project.status.toLowerCase()}`}>
-        <div>
-          <Typography.Title level={4}>{projectStateCopy[project.status].title}</Typography.Title>
-          <Typography.Paragraph>{projectStateCopy[project.status].description}</Typography.Paragraph>
+      {mobile ? <>
+        <div className="project-jumps">
+          <button type="button" aria-label="跳转到图片需求" aria-describedby="project-request-count"
+            onClick={() => jumpToSection(requestsRef.current)}>
+            图片需求 <strong id="project-request-count">{project.requestCount ?? 0}</strong><DownOutlined />
+          </button>
+          <button type="button" aria-label="跳转到项目相册" aria-describedby="project-photo-count"
+            onClick={() => jumpToSection(galleryRef.current)}>
+            项目相册 <strong id="project-photo-count">{project.photoCount ?? 0}</strong><DownOutlined />
+          </button>
+          <span>已采纳 <strong>{project.adoptionCount ?? 0}</strong></span>
         </div>
-        <Space wrap>
-          {canEdit && project.status === 'DRAFT' && <Button type="primary" icon={<RocketOutlined />} onClick={() => void changeStatus('ACTIVE')}>启动项目</Button>}
-          {canComplete && project.status === 'ACTIVE' && <Button type="primary" icon={<CheckCircleOutlined />}
-            disabled={isEvent && project.canManageSelection && !albumReady}
-            onClick={() => isEvent && project.canManageSelection
-              ? setCleanupMode('complete')
-              : void changeStatus('COMPLETED')}>标记为已完成</Button>}
-          {canEdit && ['DRAFT', 'ACTIVE'].includes(project.status) && <Button danger icon={<StopOutlined />}
-            onClick={() => modal.confirm({ title: '确认取消这个项目？', content: '取消后不能再创建需求，已有记录会继续保留。',
-              okText: '确认取消', okButtonProps: { danger: true }, onOk: () => changeStatus('CANCELLED') })}>取消项目</Button>}
-          {/* 只有活动选题在结束时清理图片；创作选题的图片是按需求交上来的成品，一张也不删。 */}
-          {isEvent && project.canManageSelection && project.status === 'COMPLETED' &&
-            <Button danger icon={<DeleteOutlined />} disabled={!albumReady} onClick={() => setCleanupMode('cleanup')}>
-              清理图片{project.deprecatedCount ? `（${DEPRECATED_TAG_LABEL} ${project.deprecatedCount}）` : ''}</Button>}
-          {project.status === 'COMPLETED' && user?.permissionGroupCode === 'ADMIN' && <Button type="primary" onClick={reopen}>重新开放</Button>}
-          {canDelete && (hasBusinessData
-            ? <Tooltip title="选题下已有需求、图片或采用记录，只能取消，不能删除">
-                {/* 禁用的 <button> 不派发鼠标事件，不套一层包裹元素 Tooltip 就永远不会弹。 */}
-                <span style={{ display: 'inline-block' }}>
-                  <Button danger disabled icon={<DeleteOutlined />}>删除选题</Button>
-                </span>
-              </Tooltip>
-            : <Button danger icon={<DeleteOutlined />} onClick={confirmDelete}>删除选题</Button>)}
-        </Space>
-      </Card>
+        <details className="project-info">
+          <summary>项目资料{project.creator && <span>创建人 · {creatorHeading(project.creator)}</span>}<DownOutlined /></summary>
+          <p>项目 #{project.id} · {projectStateCopy[project.status].description}</p>
+          {projectInfo}
+          {creator}
+        </details>
+      </> : <>
+        <Row gutter={[16, 16]} className="project-summary">
+          <Col span={8}><Card><Statistic title="图片需求" value={project.requestCount || 0} prefix={<UnorderedListOutlined />} /></Card></Col>
+          <Col span={8}><Card><Statistic title="项目图片" value={project.photoCount || 0} prefix={<FileImageOutlined />} /></Card></Col>
+          <Col span={8}><Card><Statistic title="已采纳" value={project.adoptionCount || 0} prefix={<CheckCircleOutlined />} /></Card></Col>
+        </Row>
+        {creator}
+        <Card className={`state-guide state-${project.status.toLowerCase()}`}>
+          <div>
+            <Typography.Title level={4}>{projectStateCopy[project.status].title}</Typography.Title>
+            <Typography.Paragraph>{projectStateCopy[project.status].description}</Typography.Paragraph>
+          </div>
+          <Space wrap>
+            {management.map(item => {
+              const button = <Button key={item.label} type={item.danger ? 'default' : 'primary'}
+                icon={item.icon} danger={item.danger} disabled={item.disabled} onClick={item.onClick}>{item.label}</Button>
+              // 禁用按钮不派发鼠标事件，提示挂在外层。
+              return item.disabled && item.reason
+                ? <Tooltip key={item.label} title={item.reason}><span style={{ display: 'inline-block' }}>{button}</span></Tooltip>
+                : button
+            })}
+          </Space>
+        </Card>
+      </>}
 
-      <Card title="图片需求" extra={canCreateRequest && ['DRAFT', 'ACTIVE'].includes(project.status) &&
+      <Card ref={requestsRef} className="project-requests" tabIndex={mobile ? -1 : undefined}
+        title="图片需求" extra={canCreateRequest && ['DRAFT', 'ACTIVE'].includes(project.status) &&
         <Button type="primary" icon={<PlusOutlined />} {...quickButton(() => setRequestOpen(true))}>新建需求</Button>}>
-        <ProjectRequestTable requests={data.requests} campuses={data.campuses} onOpen={onOpenRequest}
+        <ProjectRequestTable requests={data.requests} campuses={data.campuses} onOpen={onOpenRequest} mobile={mobile}
           emptyText={canViewRequests ? '这个项目还没有图片需求'
             : '你的权限组没有需求访问权限，这里不显示需求'} />
       </Card>
 
       <Card
         ref={galleryRef}
+        tabIndex={mobile ? -1 : undefined}
         className="project-photo-gallery"
         title={albumLoading ? '项目相册（加载中）' : albumError ? '项目相册' : filtersActive
           ? `项目相册（${filteredPhotos.length} / ${data.photos.length}）`
           : `项目相册（${data.photos.length}）`}
-        extra={canSelectPhotos && <Button type="link" disabled={!albumReady || !downloadablePhotoCount || batchDownloading}
+        extra={canSelectPhotos && <Button type="link" disabled={!albumReady || !hasSelectablePhotos || batchDownloading}
           onClick={selectAllVisiblePhotos}>{filtersActive ? '全选筛选结果' : '全选'}</Button>}
       >
         <DataState loading={albumLoading} fallback={<PhotoGridPlaceholder />} error={albumError} onRetry={reloadAlbum}>
-        {!!data.photos.length && <ProjectPhotoFilterBar value={photoFilters} onChange={updatePhotoFilters}
+        {!!data.photos.length && <ProjectPhotoFilterBar value={photoFilters} onChange={updatePhotoFilters} compact={mobile}
           tagOptions={tagFilterOptions} photographerOptions={photographerOptions}
           historyScope={`project:${projectId}`} />}
         {filteredPhotos.length ? <>
@@ -1048,7 +1124,7 @@ function ProjectDetail({ projectId, scope }: { projectId: string; scope: string 
             onChange={changePhotoPage} />
         </> : <div className="empty-state">
           {data.photos.length ? '没有符合筛选条件的图片' : '这个选题还没有上传图片'}
-          {filtersActive && <Button type="link" onClick={() => updatePhotoFilters(emptyProjectPhotoFilters)}>
+          {!data.photos.length && filtersActive && <Button type="link" onClick={() => updatePhotoFilters(emptyProjectPhotoFilters)}>
             清空筛选</Button>}
         </div>}
         </DataState>

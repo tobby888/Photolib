@@ -1,6 +1,6 @@
 import { useDialogCommand } from './useDialogCommand'
 import {
-  Alert, App as AntApp, Badge, Button, Dropdown, Grid, Layout, Menu, Popover, Progress, Result, Space,
+  Alert, App as AntApp, Badge, Button, Dropdown, Layout, Menu, Popover, Progress, Result, Space,
 } from 'antd'
 import {
   BarChartOutlined, BellOutlined, BookOutlined, CameraOutlined, CloudUploadOutlined, ContactsOutlined, ControlOutlined,
@@ -27,7 +27,8 @@ import {
 import RouteErrorBoundary from './RouteErrorBoundary'
 import SiteFooter from './SiteFooter'
 import UserAvatar from './UserAvatar'
-import LiquidGlassSurface from './LiquidGlassSurface'
+import ShellSidebar from './ShellSidebar'
+import useShellNavigation from './useShellNavigation'
 import { LibrarySearch } from './PhotoSearch'
 import { Personalization, QuickAccessButton } from './Personalization'
 import { WorkspaceNav } from './workspaceNav'
@@ -83,7 +84,7 @@ const TwoFactorSettingsModal = lazy(() => import('./TwoFactorSettingsModal'))
 const StepUpHost = lazy(() => import('./StepUpHost'))
 const NotificationPanel = lazy(() => import('./NotificationPanel'))
 
-const { Header, Sider, Content } = Layout
+const { Header, Content } = Layout
 
 function BrandCopy({ title, slogan }: Pick<BrandingSettings, 'title' | 'slogan'>) {
   const copyRef = useRef<HTMLDivElement>(null)
@@ -336,16 +337,11 @@ function Shell({ showMyWorklogs }: { showMyWorklogs: boolean }) {
   const { message } = AntApp.useApp()
   const navigate = useNavigate()
   const location = useLocation()
-  const screens = Grid.useBreakpoint()
-  const [collapsed, setCollapsed] = useState(() => window.innerWidth < 768)
+  const { mobile, collapsed, setCollapsed } = useShellNavigation(`photolib.sidebar.workspace.${user?.id}`)
   const branding = useBranding()
   const [avatarSettingsOpen, setAvatarSettingsOpen] = useDialogCommand('avatarSettings', !!user)
   const [shortcutSettingsOpen, setShortcutSettingsOpen] = useDialogCommand('photoKeys', !!user)
   const [twoFactorOpen, setTwoFactorOpen] = useState(false)
-  const mobile = screens.md === undefined ? window.innerWidth < 768 : !screens.md
-  useEffect(() => {
-    setCollapsed(mobile)
-  }, [mobile])
   // 未登录时外壳只是"马上跳登录页"的一层壳（早退发生在下面的 Navigate），但 Hook
   // 已经跑过了：不挡住下面两个轮询，匿名访客每次落到外壳（首页，或路径式深链被
   // 弹回来的那一下）都会去打需要鉴权的接口，连带触发一次注定失败的 /auth/refresh。
@@ -353,14 +349,6 @@ function Shell({ showMyWorklogs }: { showMyWorklogs: boolean }) {
   // 原「系统管理」已经搬进独立的管理员面板；图库这边只留入口（顶栏按钮 + 头像菜单）。
   const isAdmin = user?.permissionGroupCode === 'ADMIN'
   const sections = useContext(WorkspaceNav)
-  useEffect(() => {
-    if (!mobile || collapsed) return
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setCollapsed(true)
-    }
-    window.addEventListener('keydown', dismiss)
-    return () => window.removeEventListener('keydown', dismiss)
-  }, [mobile, collapsed])
 
   if (!user) return <Navigate to="/login" replace state={{ from: location }} />
   // 被强制两步验证却还没绑定：先去绑定，排在首次改密之前（后端在绑定前也不放行改密）。
@@ -395,40 +383,25 @@ function Shell({ showMyWorklogs }: { showMyWorklogs: boolean }) {
       ? '/surveys'
       : location.pathname === '/' ? '/' : `/${location.pathname.split('/')[1]}`
   const showSearch = !/^\/(photos|favorites)\/?$/.test(location.pathname)
-  return <Layout className="app-shell workspace">
-    <div className="app-shell-ambient" aria-hidden="true" />
-    {mobile && !collapsed && <button type="button" className="nav-scrim" aria-label="关闭菜单" onClick={() => setCollapsed(true)} />}
-    <Sider className="side-nav liquid-glass-host" width={218} collapsedWidth={mobile ? 0 : 72}
-      collapsed={collapsed} breakpoint="md" trigger={null} theme="light">
-      <LiquidGlassSurface
-        preset="sidebar"
-        snapshot=".app-shell-ambient"
-        refreshKey={collapsed ? 'collapsed' : 'expanded'}
-        disabled={mobile}
-      />
-      <button type="button" className="brand" data-liquid-ignore="" aria-label={branding.title} title={branding.slogan}
+  return <Layout hasSider={!mobile} className="app-shell workspace">
+    <ShellSidebar mobile={mobile} collapsed={collapsed} close={() => setCollapsed(true)}>
+      <button type="button" className="brand" aria-label={branding.title} title={branding.slogan}
         onClick={() => { navigate('/'); if (mobile) setCollapsed(true) }}>
         <div className={`brand-mark ${(branding.displayIconType ?? branding.iconType) === 'custom' ? 'brand-mark-custom' : ''}`}>
           <BrandGlyph branding={branding} />
         </div>
-        {!collapsed && <BrandCopy title={branding.title} slogan={branding.slogan} />}
+        {(!collapsed || mobile) && <BrandCopy title={branding.title} slogan={branding.slogan} />}
       </button>
-      <div className="side-nav-scroll" data-liquid-ignore="">
-        <SlidingNavStage activeKey={selected} collapsed={collapsed} variant="light">
+      <div className="side-nav-scroll">
+        <SlidingNavStage activeKey={selected} collapsed={collapsed && !mobile}>
           <Menu theme="light" mode="inline" selectedKeys={[selected]} items={sections}
             onClick={({ key }) => { navigate(key); if (mobile) setCollapsed(true) }} />
         </SlidingNavStage>
       </div>
-    </Sider>
+    </ShellSidebar>
     <Layout className="app-shell-main">
-      <Header className="topbar liquid-glass-host">
-        <LiquidGlassSurface
-          preset="topbar"
-          snapshot=".app-shell-main"
-          refreshKey={`${location.pathname}${location.search}:${collapsed}`}
-          disabled={mobile}
-        />
-        <div className="topbar-leading" data-liquid-ignore="">
+      <Header className="topbar">
+        <div className="topbar-leading">
           <Button type="text" className="collapse-button" aria-label={collapsed ? '展开侧栏' : '收起侧栏'} aria-expanded={!collapsed}
             icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
             onClick={() => setCollapsed(!collapsed)} />
@@ -436,7 +409,7 @@ function Shell({ showMyWorklogs }: { showMyWorklogs: boolean }) {
             ? <strong className="bar-brand">{branding.title}</strong>
             : showSearch && <LibrarySearch key={location.pathname} mobile={false} />}
         </div>
-        <div className="topbar-actions" data-liquid-ignore="">
+        <div className="topbar-actions">
           {mobile && showSearch && <LibrarySearch key={location.pathname} mobile />}
           <QuickAccessButton />
           {isAdmin && <Button className="admin-entry-button" icon={<ControlOutlined />}

@@ -1,13 +1,13 @@
 import { useSpreadsheetExport } from '../BatchDownloadModal'
 import { useDialogCommand, usePageCommand } from '../useDialogCommand'
 import {
-  Alert, App, Button, Card, DatePicker, Dropdown, Form, Grid, Input, InputNumber, Modal, Segmented, Select, Space, Tag,
+  Alert, App, Button, Card, DatePicker, Dropdown, Form, Input, InputNumber, Modal, Segmented, Select, Space, Tag,
   Typography,
 } from 'antd'
 import {
   CheckOutlined, ClockCircleOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, MoreOutlined, PlusOutlined, StopOutlined,
 } from '@ant-design/icons'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { api, emptyPage, qs } from '../api'
@@ -16,7 +16,7 @@ import type {
   Campus, CampusMember, EntityId, PageData, PhotoRequest, Project, Worklog, WorklogMemberPair,
 } from '../types'
 import { DataState, formatMinutes, PageTitle, StatusTag } from '../components'
-import { ContentFitTable, TableEllipsisText } from '../ContentFitTable'
+import { ContentFitTable } from '../ContentFitTable'
 import WorklogMemberAutoComplete from '../WorklogMemberAutoComplete'
 import { useLoad } from '../hooks'
 import { canViewProjects, hasPermission } from '../permissions'
@@ -24,8 +24,11 @@ import {
   campusNameOf, canFileWithoutRequest, membersForRequest, memberOptionsAnyCampus, requestSelectOptions,
 } from '../worklogForm'
 import {
+  WORKLOG_CHECKBOX_WIDTH,
+  WORKLOG_COLUMNS,
   WORKLOG_OWNER_ACTION_MIN_WIDTH,
   WORKLOG_REVIEW_ACTION_MIN_WIDTH,
+  worklogTableMinWidth,
 } from '../tableActionWidths'
 import ListPagination from '../ListPagination'
 import WorklogCorrectionModal from '../WorklogCorrectionModal'
@@ -68,12 +71,27 @@ const SOURCE_OPTIONS = [
   { value: 'OPEN_PROJECT', label: '开放项目' },
 ]
 
+function useWorklogLayout(reviewer: boolean) {
+  const panel = useRef<HTMLDivElement>(null)
+  const [compact, setCompact] = useState(true)
+  useLayoutEffect(() => {
+    const node = panel.current
+    if (!node) return
+    // 侧栏展开、收起也会改变表格可用宽度。只在跨过阈值时切换渲染分支。
+    const threshold = worklogTableMinWidth(reviewer)
+    const measure = () => setCompact(node.clientWidth < threshold)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [reviewer])
+  return { panel, compact }
+}
 
 export default function WorklogsPage() {
   const { user } = useAuth()
   const { message, modal } = App.useApp()
   const [form] = Form.useForm()
-  const mobile = !Grid.useBreakpoint().md
   const [reasonPrompt, setReasonPrompt] = useState<ReasonPrompt | null>(null)
   const [batchResult, setBatchResult] = useState<WorklogBatchResult | null>(null)
   const { run, pending, buttonProps } = useRowActions()
@@ -124,6 +142,7 @@ export default function WorklogsPage() {
     if (projectFilter) clearProjectFilter()
   }
   const reviewer = hasPermission(user, 'WORKLOG_CONFIRM')
+  const { panel, compact } = useWorklogLayout(reviewer)
   const canExport = hasPermission(user, 'WORKLOG_EXPORT')
   usePageCommand('exportWorklog', canExport, () => setExportOpen(true))
   const canSubmit = hasPermission(user, 'WORKLOG_SUBMIT')
@@ -351,59 +370,56 @@ export default function WorklogsPage() {
     const mayDelete = reviewer || (canSubmit && item.userId === user?.id && editable)
     const mayReview = reviewer && item.status === 'SUBMITTED'
     if (!maySubmit && !mayDelete && !mayReview && !isAdmin) return null
-    return <Space wrap={mobile}>
+    return <Space wrap={compact} className="worklog-row-actions">
       {maySubmit && <Button className="row-action-plain" {...buttonProps(item.id, 'submit')}
         onClick={() => void runAction(item, 'submit')}>提交</Button>}
-      {!mobile && isAdmin && <Button icon={<EditOutlined />} disabled={pending.has(item.id)}
-        onClick={() => setCorrecting(item)}>修改</Button>}
       {mayReview && <>
         <Button type="primary" icon={<CheckOutlined />} {...buttonProps(item.id, 'confirm')}
           onClick={() => void runAction(item, 'confirm')}>批准</Button>
         <Button icon={<StopOutlined />} {...buttonProps(item.id, 'reject')}
           onClick={() => rejectWorklog(item)}>退回</Button>
       </>}
-      {!mobile && mayDelete && <Button danger type="text" icon={<DeleteOutlined />} {...buttonProps(item.id, 'delete')}
-        onClick={() => confirmDelete(item)}>删除</Button>}
-      {mobile && (isAdmin || mayDelete) && <Dropdown trigger={['click']} disabled={pending.has(item.id)}
+      {(isAdmin || mayDelete) && <Dropdown trigger={['click']} placement="bottomRight" disabled={pending.has(item.id)}
         menu={{ items: [
           isAdmin ? { key: 'edit', label: '修改', icon: <EditOutlined />, onClick: () => setCorrecting(item) } : null,
           mayDelete ? { key: 'delete', label: '删除', danger: true, icon: <DeleteOutlined />, onClick: () => confirmDelete(item) } : null,
         ] }}>
-        <Button type="text" aria-label="更多工时操作" icon={<MoreOutlined />} {...buttonProps(item.id, 'delete')} />
+        <Button type="text" aria-label={`更多工时操作，${item.memberName} ${item.workDate}`}
+          icon={<MoreOutlined />} {...buttonProps(item.id, 'delete')} />
       </Dropdown>}
     </Space>
+  }
+
+  const renderText = (value?: string | null) => {
+    if (!value || value.length <= 6) return <span>{value || '—'}</span>
+    return <Typography.Paragraph className="worklog-review-title"
+      ellipsis={{ rows: 2, expandable: 'collapsible', symbol: expanded => expanded ? '收起' : '展开' }}>
+      {value}
+    </Typography.Paragraph>
   }
 
   const renderSource = (item: Worklog) => {
     const origin = item.shareLinkId
       ? `${item.requestTitle || item.projectTitle || '已删除的选题'}${item.shareLinkName ? ` · ${item.shareLinkName}` : ''}`
       : item.requestTitle
-    const title = (value?: string | null, maxWidth = 250) => {
-      if (!mobile) return <TableEllipsisText maxWidth={maxWidth} value={value} />
-      if (!value || value.length <= 16) return <span>{value || '—'}</span>
-      return <Typography.Paragraph className="worklog-review-title"
-        ellipsis={{ rows: 2, expandable: 'collapsible', symbol: expanded => expanded ? '收起' : '展开' }}>
-        {value}
-      </Typography.Paragraph>
-    }
     if (item.customProjectTitle) {
       return <div className="worklog-source">
         <Tag color="gold" variant="filled">自定义选题</Tag>
-        {title(`${item.customProjectTitle}${origin ? ` · ${origin}` : ''}`, 200)}
+        {renderText(`${item.customProjectTitle}${origin ? ` · ${origin}` : ''}`)}
       </div>
     }
     if (item.openProjectId) {
       return <div className="worklog-source">
         <Tag color="cyan" variant="filled">开放项目</Tag>
-        {title(item.projectTitle || '已删除的选题')}
+        {renderText(item.projectTitle || '已删除的选题')}
       </div>
     }
     return item.shareLinkId
       ? <div className="worklog-source">
         <Tag color="purple" variant="filled">上传链接</Tag>
-        {title(origin)}
+        {renderText(origin)}
       </div>
-      : title(origin)
+      : renderText(origin)
   }
 
   const exportWorklogs = () => {
@@ -432,7 +448,7 @@ export default function WorklogsPage() {
         <WorklogMemberAutoComplete
           variant="search"
           pairs={worklogMembers}
-          placeholder="搜索成员姓名、学号、说明或需求"
+          placeholder="搜姓名、学号、说明或需求"
           style={{ width: 260 }}
           value={keywordText}
           onChange={next => {
@@ -453,7 +469,7 @@ export default function WorklogsPage() {
             from: values?.[0]?.format('YYYY-MM-DD') || '',
             to: values?.[1]?.format('YYYY-MM-DD') || '',
           })} />
-        {canPickProject && <Select allowClear showSearch placeholder="全部选题" style={{ width: 200 }}
+        {canPickProject && <Select allowClear showSearch placeholder="全部选题" style={{ width: 176 }}
           value={projectFilter || undefined} options={projectSelectOptions} loading={projectsLoading}
           filterOption={false} onSearch={setProjectSearch}
           notFoundContent={projectsLoading ? '加载中…' : '没有匹配的选题'}
@@ -461,7 +477,7 @@ export default function WorklogsPage() {
         {!canPickProject && projectFilter && <Tag closable color="blue"
           onClose={event => { event.preventDefault(); clearProjectFilter() }}>只看选题 #{projectFilter} 的工时</Tag>}
         {reviewer && campusFilterOptions.length > 1 && <Select allowClear showSearch optionFilterProp="label"
-          placeholder="全部校区" style={{ width: 140 }} value={filters.campusId || undefined}
+          placeholder="全部校区" style={{ width: 120 }} value={filters.campusId || undefined}
           options={campusFilterOptions} onChange={(campusId = '') => updateFilters({ campusId })} />}
         {filtered && <Button type="link" onClick={resetFilters}>清空筛选</Button>}
       </Space>
@@ -485,7 +501,7 @@ export default function WorklogsPage() {
         <ClockCircleOutlined /> 当前页共 {formatMinutes(data.items.reduce((sum, item) => sum + item.shootingMinutes + item.retouchingMinutes, 0))}
       </span>
     </Card>
-    <Card>
+    <Card ref={panel} className="worklog-results">
       {batchResult && <Alert className="worklog-batch-result" role="alert" type="warning" showIcon
         closable={{ onClose: () => setBatchResult(null) }}
         title={`${batchResult.action === 'confirm' ? '批准' : '删除'}成功 ${batchResult.succeeded} 条，失败 ${batchResult.failures.length} 条`}
@@ -502,13 +518,14 @@ export default function WorklogsPage() {
           : reviewer
             ? '成员提交工时、或有人通过上传链接申报工时后，会出现在这里等你确认或退回。'
             : '拍完、修完就来填一笔，导出统计时用的就是这些记录。'}>
-        {mobile ? <WorklogReviewList items={data.items} selectedIds={selectedIds}
+        {compact ? <WorklogReviewList items={data.items} selectedIds={selectedIds}
           pending={pending} onSelect={reviewer ? selectRows : undefined}
           renderActions={renderActions} renderSource={renderSource} /> : <ContentFitTable
           rowKey="id"
           dataSource={data.items}
           pagination={false}
           rowSelection={reviewer ? {
+            columnWidth: WORKLOG_CHECKBOX_WIDTH,
             // preserveSelectedRowKeys 不是可选的：没有它，antd 会在每次勾选时把不在当前页
             // （dataSource）里的 key 全部滤掉，翻页回来勾选就没了。见 src/rowSelection.ts。
             preserveSelectedRowKeys: true,
@@ -517,26 +534,24 @@ export default function WorklogsPage() {
             onChange: selectRows,
           } : undefined}
           columns={[
-            // 每列给定宽度并禁止折行：之前全靠内容撑开，「需求」里的标签和标题、姓名和学号会
-            // 各自乱换行，同一行高低不齐，看起来参差。
-            { title: '日期', dataIndex: 'workDate', width: 112,
-              render: value => <span className="worklog-nowrap">{dayjs(value).format('YYYY-MM-DD')}</span> },
-            { title: '需求 / 选题', dataIndex: 'requestTitle', width: 280,
-              render: (_, item: Worklog) => renderSource(item) },
-            { title: '成员', dataIndex: 'memberName', width: 130, render: (value, item: Worklog) =>
+            { title: '成员', dataIndex: 'memberName', width: WORKLOG_COLUMNS.member, render: (value, item: Worklog) =>
               <div className="worklog-member">
-                <span className="worklog-nowrap">{value || '—'}</span>
+                <strong>{value || '—'}</strong>
                 <span className="worklog-student-id">{item.memberStudentId || '—'}</span>
               </div> },
-            { title: '拍摄', dataIndex: 'shootingMinutes', width: 100,
+            { title: '日期', dataIndex: 'workDate', width: WORKLOG_COLUMNS.date,
+              render: value => <span className="worklog-nowrap">{dayjs(value).format('YYYY-MM-DD')}</span> },
+            { title: '需求 / 选题', dataIndex: 'requestTitle', minWidth: WORKLOG_COLUMNS.source,
+              render: (_, item: Worklog) => <div className="worklog-topic">{renderSource(item)}</div> },
+            { title: '拍摄', dataIndex: 'shootingMinutes', width: WORKLOG_COLUMNS.shooting, align: 'right',
               render: value => <span className="worklog-nowrap">{formatMinutes(value)}</span> },
-            { title: '修图', dataIndex: 'retouchingMinutes', width: 100,
+            { title: '修图', dataIndex: 'retouchingMinutes', width: WORKLOG_COLUMNS.retouching, align: 'right',
               render: value => <span className="worklog-nowrap">{formatMinutes(value)}</span> },
-            { title: '说明', dataIndex: 'remark', width: 260,
-              render: value => <TableEllipsisText value={value} maxWidth={230} /> },
-            { title: '状态', dataIndex: 'status', width: 96, render: value => <StatusTag value={value} /> },
-            { title: '操作', fixed: 'right' as const, minWidth: reviewer ? WORKLOG_REVIEW_ACTION_MIN_WIDTH : WORKLOG_OWNER_ACTION_MIN_WIDTH,
-              className: 'table-action-cell', render: (_, item: Worklog) => renderActions(item) },
+            { title: '说明', dataIndex: 'remark', minWidth: WORKLOG_COLUMNS.remark,
+              render: value => <div className="worklog-note">{renderText(value)}</div> },
+            { title: '状态', dataIndex: 'status', width: WORKLOG_COLUMNS.status, render: value => <StatusTag value={value} /> },
+            { title: '操作', fixed: 'right' as const, width: reviewer ? WORKLOG_REVIEW_ACTION_MIN_WIDTH : WORKLOG_OWNER_ACTION_MIN_WIDTH,
+              className: 'table-action-cell', align: 'right', render: (_, item: Worklog) => renderActions(item) },
           ]}
         />}
         {/* 翻页不清空勾选：跨页选完一批再统一批准是审核时的常规动作。 */}
