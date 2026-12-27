@@ -9,6 +9,7 @@ import cn.photolib.storage.ObjectStorageService;
 import cn.photolib.photo.PhotoProcessingWorkspace;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.ImportRuntimeHints;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -24,6 +25,7 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 @Slf4j
+@ImportRuntimeHints(ZipPageCache.Hints.class)
 public class BatchProcessingService {
     private final PhotoUploadBatchMapper batchMapper;
     private final PhotoUploadItemMapper itemMapper;
@@ -57,7 +59,7 @@ public class BatchProcessingService {
         try {
             try (InputStream source = storage.open(batch.getArchiveObjectKey())) {
                 extracted = zipExtractor.extractKeepingNames(source,
-                        extension -> workspace.createBatchFile(batchId, extension),
+                        ZipPageCache.guard(extension -> workspace.createBatchFile(batchId, extension)),
                         uploadLimits.galleryZipLimits());
             }
             persistExtracted(batchId, extracted);

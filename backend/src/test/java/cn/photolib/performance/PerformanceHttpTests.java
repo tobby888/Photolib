@@ -279,12 +279,20 @@ class PerformanceHttpTests {
         String samples = read(samplesKey);
         assertThat(samples).startsWith("﻿\"时间\",\"进程CPU(%)\"");
         assertThat(samples.split("\r\n").length).isGreaterThanOrEqualTo(2);
-        assertThat(read(eventsKey.replace("events.csv", "session.csv"))).contains("压测前基线").contains("管理员手动停止");
+        assertThat(samples.lines()).allSatisfy(line -> assertThat(line.split(",", -1)).hasSize(30));
+        assertThat(read(eventsKey.replace("events.csv", "session.csv")))
+                .contains("压测前基线", "管理员手动停止", "采样口径", "图片排队");
 
         mvc.perform(as("admin", get("/api/v1/performance/snapshots/" + id + "/download").param("file", "samples")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.url").isNotEmpty())
                 .andExpect(jsonPath("$.data.fileName").value(org.hamcrest.Matchers.endsWith("-samples.csv")));
+        mvc.perform(as("admin", get("/api/v1/performance/snapshots/" + id + "/download").param("file", "session")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.url").isNotEmpty())
+                .andExpect(jsonPath("$.data.fileName").value(org.hamcrest.Matchers.endsWith("-session.csv")));
+        mvc.perform(as("minister", get("/api/v1/performance/snapshots/" + id + "/download").param("file", "session")))
+                .andExpect(status().isForbidden());
         mvc.perform(as("admin", get("/api/v1/performance/snapshots/" + id + "/download").param("file", "bogus")))
                 .andExpect(status().isBadRequest());
         mvc.perform(as("admin", post("/api/v1/performance/snapshots/" + id + "/retry-export")))
@@ -299,6 +307,43 @@ class PerformanceHttpTests {
                 SELECT action_name FROM audit_log WHERE resource_type = 'PERFORMANCE' AND operator_id = :operator
                 """).param("operator", ADMIN_ID).query(String.class).list();
         assertThat(audited).contains("开始性能快照记录", "停止性能快照记录", "下载性能快照");
+    }
+
+    @Test
+    void samplesKeepHistoricalColumnsAndSeparateMissingLinuxCountersFromZero() throws Exception {
+        String id = "PERFTESTMEMORY000000000000";
+        createdSessions.add(id);
+        LocalDateTime at = LocalDateTime.now(clock).minusHours(2).withNano(0);
+        insertSession(id, at, at.plusMinutes(2));
+        // 模拟升级前后的数据共存，第一条没有 Linux 指标，第二条没有启用交换空间。
+        jdbc.sql("""
+                INSERT INTO perf_snapshot_sample
+                    (session_id, sampled_at, processors, heap_used, heap_committed, heap_max, non_heap_used,
+                     threads, gc_count, gc_time_ms, disk_usable, process_rss, memory_available, file_cache,
+                     swap_total, swap_free, process_swap)
+                VALUES (:id, :first, 2, 100, 200, 400, 0, 8, 1, 5, 8000, NULL, NULL, NULL, NULL, NULL, NULL),
+                       (:id, :next, 2, 110, 200, 400, 0, 9, 2, 8, 7000, 1001, 2002, 3003, 0, 0, 0)
+                """).param("id", id).param("first", at).param("next", at.plusNanos(5_123_000_000L)).update();
+        jdbc.sql("""
+                INSERT INTO perf_snapshot_event
+                    (session_id, occurred_at, category, operation, duration_micros, success, amount)
+                VALUES (:id, :at, 'MARK', 'SAMPLE_DROPPED', 0, FALSE, 3),
+                       (:id, :at, 'MARK', 'SAMPLE_DROPPED', 0, FALSE, 2),
+                       (:id, :at, 'MARK', 'SNAPSHOT_FLUSH_SLOW', 6250000, TRUE, 2000)
+                """).param("id", id).param("at", at).update();
+        snapshots.resume();
+        waitUntilExported(id);
+        String key = jdbc.sql("SELECT samples_object_key FROM perf_snapshot_session WHERE id = :id")
+                .param("id", id).query(String.class).single();
+        List<String> rows = read(key).lines().toList();
+        assertThat(rows).hasSize(3);
+        assertThat(rows.getFirst()).endsWith("\"磁盘可用(字节)\",\"进程RSS(字节)\",\"系统MemAvailable(字节)\","
+                + "\"系统Cached(字节)\",\"系统Swap总量(字节)\",\"系统Swap空闲(字节)\",\"进程VmSwap(字节)\",\"距上次采样(毫秒)\"");
+        assertThat(rows.get(1)).endsWith("\"8000\"" + ",\"\"".repeat(7));
+        assertThat(rows.get(2)).endsWith("\"7000\",\"1001\",\"2002\",\"3003\",\"0\",\"0\",\"0\",\"5123\"");
+        assertThat(read(key.replace("samples.csv", "session.csv")))
+                .contains("\"已记录的丢失样本数\",\"5\"", "\"最长采样间隔(毫秒)\",\"5123\"",
+                        "\"事件写入耗时达到采样周期的批次数\",\"1\"");
     }
 
     @Test
