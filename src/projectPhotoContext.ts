@@ -9,8 +9,8 @@ import { PHOTO_LIBRARY_PAGE_SIZE } from './photoLibrarySearch.ts'
  * 详情页原本只认图片库：返回按钮回 `/photos`，上一张 / 下一张按图库那一屏的顺序翻。
  * 从选题里点进去的人想要的是「看完回到选题、接着在这个相册里往下翻」，所以：
  * - 选题 id 放在 URL 上（`/photos/<id>?project=<projectId>`），刷新、复制链接都还认得回哪；
- * - 相册当时的顺序（已经套过筛选）放在路由 state 里——几百个 id 塞不进 URL，
- *   而且只在「从选题点进来」这一路上才有意义。直链进来没有 state，详情页退回按整个相册的顺序翻；
+ * - 相册当时的顺序（已经套过筛选）由 openPhotoTab 交给新标签页，再存入路由 state。
+ *   几百个 id 不进 URL，直链进来没有 state 时按整个相册的顺序翻；
  * - 相册的筛选、页码和最后看的那张记在 sessionStorage，回到选题时原样恢复并滚到那张。
  */
 export const PROJECT_CONTEXT_PARAM = 'project'

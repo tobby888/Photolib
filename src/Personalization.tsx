@@ -4,6 +4,7 @@ import { App, Button, ConfigProvider, Input, Modal, Select, Tabs, Tooltip } from
 import { useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './auth'
+import { detailTabBlocked, isDetailPath, openDetailTab } from './detailTab'
 import { useBranding } from './branding'
 import { WorkspaceNav } from './workspaceNav'
 import { searchCatalog, type Destination } from './searchCatalog'
@@ -171,6 +172,10 @@ export function Personalization({ storageKey, children }: { storageKey: string; 
       || (item.dialog && location.pathname === item.key && !location.search.includes('tab='))
     locate(item.button ? { key: item.key, label: item.button, open: item.openButton, from: location.key } : undefined)
     if (same && !item.dialog) return
+    if (!item.button && !item.dialog && isDetailPath(item.key)) {
+      if (!openDetailTab(item.key)) message.warning(detailTabBlocked)
+      return
+    }
     navigate(preserve ? current : item.key, {
       replace: same || !!preserve, state: item.dialog ? { [item.dialog]: true } : null,
     })

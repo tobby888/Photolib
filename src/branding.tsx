@@ -25,13 +25,24 @@ export const brandIcons: Record<BrandingSettings['builtinIcon'], ReactElement<Gl
 }
 
 const BrandingContext = createContext<BrandingSettings>(defaultBranding)
+const DetailTitleContext = createContext<((title: string) => void) | null>(null)
 
 export function useBranding() {
   return useContext(BrandingContext)
 }
 
+/** 多个详情页并排时优先显示项目名或图片名，离开详情页后恢复站点标题。 */
+export function useDetailTitle(title: string) {
+  const setTitle = useContext(DetailTitleContext)
+  useEffect(() => {
+    setTitle?.(title)
+    return () => setTitle?.('')
+  }, [setTitle, title])
+}
+
 export function BrandingProvider({ children }: { children: ReactNode }) {
   const [branding, setBranding] = useState<BrandingSettings>(defaultBranding)
+  const [detailTitle, setDetailTitle] = useState('')
 
   useEffect(() => {
     const loadBranding = () => void api<BrandingSettings>({ url: '/branding' })
@@ -52,8 +63,8 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
   }, [branding.nextIconRefreshAt])
 
   useEffect(() => {
-    document.title = branding.slogan ? `${branding.title} · ${branding.slogan}` : branding.title
-  }, [branding.title, branding.slogan])
+    document.title = [detailTitle, branding.title, branding.slogan].filter(Boolean).join(' · ')
+  }, [detailTitle, branding.title, branding.slogan])
 
   // 浏览器标签页图标：上传了图片图标（含当天生效的定时图标）就用它，否则用 index.html 里的默认图标。
   const faviconType = branding.displayIconType ?? branding.iconType
@@ -65,7 +76,9 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
     link.type = faviconType === 'custom' && faviconUrl ? '' : 'image/svg+xml'
   }, [faviconType, faviconUrl])
 
-  return <BrandingContext.Provider value={branding}>{children}</BrandingContext.Provider>
+  return <BrandingContext.Provider value={branding}>
+    <DetailTitleContext value={setDetailTitle}>{children}</DetailTitleContext>
+  </BrandingContext.Provider>
 }
 
 // The scheduled icon (`display*`) wins over the standing one whenever a rule is active today.

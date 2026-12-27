@@ -21,6 +21,7 @@ import type { BrandingSettings, Notification, PreviewGenerationStatus } from './
 import { BrandGlyph, useBranding } from './branding'
 import { afterLoginRoute } from './loginRedirect'
 import { feedbackThreadUrl } from './feedback'
+import { detailTabBlocked, isDetailPath, openDetailTab } from './detailTab'
 import {
   canManageTwoFactor, canViewProjects, hasAnyPermission, hasPermission, hasSystemAccess,
 } from './permissions'
@@ -129,6 +130,7 @@ const notificationLoading = <div className="notification-panel notification-load
 
 function ShellNotificationBell({ shellPollingEnabled }: { shellPollingEnabled: boolean }) {
   const navigate = useNavigate()
+  const { message } = AntApp.useApp()
   // 列表只在铃铛面板打开时才取；在此之前是 null，面板显示"正在加载"而不是"暂无消息"。
   const [notifications, setNotifications] = useState<Notification[] | null>(null)
   const [unreadCount, setUnreadCount] = useState(0)
@@ -203,10 +205,15 @@ function ShellNotificationBell({ shellPollingEnabled }: { shellPollingEnabled: b
 
   const openNotification = (item: Notification) => {
     const target = feedbackThreadUrl(item) || (!item.contentHtml && item.actionUrl)
+    const detail = target && isDetailPath(target)
+    if (detail && !openDetailTab(target)) {
+      message.warning(detailTabBlocked)
+      return
+    }
     // 普通详情页在拿到内容后自行标记，避免发两次回执。
     if (target && !item.readAt) void markNotificationRead(item.id)
     setNotificationOpen(false)
-    navigate(target || `/notifications/${item.id}`)
+    if (!detail) navigate(target || `/notifications/${item.id}`)
   }
   const markAllRead = async () => {
     if (marking) return

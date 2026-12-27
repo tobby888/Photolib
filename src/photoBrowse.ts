@@ -1,4 +1,5 @@
 import type { PageData, Photo, User } from './types'
+import { openDetailTab } from './detailTab.ts'
 
 async function loadInOrder<T>(
   count: number, load: (index: number) => Promise<T>, signal?: AbortSignal,
@@ -42,15 +43,44 @@ interface PhotoReturn {
   index: number
 }
 
-// 只在本标签页内存中保留最近一次进入详情的上下文。history.state 只传来源条目的 key，
-// 不把图片、签名或勾选内容写入历史记录。显式返回和浏览器后退走同一条恢复路径。
+// 返回时只恢复本标签页、同一账号和可见范围下的勾选。图片和签名地址不进入存储或历史。
 let pending: PhotoReturn | undefined
 
-export function rememberPhotoList(view: PhotoReturn) {
-  pending = {
-    ...view,
-    selected: view.selected.map(({ id, query }) => ({ id, query })),
+const tabKey = 'photolib_photo_detail'
+type PhotoTab = PhotoReturn & { projectPhotoIds?: string[] }
+
+function listSnapshot({ scope, listKey, focusId, index, selected }: PhotoReturn): PhotoReturn {
+  return { scope, listKey, focusId, index, selected: selected.map(({ id, query }) => ({ id, query })) }
+}
+
+/** 新页无法读取来源页的路由 state。只把还原列表所需的 ID 和查询条件交给新页。 */
+export function openPhotoTab(path: string, view: PhotoTab) {
+  return openDetailTab(path, storage => {
+    storage.setItem(tabKey, JSON.stringify({ ...listSnapshot(view), projectPhotoIds: view.projectPhotoIds }))
+  })
+}
+
+export function readPhotoTab(scope: string, photoId?: string): PhotoTab | undefined {
+  try {
+    const raw = window.sessionStorage.getItem(tabKey)
+    if (!raw) return
+    const view: PhotoTab = JSON.parse(raw)
+    if (!photoId || view.scope !== scope || view.focusId !== photoId || typeof view.listKey !== 'string'
+      || !Number.isSafeInteger(view.index) || !Array.isArray(view.selected)
+      || !view.selected.every(item => typeof item?.id === 'string' &&
+        (item.query === undefined || typeof item.query === 'string'))) return
+    if (view.projectPhotoIds !== undefined && (!Array.isArray(view.projectPhotoIds)
+      || view.projectPhotoIds[view.index] !== photoId || !view.projectPhotoIds.every(id => typeof id === 'string'))) return
+    return view
+  } catch {
+    return undefined
   }
+}
+
+export function rememberPhotoList(view: PhotoReturn) {
+  pending = listSnapshot(view)
+  // 等 React 提交后再移除，StrictMode 的第二次初始化也能读到。
+  try { window.sessionStorage.removeItem(tabKey) } catch { /* 存储不可用 */ }
 }
 
 /** 先复用返回时已加载的这一页，跨页选择按原查询合并复核。只恢复仍在可见范围的可选项。

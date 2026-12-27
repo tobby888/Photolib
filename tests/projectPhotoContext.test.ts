@@ -86,7 +86,7 @@ test('coming back turns to the page that holds the last photo viewed', () => {
 
 test('the project page opens photo details with its origin and the detail page goes back to it', async () => {
   const detail = await readFile(new URL('../src/pages/ProjectDetailPage.tsx', import.meta.url), 'utf8')
-  assert.match(detail, /navigate\(projectPhotoDetailPath\(photo\.id, projectId\), \{ state \}\)/)
+  assert.match(detail, /openPhotoTab\(projectPhotoDetailPath\(photo\.id, projectId\), \{\s*projectPhotoIds,/)
   assert.doesNotMatch(detail, /navigate\(`\/photos\/\$\{photo\.id\}`\)/)
   const photo = await readFile(new URL('../src/pages/PhotoDetailPage.tsx', import.meta.url), 'utf8')
   assert.match(photo, /navigate\(`\/projects\/\$\{projectContext\}`/)

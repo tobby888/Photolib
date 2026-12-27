@@ -1,6 +1,7 @@
 import { ArrowRightOutlined, CloseCircleFilled, LayoutOutlined, PictureOutlined, PushpinFilled, PushpinOutlined,
   SearchOutlined, SettingOutlined, ThunderboltOutlined } from '@ant-design/icons'
-import { Button } from 'antd'
+import { App, Button } from 'antd'
+import { detailTabBlocked, openDetailTab } from './detailTab'
 import { useCallback, useContext, useEffect, useId, useRef, useState, type ChangeEventHandler } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './auth'
@@ -59,7 +60,7 @@ function useSuggestions(query: string) {
 }
 
 export default function PhotoSearch({ value, setValue, onChange, onSearch, onClear, onUpload, filters, favoritesOnly, autoFocus }: PhotoSearchProps) {
-  const navigate = useNavigate()
+  const { message } = App.useApp()
   const input = useRef<HTMLInputElement>(null)
   const listId = useId()
   const [focused, setFocused] = useState(false)
@@ -132,7 +133,8 @@ export default function PhotoSearch({ value, setValue, onChange, onSearch, onCle
     input.current?.blur()
     if (keyword && index >= offset) {
       const root = favoritesOnly ? '/favorites' : '/photos'
-      navigate(`${root}/${items[index - offset].id}?${writePhotoLibraryFilters(search)}`)
+      const path = `${root}/${items[index - offset].id}?${writePhotoLibraryFilters(search)}`
+      if (!openDetailTab(path)) message.warning(detailTabBlocked)
     } else {
       onSearch(index >= offset ? tags[index - offset] : keyword)
     }

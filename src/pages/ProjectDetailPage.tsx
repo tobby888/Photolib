@@ -15,6 +15,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { useAuth } from '../auth'
+import { useDetailTitle } from '../branding'
 import { api, emptyPage } from '../api'
 import { AnimatedHoverLayer, useHoverPlayback } from '../AnimatedPhoto'
 import type {
@@ -28,8 +29,9 @@ import { useAlbumLoader } from '../useAlbumLoader'
 import PhotoCardTitle from '../PhotoCardTitle'
 import PhotoGridPlaceholder from '../PhotoGridPlaceholder'
 import {
-  collectAlbumPages, finishPhotoReturn, focusPhotoCard, photoScope, rememberPhotoList, returningToList,
+  collectAlbumPages, finishPhotoReturn, focusPhotoCard, openPhotoTab, photoScope, returningToList,
 } from '../photoBrowse'
+import { detailTabBlocked } from '../detailTab'
 import MarkdownEditor from '../MarkdownEditor'
 import MarkdownRenderer, { markdownExcerpt } from '../MarkdownRenderer'
 import CreatorCard from '../CreatorCard'
@@ -70,7 +72,6 @@ import {
   PROJECT_ALBUM_PAGE_SIZE, PROJECT_ALBUM_PAGE_SIZES, loadProjectAlbumView, pageContaining,
   projectPhotoDetailPath, saveProjectAlbumView,
 } from '../projectPhotoContext'
-import type { ProjectPhotoNavState } from '../projectPhotoContext'
 import './projectDetail.css'
 
 const ProjectShareLinksModal = lazy(() => import('../ProjectShareLinksModal'))
@@ -166,7 +167,8 @@ const ProjectPhotoCard = memo(function ProjectPhotoCard({
     },
     openPhoto,
   )
-  const openLabel = onOpenDetail ? '查看详情' : '查看大图'
+  const openLabel = onOpenDetail ? '在新标签页查看详情' : '查看大图'
+  const showViewButton = !!onOpenDetail || (selecting && !!photo.thumbnailUrl)
   return <Card
     className={`photo-card${selected ? ' photo-card-selected' : ''}`}
     cover={<div className="photo-cover"
@@ -198,8 +200,9 @@ const ProjectPhotoCard = memo(function ProjectPhotoCard({
         const action = matchPhotoCardShortcut(event, shortcuts)
         if (!action) return
         event.preventDefault()
-        if (action === 'open') openPhoto(photo)
-        else if (event.shiftKey) onSelectRange(photo.id)
+        if (action === 'open') {
+          if (!event.repeat) openPhoto(photo)
+        } else if (event.shiftKey) onSelectRange(photo.id)
         else onToggleSelect(photo.id, !selected)
       }}>
       {photo.thumbnailUrl
@@ -224,11 +227,11 @@ const ProjectPhotoCard = memo(function ProjectPhotoCard({
             onChange={event => onToggleSelect(photo.id, event.target.checked)}
             aria-label={`选择项目图片 ${photo.title || photo.id}`} />}
         {/* 触屏上没有可靠的双击，单击又用来选图，打开大图 / 详情得有个看得见的入口。 */}
-        {(selecting && (onOpenDetail || photo.thumbnailUrl) || downloadable) && <Space size={8} className="photo-card-actions">
-          {selecting && (onOpenDetail || photo.thumbnailUrl) &&
+        {(showViewButton || downloadable) && <Space size={8} className="photo-card-actions">
+          {showViewButton &&
             <Button className="photo-view-button" shape="circle" icon={<EyeOutlined />}
               aria-label={`${openLabel} ${photo.title || photo.id}`} title={openLabel}
-              onClick={() => openPhoto(photo)} />}
+              onClick={event => { if (event.detail <= 1) openPhoto(photo) }} />}
           {downloadable &&
             <Button className="photo-download-button" shape="circle" icon={<DownloadOutlined />}
               aria-label={`下载项目图片 ${photo.title || photo.id}`}
@@ -697,15 +700,12 @@ function ProjectDetail({ projectId, scope }: { projectId: string; scope: string 
   const onSelectAlbumRange = useStableCallback(selectAlbumRange)
   // 带着来处进详情页：返回按钮回到这个选题，上一张 / 下一张按相册此刻（套过筛选）的顺序翻。
   const onOpenPhotoDetail = useStableCallback((photo: Photo) => {
-    saveProjectAlbumView(albumKey, {
-      filters: photoFilters, page: currentPhotoPage, pageSize: photoPage.pageSize, focusPhotoId: String(photo.id),
-    })
     const projectPhotoIds = filteredPhotos.map(item => String(item.id))
-    const state: ProjectPhotoNavState = { projectPhotoIds, photoListKey: location.key }
-    rememberPhotoList({
+    const opened = openPhotoTab(projectPhotoDetailPath(photo.id, projectId), {
+      projectPhotoIds,
       scope, listKey: location.key, selected: selectedAlbumPhotos, focusId: photo.id, index: projectPhotoIds.indexOf(photo.id),
     })
-    navigate(projectPhotoDetailPath(photo.id, projectId), { state })
+    if (!opened) message.warning(detailTabBlocked)
   })
   const onDownloadPhoto = useStableCallback((photo: Photo) => void downloadPhoto(photo))
   const onToggleAdoption = useStableCallback((photo: Photo) => void toggleAdoption(photo))
@@ -861,6 +861,7 @@ function ProjectDetail({ projectId, scope }: { projectId: string; scope: string 
 
   const clearAlbumSelection = () => setSelectedAlbumPhotoIds([])
   const project = data.project
+  useDetailTitle(project?.title || `项目 #${projectId}`)
   const isEvent = project?.type === 'EVENT'
   const canEdit = hasPermission(user, 'PROJECT_CREATE')
   const canCreateRequest = hasPermission(user, 'REQUEST_CREATE')
