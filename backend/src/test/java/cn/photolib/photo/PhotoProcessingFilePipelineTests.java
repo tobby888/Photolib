@@ -44,6 +44,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest
@@ -222,7 +223,85 @@ class PhotoProcessingFilePipelineTests {
     }
 
     @Test
-    void ossUploadSchedulesPreviewBeforeNativeCompressionAndPublishesWithoutWaiting() throws Exception {
+    void ossSingleUploadStartsPreviewFromTheFinishedKeyOnlyAfterTheServerPut() throws Exception {
+        String browserKey = "temporary/photos/file-pipeline.jpg";
+        Path source = workspace.createBatchFile(BATCH_ID, ".jpg");
+        writeJpeg(source);
+        long size = Files.size(source);
+        insertPhoto(browserKey, size, PhotoProcessingService.sha256(source));
+        try {
+            try (InputStream input = Files.newInputStream(source)) {
+                storage.put(browserKey, input, size, "image/jpeg");
+            }
+            StorageProperties cloud = spy(properties);
+            when(cloud.usesOss()).thenReturn(true);
+            var cloudPolicy = new PreviewProfilePolicy(cloud, new PreviewProfileRepository(jdbc));
+            var previewJobs = mock(OssThumbnailJobs.class);
+            var pending = new OssThumbnailJobs.Pending(new CompletableFuture<>());
+            var finished = new OssThumbnailJobs.Source(PHOTO_KEY, "image/jpeg", size);
+            when(previewJobs.beginFromStored(eq(PHOTO_ID), eq(finished), any())).thenAnswer(call -> {
+                assertThat(storage.stat(PHOTO_KEY).size()).isEqualTo(size);
+                assertThat(photoMapper.selectById(PHOTO_ID).getStatus())
+                        .isEqualTo(cn.photolib.photo.model.PhotoStatus.PROCESSING);
+                return pending;
+            });
+            ObjectStorageService serverStorage = spy(storage);
+            PhotoProcessingService service = new PhotoProcessingService(
+                    photoMapper, userMapper, serverStorage, cloud,
+                    new NativeImageTaskPool(processingExecutor, compressor), workspace,
+                    batchItemMapper, batchMapper, cloudPolicy, transactions, previewJobs);
+
+            service.submit(PHOTO_ID).get(10, TimeUnit.SECONDS);
+
+            var photo = photoMapper.selectById(PHOTO_ID);
+            assertThat(photo.getStatus()).isEqualTo(cn.photolib.photo.model.PhotoStatus.AVAILABLE);
+            assertThat(photo.getThumbnailObjectKey()).isNull();
+            assertThat(pending.committed().get(5, TimeUnit.SECONDS)).isEqualTo(finished);
+            verify(previewJobs).beginFromStored(eq(PHOTO_ID), eq(finished), any());
+            verifyNoMoreInteractions(previewJobs);
+            verify(serverStorage, never()).tryCopy(anyString(), anyString());
+            verify(serverStorage).put(eq(PHOTO_KEY), any(), eq(size), eq("image/jpeg"), any());
+            try (InputStream saved = storage.open(PHOTO_KEY)) {
+                assertThat(saved.readAllBytes()).isEqualTo(Files.readAllBytes(source));
+            }
+        } finally {
+            deleteObject(PHOTO_KEY);
+            deleteObject(browserKey);
+            jdbc.sql("DELETE FROM photo WHERE id=:id").param("id", PHOTO_ID).update();
+            jdbc.sql("DELETE FROM app_user WHERE id=:id").param("id", USER_ID).update();
+            workspace.deleteBatchFile(source);
+        }
+    }
+
+    @Test
+    void singleUploadRejectsAValidJpegWhenDownloadedBytesDoNotMatchTheTicket() throws Exception {
+        String key = "temporary/photos/file-pipeline-mismatch.jpg";
+        Path source = workspace.createBatchFile(BATCH_ID, ".jpg");
+        writeJpeg(source);
+        insertPhoto(key, Files.size(source), "a".repeat(64));
+        try {
+            try (InputStream input = Files.newInputStream(source)) {
+                storage.put(key, input, Files.size(source), "image/jpeg");
+            }
+            processing.submit(PHOTO_ID).get(10, TimeUnit.SECONDS);
+            var photo = photoMapper.selectById(PHOTO_ID);
+            assertThat(photo.getStatus()).isEqualTo(cn.photolib.photo.model.PhotoStatus.UPLOADING);
+            assertThat(photo.getFailureReason()).contains("SHA-256");
+            assertThat(storage.find(PHOTO_KEY)).isEmpty();
+        } finally {
+            deleteObject(key);
+            deleteObject(PHOTO_KEY);
+            jdbc.sql("DELETE FROM audit_log WHERE action=:action AND resource_id=:id")
+                    .param("action", PhotoProcessingService.PROCESSING_FAILED_AUDIT_ACTION)
+                    .param("id", String.valueOf(PHOTO_ID)).update();
+            jdbc.sql("DELETE FROM photo WHERE id=:id").param("id", PHOTO_ID).update();
+            jdbc.sql("DELETE FROM app_user WHERE id=:id").param("id", USER_ID).update();
+            workspace.deleteBatchFile(source);
+        }
+    }
+
+    @Test
+    void ossZipUploadSchedulesPreviewBeforeNativeCompressionAndPublishesWithoutWaiting() throws Exception {
         Path source = workspace.createBatchFile(BATCH_ID, ".jpg");
         writeJpeg(source);
         long size = Files.size(source);
@@ -233,16 +312,16 @@ class PhotoProcessingFilePipelineTests {
         OssThumbnailJobs previewJobs = mock(OssThumbnailJobs.class);
         var pending = new OssThumbnailJobs.Pending(new CompletableFuture<>());
         var original = new OssThumbnailJobs.Source(ORIGINAL_KEY, "image/jpeg", size);
-        when(previewJobs.beginZip(eq(PHOTO_ID), eq(original), any()))
+        when(previewJobs.beginFromStored(eq(PHOTO_ID), eq(original), any()))
                 .thenReturn(pending);
         ImageCompressor finishedEncoder = spy(compressor);
         doAnswer(call -> {
-            verify(previewJobs).beginZip(eq(PHOTO_ID), eq(original), any());
+            verify(previewJobs).beginFromStored(eq(PHOTO_ID), eq(original), any());
             assertThat(pending.committed()).isNotCompleted();
             var result = (ImageCompressor.FileResult) call.callRealMethod();
             assertThat(result.path()).isEqualTo(source);
             return result;
-        }).when(finishedEncoder).prepareZipEntry(any(), any(), anyString(), anyLong(), any());
+        }).when(finishedEncoder).prepareUpload(any(), any(), anyString(), anyLong(), any());
         ObjectStorageService serverStorage = spy(storage);
         when(serverStorage.tryCopy(ORIGINAL_KEY, PHOTO_KEY)).thenReturn(true);
         PhotoProcessingService service = new PhotoProcessingService(
@@ -259,7 +338,7 @@ class PhotoProcessingFilePipelineTests {
             assertThat(pending.committed().get(5, TimeUnit.SECONDS).key()).isEqualTo(PHOTO_KEY);
             verify(serverStorage).tryCopy(ORIGINAL_KEY, PHOTO_KEY);
             verify(serverStorage, never()).put(eq(PHOTO_KEY), any(), anyLong(), anyString(), any());
-            verify(previewJobs, never()).begin(anyLong(), any(), anyString(), anyLong(), any());
+            verifyNoMoreInteractions(previewJobs);
             verify(finishedEncoder, never()).thumbnail(any(), any(), anyString(), anyInt(), anyDouble());
 
             String preview = OssAvifPreview.key("uploads", PHOTO_ID);
@@ -344,7 +423,7 @@ class PhotoProcessingFilePipelineTests {
 
         ImageCompressor brokenCompressor = spy(compressor);
         doThrow(new AssertionError("synthetic native failure"))
-                .when(brokenCompressor).prepareZipEntry(any(), any(), anyString(), anyLong(), any());
+                .when(brokenCompressor).prepareUpload(any(), any(), anyString(), anyLong(), any());
         PhotoProcessingService isolated = new PhotoProcessingService(
                 photoMapper, userMapper, storage, properties,
                 new NativeImageTaskPool(processingExecutor, brokenCompressor),
@@ -395,7 +474,7 @@ class PhotoProcessingFilePipelineTests {
         doThrow(new UnprocessableImageException(
                 "这张图片是分辨率很高的渐进式 JPEG，超出了服务器的解码内存上限。",
                 "超大渐进式 JPEG 超出解码内存上限"))
-                .when(rejectingCompressor).prepareZipEntry(any(), any(), anyString(), anyLong(), any());
+                .when(rejectingCompressor).prepareUpload(any(), any(), anyString(), anyLong(), any());
         PhotoProcessingService isolated = new PhotoProcessingService(
                 photoMapper, userMapper, storage, properties,
                 new NativeImageTaskPool(processingExecutor, rejectingCompressor),
@@ -446,7 +525,7 @@ class PhotoProcessingFilePipelineTests {
         }
     }
 
-    private void insertRows(Path source, long sourceSize) {
+    private void insertPhoto(String originalKey, long sourceSize, String sha256) {
         jdbc.sql("""
                 INSERT INTO app_user
                     (id, username, password_hash, display_name, role, enabled,
@@ -470,9 +549,13 @@ class PhotoProcessingFilePipelineTests {
                 .param("takenAt", LocalDateTime.now().minusMinutes(1))
                 .param("size", sourceSize)
                 .param("objectKey", PHOTO_KEY)
-                .param("originalKey", ORIGINAL_KEY)
-                .param("sha256", "0".repeat(64))
+                .param("originalKey", originalKey)
+                .param("sha256", sha256)
                 .update();
+    }
+
+    private void insertRows(Path source, long sourceSize) {
+        insertPhoto(ORIGINAL_KEY, sourceSize, "0".repeat(64));
         jdbc.sql("""
                 INSERT INTO photo_upload_batch
                     (id, mode, created_by, status, total_count, success_count, failure_count)

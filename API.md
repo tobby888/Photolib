@@ -2392,6 +2392,8 @@ operatorId? action? resourceType? keyword? from? to? page=1 pageSize=20
 - **一周分位数**来自每小时一行的分桶直方图，误差不超过 8%（取所在区间上界，且不超过实测最大值）；时间范围是 `[from, to]`，`from` 为 7×24 小时前所在的整点。
 - **快照**：`status` 为 `RECORDING` → `EXPORTING` → `COMPLETED`，导出失败为 `FAILED`（库内明细保留，可重试）；`stopReason` 为 `MANUAL` / `TIMEOUT`（到达计划时长）/ `LIMIT`（事件数到上限）。同一时刻只能有一个 `RECORDING`，再开返回 `409`；时长越界返回 `400`。
 - 快照期间记录每次 HTTP 请求、SQL（只有 `?` 占位符，不含参数值）、对象存储操作、图片处理，并每 5 秒采集 CPU / 内存 / GC / 连接池 / 图片处理队列。停止后生成 `events.csv`、`samples.csv`、`session.csv`（UTF-8 BOM）写入对象存储 `performance-snapshots/<开始时间>-<id>/`，**永久保留**；随即删除库内明细。`downloadable=true` 时才能下载。
+- `events.csv` 中的 `STAGE` 事件按 `operation` 区分阶段。数据库获取连接为 `DB_ACQUIRE`，显式提交为 `DB_COMMIT`，分享口令比对为 `SHARE_PASSWORD`，同步组装并写入审计日志为 `AUDIT_WRITE`。阶段成功表示调用正常返回，口令是否正确以 HTTP 状态为准。审计写入包含取连接和 SQL 执行时间，不能把嵌套事件的耗时相加。
+- `STAGE / PHOTO_QUEUE` 从提交到图片线程池计时，到工作线程开始执行时记录。用结束时间减去耗时即可估算入队时刻。包含单图和编辑等经 `NativeImageTaskPool` 提交的任务，不包括 ZIP 条目在数据库中等待调度的时间。
 - 应用重启：没到计划结束时间的快照继续记（CSV 里有一条 `MARK,RESUME`），已过点的直接收尾导出。
 - 开始、停止、重新导出、下载都写审计日志（资源类型 `PERFORMANCE`）。
 
@@ -2717,6 +2719,8 @@ interface ProjectShareLink {
 | POST | `/public/shares/{token}/upload-tickets` | 仅 `UPLOAD`：`{ fileName, contentType, size, sha256, takenAt? }` → `{ photoId, uploadUrl, method, contentType, expiresAt }` |
 | POST | `/public/shares/{token}/uploads/{photoId}/complete` | 仅 `UPLOAD`：`{ title?, description? }`，确认对象已就位并交给压缩管线 |
 | GET | `/public/shares/{token}/uploads/{photoId}` | 仅 `UPLOAD`：`{ photoId, title, status, failureReason }`，轮询处理结果 |
+| GET | `/public/shares/{token}/my-uploads` | 仅 `UPLOAD`。按链接与当前拍摄者学号分页查询已处理好的图片，公共照片身份返回空页。支持 `page`、`pageSize`、`keyword`、`tags`（全部匹配）、`takenFrom`、`takenTo`。条目中 `previewPending=true` 表示尚无可用缩略图，`thumbnailUrl` 暂用成品地址。 |
+| GET | `/public/shares/{token}/my-uploads/filter-options` | 仅 `UPLOAD`。返回上述范围内的标签候选 `{ tags: string[] }`，排除保留标签。 |
 | POST | `/public/shares/{token}/upload-batches` | 仅 `UPLOAD`：`{ archiveFileName, archiveSize }` → `{ batchId, tickets: [ZIP 的上传地址] }` |
 | POST | `/public/shares/{token}/upload-batches/{batchId}/complete` | 压缩包已传完，交给后台解包 |
 | GET | `/public/shares/{token}/upload-batches/{batchId}` | `{ batchId, status, totalCount, successCount, failureCount, failureReason }` |

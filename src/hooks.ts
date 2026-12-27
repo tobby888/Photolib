@@ -29,10 +29,11 @@ export function useLoad<T>(loader: () => Promise<T>, initial: T, deps: unknown[]
  * 传进来的 `refresh` 应当是 `useLoad` 的 `refresh`（后台刷新）而不是 `reload`：
  * 用户切回来看到的应该是原来那一屏被悄悄换新，而不是先闪一下骨架屏。
  */
-export function useRefreshOnResume(refresh: () => void) {
+export function useRefreshOnResume(refresh: () => void, minHiddenMs?: number) {
   useEffect(() => {
     const resume = createResumeRefresh(refresh, {
       initiallyHidden: document.visibilityState === 'hidden',
+      minHiddenMs,
     })
     const onVisibilityChange = () => resume.visibilityChanged(
       document.visibilityState === 'hidden' ? 'hidden' : 'visible')
@@ -43,7 +44,7 @@ export function useRefreshOnResume(refresh: () => void) {
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('pageshow', onPageShow)
     }
-  }, [refresh])
+  }, [refresh, minHiddenMs])
 }
 
 /**

@@ -149,21 +149,24 @@ public class PhotoProcessingService {
         try {
             taskDirectory = workspace.createTaskDirectory(photoId);
             Path source;
+            String downloadedHash = null;
             if (batchItem != null && batchItem.getTempLocalPath() != null) {
                 batchSource = workspace.resolveStoredPath(batchItem.getTempLocalPath());
                 source = batchSource;
             } else {
                 source = workspace.taskFile(taskDirectory, "source" + extension(photo.getContentType()));
-                downloadOriginal(photo, source);
+                downloadedHash = downloadOriginal(photo, source);
             }
             long sourceSize = Files.size(source);
             if (sourceSize <= 0 || sourceSize > properties.imageMaxBytes()) {
                 throw new IllegalArgumentException("图片超过 100 MiB");
             }
             validateMagic(source, photo.getContentType());
-            if (!"0".repeat(64).equals(photo.getSha256())
-                    && !sha256(source).equalsIgnoreCase(photo.getSha256())) {
-                throw new IllegalArgumentException("图片 SHA-256 校验失败");
+            if (!"0".repeat(64).equals(photo.getSha256())) {
+                String actualHash = downloadedHash == null ? sha256(source) : downloadedHash;
+                if (!actualHash.equalsIgnoreCase(photo.getSha256())) {
+                    throw new IllegalArgumentException("图片 SHA-256 校验失败");
+                }
             }
             if (batchSource != null) {
                 upload(photo.getOriginalObjectKey(), source, sourceSize, photo.getContentType());
@@ -176,23 +179,15 @@ public class PhotoProcessingService {
             photo.setAnimated(animation.animated());
             PreviewProfilePolicy.CommitPermit cloudPermit = properties.usesOss()
                     ? previewProfiles.permitForNewPreview() : null;
-            if (cloudPermit != null && cloudPermit.profile().cloud()) {
+            boolean cloudPreview = cloudPermit != null && cloudPermit.profile().cloud();
+            if (cloudPreview && batchSource != null) {
                 // ZIP 只给整个压缩包签过 PUT，单张原片由服务端校验后写入，浏览器不能覆盖它。
-                pending = batchSource == null
-                        ? ossThumbnails.begin(photoId, source, photo.getContentType(), sourceSize, cloudPermit)
-                        : ossThumbnails.beginZip(photoId, new OssThumbnailJobs.Source(
-                                photo.getOriginalObjectKey(), photo.getContentType(), sourceSize), cloudPermit);
+                pending = ossThumbnails.beginFromStored(photoId, new OssThumbnailJobs.Source(
+                        photo.getOriginalObjectKey(), photo.getContentType(), sourceSize), cloudPermit);
             }
-            ImageCompressor.FileResult result;
-            if (batchSource != null) {
-                result = compressor.prepareZipEntry(source, processedPath, photo.getContentType(),
-                        properties.imageTargetBytes(), animation);
-            } else {
-                result = animation.keepAsIs()
-                        ? compressor.keepAsIs(source, processedPath, photo.getContentType(), animation)
-                        : compressor.compress(source, processedPath, photo.getContentType(),
-                                properties.imageTargetBytes());
-            }
+            // 两种来源都是任务独占的本地文件。无需重编码时直接上传这份经校验的内容。
+            ImageCompressor.FileResult result = compressor.prepareUpload(source, processedPath,
+                    photo.getContentType(), properties.imageTargetBytes(), animation);
             if (!animation.keepAsIs() && result.size() > properties.imageTargetBytes()) {
                 throw new IllegalArgumentException("图片无法在保留最低可用尺寸的同时压缩至 10 MiB");
             }
@@ -201,6 +196,11 @@ public class PhotoProcessingService {
                     && storage.tryCopy(photo.getOriginalObjectKey(), photo.getObjectKey());
             if (!copiedInBucket) {
                 upload(photo.getObjectKey(), result.path(), result.size(), result.contentType());
+            }
+            var finished = new OssThumbnailJobs.Source(photo.getObjectKey(), result.contentType(), result.size());
+            if (cloudPreview && batchSource == null) {
+                // 单图原片的浏览器 PUT 仍可能有效。只用服务端写好的成品，省去再上传一份校验副本。
+                pending = ossThumbnails.beginFromStored(photoId, finished, cloudPermit);
             }
 
             PreviewProfilePolicy.CommitPermit previewPermit = cloudPermit == null
@@ -238,8 +238,7 @@ public class PhotoProcessingService {
             completeProcessing(photo, batchItem, result, thumbnail, thumbnailKey, storedFileName,
                     originalDeleteAfter, previewPermit,
                     PhotoMetadataReader.uploaded(source, sourceSize, result, animation));
-            if (pending != null) pending.publish(
-                    new OssThumbnailJobs.Source(photo.getObjectKey(), result.contentType(), result.size()));
+            if (pending != null) pending.publish(finished);
         } catch (Exception ex) {
             photo = markProcessingFailed(photo, batchItem, ex);
         } catch (Error error) {
@@ -450,15 +449,18 @@ public class PhotoProcessingService {
         return value.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
     }
 
-    private void downloadOriginal(PhotoEntity photo, Path destination) throws Exception {
+    private String downloadOriginal(PhotoEntity photo, Path destination) throws Exception {
         ObjectStorageService.ObjectInfo info = storage.stat(photo.getOriginalObjectKey());
         if (info.size() <= 0 || info.size() > properties.imageMaxBytes()) {
             throw new IllegalArgumentException("图片超过 100 MiB");
         }
-        try (InputStream input = storage.open(photo.getOriginalObjectKey());
+        // 在限量落盘的同一次读取中校验字节，避免把相机原图从磁盘再读一遍。
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream input = new DigestInputStream(storage.open(photo.getOriginalObjectKey()), digest);
              OutputStream output = Files.newOutputStream(destination)) {
             copyLimited(input, output, properties.imageMaxBytes());
         }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     private void upload(String objectKey, Path source, long size, String contentType) throws Exception {

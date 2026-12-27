@@ -3,6 +3,7 @@ package cn.photolib.performance;
 import cn.photolib.auth.AuthService;
 import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.dashboard.RequestMetricsFilter;
+import cn.photolib.photo.NativeImageTaskPool;
 import cn.photolib.storage.ObjectStorageService;
 import cn.photolib.user.model.UserRole;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -19,6 +20,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.WebApplicationContext;
 
 import javax.sql.DataSource;
@@ -70,6 +72,8 @@ class PerformanceHttpTests {
     @Autowired private PerformanceMonitor monitor;
     @Autowired private LatencyStatsStore stats;
     @Autowired private SnapshotRecorder recorder;
+    @Autowired private NativeImageTaskPool imageTasks;
+    @Autowired private TransactionTemplate transactions;
     @Autowired private PerformanceSnapshotService snapshots;
     @Autowired private ObjectStorageService storage;
     @Autowired private DataSource dataSource;
@@ -227,6 +231,11 @@ class PerformanceHttpTests {
         }
         storage.delete(objectKey);
         monitor.recordImage(PerformanceMonitor.IMAGE_COMPRESS, 42_000_000L, true, "源 image/png 9 B");
+        transactions.executeWithoutResult(tx -> jdbc.sql("SELECT 1").query(Integer.class).single());
+        imageTasks.submit(compressor -> true).get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertThat(recorder.measure(SnapshotRecorder.Stage.SHARE_PASSWORD, () -> "never-logged"))
+                .isEqualTo("never-logged");
+        PerformanceContext.silently(() -> recorder.measure(SnapshotRecorder.Stage.SHARE_PASSWORD, () -> true));
         waitUntil(() -> recorder.writtenSamples() >= 1 && recorder.queuedEvents() == 0
                 && recorder.writtenEvents() >= 5, 15_000);
 
@@ -261,6 +270,9 @@ class PerformanceHttpTests {
         assertThat(events).contains("\"STORAGE\",\"put\"").contains("\"STORAGE\",\"open\"")
                 .contains("\"STORAGE\",\"delete\"").contains(objectKey);
         assertThat(events).contains("\"IMAGE\",\"COMPRESS\",\"42.000\"");
+        assertThat(events).contains("\"STAGE\",\"DB_ACQUIRE\"", "\"STAGE\",\"DB_COMMIT\"",
+                        "\"STAGE\",\"AUDIT_WRITE\"", "\"STAGE\",\"PHOTO_QUEUE\"")
+                .containsOnlyOnce("\"STAGE\",\"SHARE_PASSWORD\"").doesNotContain("never-logged");
         // 记录器自己写事件的 INSERT 不能被记成事件。
         assertThat(events).doesNotContain("INSERT INTO perf_snapshot_event");
 

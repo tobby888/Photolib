@@ -12,10 +12,17 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -43,6 +50,36 @@ class SessionRenewalThrottleTests {
         // 节流间隔不能比空闲期还长，否则会话会在两次续期之间过期。
         assertThat(service.renewalInterval()).isEqualTo(Duration.ofMillis(100));
         assertThat(service.renewalDue(NOW.plusSeconds(2), NOW)).isTrue();
+    }
+
+    @Test
+    void concurrentTouchesCoalescePerSessionAndCanRetryAfterFailure() throws Exception {
+        AuthSessionMapper sessions = mock(AuthSessionMapper.class);
+        AuthService service = new AuthService(mock(UserMapper.class), sessions, mock(PasswordEncoder.class),
+                new AuthProperties(Duration.ofMinutes(15), Duration.ofMinutes(30), true, null));
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(sessions.renewIfDue(eq(70L), any(), any(), any())).thenAnswer(invocation -> {
+            writing.countDown();
+            assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+            throw new IllegalStateException("写库失败");
+        }).thenReturn(1);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = executor.submit(() -> service.touch(70L));
+            try {
+                assertThat(writing.await(5, TimeUnit.SECONDS)).isTrue();
+                service.touch(70L);
+                service.touch(71L);
+                verify(sessions).renewIfDue(eq(70L), any(), any(), any());
+                verify(sessions).renewIfDue(eq(71L), any(), any(), any());
+            } finally {
+                release.countDown();
+            }
+            assertThatThrownBy(() -> first.get(5, TimeUnit.SECONDS)).hasRootCauseMessage("写库失败");
+        }
+        service.touch(70L);
+        verify(sessions, times(2)).renewIfDue(eq(70L), any(), any(), any());
     }
 
     @Test

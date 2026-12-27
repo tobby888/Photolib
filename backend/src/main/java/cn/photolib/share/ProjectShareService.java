@@ -10,6 +10,7 @@ import cn.photolib.common.error.ErrorCode;
 import cn.photolib.common.util.LikeFilter;
 import cn.photolib.common.util.PublicId;
 import cn.photolib.permission.PermissionCode;
+import cn.photolib.performance.SnapshotRecorder;
 import cn.photolib.photo.PhotoService;
 import cn.photolib.photo.PhotoTags;
 import cn.photolib.photo.PublicPhoto;
@@ -32,6 +33,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
@@ -103,6 +105,8 @@ public class ProjectShareService {
     private final PasswordEncoder passwordEncoder;
     private final JdbcClient jdbc;
     private final Clock clock;
+    private final TransactionTemplate transactions;
+    private final SnapshotRecorder recorder;
 
     // ---------------------------------------------------------------- 管理端
 
@@ -180,7 +184,9 @@ public class ProjectShareService {
         ProjectShareLinkEntity link = requireLink(projectId, linkId);
         String password = StringUtils.hasText(requested) ? validatedPassword(requested) : generatePassword();
         link.setPasswordHash(passwordEncoder.encode(password));
-        mapper.updateById(link);
+        if (mapper.updateById(link) != 1) {
+            throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "分享链接已被其他操作修改");
+        }
         sessionMapper.delete(Wrappers.<ProjectShareSessionEntity>lambdaQuery()
                 .eq(ProjectShareSessionEntity::getLinkId, linkId));
         return new ResetPassword(view(mapper.selectById(linkId)), password);
@@ -190,10 +196,10 @@ public class ProjectShareService {
     public void delete(Long projectId, Long linkId, AuthenticatedUser user) {
         requireManageable(projectId, user);
         ProjectShareLinkEntity link = requireLink(projectId, linkId);
-        // 会话跟着硬删：链接是软删的（保留审计线索），而会话行留着没有任何用处。
+        // 与签发会话、重置密码统一锁顺序。先软删链接，再清除会话，防止清理后又插入新会话。
+        mapper.deleteById(link.getId());
         sessionMapper.delete(Wrappers.<ProjectShareSessionEntity>lambdaQuery()
                 .eq(ProjectShareSessionEntity::getLinkId, link.getId()));
-        mapper.deleteById(link.getId());
     }
 
     private ProjectEntity requireManageable(Long projectId, AuthenticatedUser user) {
@@ -267,10 +273,21 @@ public class ProjectShareService {
         return new LinkGreeting(true, purpose, publicOnly);
     }
 
-    @Transactional
     public GuestSession openSession(String token, String password, GuestIdentity identity) {
-        ProjectShareLinkEntity link = requireUsable(token);
-        if (!StringUtils.hasText(password) || !passwordEncoder.matches(password, link.getPasswordHash())) {
+        // BCrypt 期间不占用连接。只把已验证的链接和身份带进签发事务。
+        ProjectShareLinkEntity verified = requireUsable(token);
+        if (!StringUtils.hasText(password) || !recorder.measure(SnapshotRecorder.Stage.SHARE_PASSWORD,
+                () -> passwordEncoder.matches(password, verified.getPasswordHash()))) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "分享密码不正确");
+        }
+        return transactions.execute(status -> issueSession(verified, identity));
+    }
+
+    private GuestSession issueSession(ProjectShareLinkEntity verified, GuestIdentity identity) {
+        // 验密期间可能改了口令、撤销了链接或调整了权限。锁定当前行直至会话落库，
+        // 保证随后发生的密码重置一定能删掉本次签发的会话。
+        ProjectShareLinkEntity link = requireUsable(verified.getToken(), true);
+        if (!verified.getId().equals(link.getId()) || !verified.getPasswordHash().equals(link.getPasswordHash())) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "分享密码不正确");
         }
         // 上传链接的身份在进门时一次性确定，这次会话上传的每一张都用同一份快照。
@@ -334,6 +351,8 @@ public class ProjectShareService {
         ProjectEntity project = projectService.get(link.getProjectId());
         ShareLinkPurpose purpose = purposeOf(link);
         boolean upload = purpose == ShareLinkPurpose.UPLOAD;
+        // 项目行已包含预设标签，回显和过滤候选共用这一份，避免重复查询。
+        List<String> presets = upload ? project.getTags() : List.of();
         ProjectShareSessionEntity session = context.session();
         boolean publicUploader = session != null && PublicPhoto.isPublic(session.getUploaderName());
         // 上传链接的访客看不到相册，所以这里连项目状态之外的东西都不需要多给。
@@ -347,8 +366,8 @@ public class ProjectShareService {
                 upload && canAcceptWorklogs(project) && !publicUploader,
                 session == null ? null : session.getUploaderName(),
                 session == null ? null : session.getUploaderStudentId(),
-                upload ? projectService.presetTags(project.getId()) : List.of(),
-                upload ? existingTags(project.getId()) : List.of(),
+                presets,
+                upload ? existingTags(project.getId(), presets) : List.of(),
                 link.getExpiresAt(),
                 publicUploader,
                 upload && Boolean.TRUE.equals(project.getPublicPhotosOnly()));
@@ -488,8 +507,11 @@ public class ProjectShareService {
      * 不含预设（预设单独给）和保留标签。上传者本来就能自己造标签，看到名字不多给任何权限。
      */
     public List<String> existingTags(Long projectId) {
+        return existingTags(projectId, projectService.presetTags(projectId));
+    }
+
+    private List<String> existingTags(Long projectId, List<String> presets) {
         Collator chinese = Collator.getInstance(Locale.CHINA);
-        List<String> presets = projectService.presetTags(projectId);
         Map<String, Integer> counts = new HashMap<>();
         for (SharedPhotoFacets facets : sharedPhotoFacets(projectId, null)) {
             for (String tag : facets.tags()) counts.merge(tag, 1, Integer::sum);
@@ -683,9 +705,13 @@ public class ProjectShareService {
      * "这个 token 曾经存在过"。
      */
     private ProjectShareLinkEntity requireUsable(String token) {
+        return requireUsable(token, false);
+    }
+
+    private ProjectShareLinkEntity requireUsable(String token, boolean forUpdate) {
         ProjectShareLinkEntity link = StringUtils.hasText(token)
                 ? mapper.selectOne(Wrappers.<ProjectShareLinkEntity>lambdaQuery()
-                        .eq(ProjectShareLinkEntity::getToken, token).last("LIMIT 1"))
+                        .eq(ProjectShareLinkEntity::getToken, token).last(forUpdate ? "FOR UPDATE" : "LIMIT 1"))
                 : null;
         if (link == null) {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "分享链接不存在或已被撤销");

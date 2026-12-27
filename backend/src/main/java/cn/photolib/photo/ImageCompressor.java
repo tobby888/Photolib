@@ -67,11 +67,11 @@ public class ImageCompressor {
     }
 
     /**
-     * 解包后的文件由处理线程独占，直到成品和预览均已使用完才会清理。
+     * 单图下载或 ZIP 解包后的本地文件由处理线程独占，直到成品和预览均已使用完才会清理。
      * 无需编码时直接借用源路径，仍检查尺寸，省去任务目录中的整份副本。
      */
-    FileResult prepareZipEntry(Path source, Path destination, String contentType,
-                               long targetBytes, AnimatedImages.Info animation) throws IOException {
+    FileResult prepareUpload(Path source, Path destination, String contentType,
+                             long targetBytes, AnimatedImages.Info animation) throws IOException {
         if (!animation.keepAsIs() && Files.size(source) > targetBytes) {
             return compress(source, destination, contentType, targetBytes);
         }

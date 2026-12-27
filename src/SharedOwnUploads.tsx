@@ -4,13 +4,15 @@ import {
 } from 'antd'
 import { DeleteOutlined, FilterOutlined, ReloadOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { useCallback, useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { ApiError } from './api'
 import PreviewPhoto from './PreviewPhoto'
 import { PhotoPlaceholder, pickPlaceholderImage, usePlaceholderImages } from './photoPlaceholder'
 import { shareUploadApi } from './projectShare'
 import {
-  MAX_OWN_DELETE, OWN_UPLOADS_PAGE_SIZE, describeOwnDeleteOutcome, emptyOwnUploadFilters, hasOwnUploadFilters,
-  pageAfterDelete, pageFullySelected, toggleOwnSelection, togglePageSelection,
+  MAX_OWN_DELETE, OWN_UPLOADS_PAGE_SIZE, OWN_UPLOAD_REFRESH_MS, PREVIEW_WAIT_MS, createOwnPreviewWait,
+  describeOwnDeleteOutcome, emptyOwnUploadFilters, hasOwnUploadFilters, pageAfterDelete, pageFullySelected,
+  createOwnUploadPage, toggleOwnSelection, togglePageSelection,
 } from './shareOwnUploads'
 import type { OwnUploadFilters } from './shareOwnUploads'
 import type { EntityId, ShareGuestAccess, ShareOwnUpload } from './types'
@@ -21,8 +23,9 @@ interface SharedOwnUploadsProps {
   access: ShareGuestAccess
   /** 403/404 退回密码页，其余错误提示出来；与上传页同一个出口。 */
   onGuestError: (reason: unknown) => void
-  /** 上传页每传完一批就加一：列表跟着刷新，刚传的图不用手动点刷新就出现。 */
+  /** 正在传时合并刷新，队列结束后再补一次。 */
   refreshSignal: number
+  uploading: boolean
 }
 
 /**
@@ -32,7 +35,9 @@ interface SharedOwnUploadsProps {
  * 这是上传链接上唯一露出图片的地方，范围由服务端卡死（`ProjectShareUploadService.ownUploads`），
  * 前端不做任何放宽。被采用的、已加入其他选题的图片勾不上，卡片上写明原因；服务端删除时也会再跳过一次。
  */
-export default function SharedOwnUploads({ token, session, access, onGuestError, refreshSignal }: SharedOwnUploadsProps) {
+export default memo(function SharedOwnUploads({
+  token, session, access, onGuestError, refreshSignal, uploading,
+}: SharedOwnUploadsProps) {
   const { message, modal } = App.useApp()
   const placeholderImages = usePlaceholderImages()
   const [photos, setPhotos] = useState<ShareOwnUpload[]>([])
@@ -42,11 +47,14 @@ export default function SharedOwnUploads({ token, session, access, onGuestError,
   const [reloadKey, setReloadKey] = useState(0)
   const [filters, setFilters] = useState<OwnUploadFilters>(emptyOwnUploadFilters)
   const [searchText, setSearchText] = useState('')
-  const [tagOptions, setTagOptions] = useState<string[]>([])
+  const [tagsOpen, setTagsOpen] = useState(false)
+  const [tagsFailed, setTagsFailed] = useState(false)
+  const [tagOptions, setTagOptions] = useState<{ version: string; tags: string[] }>()
   const [selected, setSelected] = useState<EntityId[]>([])
   const [deleting, setDeleting] = useState(false)
-  // 选择跟着拍摄者走：切换拍摄者之后上一个人的勾选没有意义，服务端也会整批拒绝。
-  const owner = access.uploaderPublic ? 'public' : access.uploaderStudentId ?? ''
+  // 父组件按拍摄者切换 key，勾选、筛选和在途结果均不会传给下一位拍摄者。
+  const [waitForPreviews] = useState(createOwnPreviewWait)
+  const pageRequest = useRef<ReturnType<typeof createOwnUploadPage>>(null)
 
   const query = useCallback((targetPage: number) => shareUploadApi.ownUploads(token, session, {
     page: targetPage,
@@ -58,11 +66,6 @@ export default function SharedOwnUploads({ token, session, access, onGuestError,
   }), [filters, session, token])
 
   useEffect(() => {
-    setSelected([])
-    setPage(1)
-  }, [owner])
-
-  useEffect(() => {
     if (access.uploaderPublic) {
       setPhotos([])
       setTotal(0)
@@ -70,30 +73,62 @@ export default function SharedOwnUploads({ token, session, access, onGuestError,
       return
     }
     let cancelled = false
+    let initial = true
     setLoading(true)
-    query(page).then(result => {
+    const requests = createOwnUploadPage(async () => {
+      try {
+        const result = await query(page)
+        if (cancelled) return null
+        return { items: waitForPreviews(result.items), total: result.total }
+      } catch (reason) {
+        if (!cancelled && (initial || (reason instanceof ApiError && (reason.status === 403 || reason.status === 404)))) {
+          onGuestError(reason)
+        }
+        return null
+      }
+    }, result => {
       if (cancelled) return
-      setPhotos(result.items)
-      setTotal(result.total)
+      if (initial) setLoading(false)
+      initial = false
+      if (result) {
+        setPhotos(result.items)
+        setTotal(result.total)
+      } else {
+        // 后台补查失败时保留现有列表，结束等待，允许使用已有的成品地址。
+        setPhotos(current => current.map(item => item.previewPending ? { ...item, previewPending: false } : item))
+      }
+    })
+    pageRequest.current = requests
+    void requests.reload()
+    return () => {
+      cancelled = true
+      pageRequest.current = null
+    }
+  }, [access.uploaderPublic, onGuestError, page, query, refreshSignal, reloadKey, waitForPreviews])
+
+  const refresh = useCallback(() => { void pageRequest.current?.reload() }, [])
+  useEffect(() => {
+    if (loading || !photos.some(item => item.previewPending)) return
+    // 连续上传时优先搭下一次列表刷新；没有新图或队列停了，也不能一直只显示占位。
+    const timer = window.setTimeout(refresh, PREVIEW_WAIT_MS + (uploading ? OWN_UPLOAD_REFRESH_MS : 0))
+    return () => window.clearTimeout(timer)
+  }, [loading, photos, refresh, uploading])
+
+  const tagVersion = `${refreshSignal}:${reloadKey}`
+  useEffect(() => {
+    if (access.uploaderPublic || !tagsOpen || tagOptions?.version === tagVersion) return
+    let cancelled = false
+    setTagsFailed(false)
+    shareUploadApi.ownUploadFilterOptions(token, session).then(options => {
+      if (!cancelled) setTagOptions({ version: tagVersion, tags: options.tags })
     }, reason => {
-      if (!cancelled) onGuestError(reason)
-    }).finally(() => {
-      if (!cancelled) setLoading(false)
+      if (cancelled) return
+      if (reason instanceof ApiError && (reason.status === 403 || reason.status === 404)) onGuestError(reason)
+      // 保留上一次成功的候选，不把错误记为当前版本。下次展开再试。
+      setTagsFailed(true)
     })
     return () => { cancelled = true }
-  }, [access.uploaderPublic, onGuestError, owner, page, query, refreshSignal, reloadKey])
-
-  useEffect(() => {
-    if (access.uploaderPublic) {
-      setTagOptions([])
-      return
-    }
-    let cancelled = false
-    shareUploadApi.ownUploadFilterOptions(token, session).then(options => {
-      if (!cancelled) setTagOptions(options.tags)
-    }, () => { /* 候选取不到不影响列表，下拉为空即可 */ })
-    return () => { cancelled = true }
-  }, [access.uploaderPublic, owner, refreshSignal, reloadKey, session, token])
+  }, [access.uploaderPublic, onGuestError, session, tagOptions?.version, tagVersion, tagsOpen, token])
 
   const changeFilters = (next: OwnUploadFilters) => {
     setFilters(next)
@@ -101,11 +136,7 @@ export default function SharedOwnUploads({ token, session, access, onGuestError,
   }
 
   /** 缩略图签名过期时重取这一页，换回这一张的新地址。 */
-  const refreshThumbnail = (photoId: EntityId) => async () => {
-    const result = await query(page)
-    setPhotos(result.items)
-    return result.items.find(item => item.id === photoId)?.thumbnailUrl ?? null
-  }
+  const refreshThumbnail = (photoId: EntityId) => async () => pageRequest.current?.thumbnail(photoId) ?? null
 
   const confirmDelete = () => {
     const count = selected.length
@@ -181,8 +212,11 @@ export default function SharedOwnUploads({ token, session, access, onGuestError,
           <Select mode="multiple" allowClear showSearch maxTagCount="responsive"
             style={{ minWidth: 200, flex: '1 1 200px' }}
             placeholder="按标签筛选（同时包含）" value={filters.tags}
-            options={tagOptions.map(tag => ({ value: tag, label: tag }))}
-            notFoundContent="这些图片还没有标签"
+            onOpenChange={setTagsOpen}
+            loading={tagsOpen && !tagsFailed && tagOptions?.version !== tagVersion}
+            options={tagOptions?.tags.map(tag => ({ value: tag, label: tag }))}
+            notFoundContent={tagsFailed ? '标签读取失败，请重新展开'
+              : tagOptions?.version !== tagVersion ? '正在读取标签' : '这些图片还没有标签'}
             onChange={tags => changeFilters({ ...filters, tags })} />
           <DatePicker.RangePicker allowEmpty={[true, true]} style={{ flex: '0 1 280px' }}
             placeholder={['拍摄开始日期', '拍摄结束日期']}
@@ -223,8 +257,8 @@ export default function SharedOwnUploads({ token, session, access, onGuestError,
                       event.preventDefault()
                       setSelected(current => toggleOwnSelection(current, photo, !checked))
                     }}>
-                    {photo.thumbnailUrl
-                      ? <PreviewPhoto src={photo.thumbnailUrl} alt={photo.title || '我传的图片'} preview={false}
+                    {photo.thumbnailUrl && !photo.previewPending
+                      ? <PreviewPhoto src={photo.thumbnailUrl} loading="lazy" alt={photo.title || '我传的图片'} preview={false}
                           refresh={refreshThumbnail(photo.id)}
                           fallback={pickPlaceholderImage(placeholderImages, photo.id)} />
                       : <PhotoPlaceholder seed={photo.id}><span>{photo.title?.slice(0, 1) || '图'}</span></PhotoPlaceholder>}
@@ -274,4 +308,4 @@ export default function SharedOwnUploads({ token, session, access, onGuestError,
       </>}
     </Space>
   </Card>
-}
+})

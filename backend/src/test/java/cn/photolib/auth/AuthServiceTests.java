@@ -197,6 +197,28 @@ class AuthServiceTests {
     }
 
     @Test
+    void renewalRechecksTheIntervalExpiryAndRevocationInTheDatabase() {
+        AuthService.TokenPair tokens = authService.login("testuser", "password123");
+        AuthSessionEntity session = sessionMapper.selectOne(Wrappers.<AuthSessionEntity>lambdaQuery()
+                .eq(AuthSessionEntity::getRefreshTokenHash, TokenSupport.hash(tokens.refreshToken())));
+        Long id = session.getId();
+        LocalDateTime now = LocalDateTime.now().plusMinutes(2);
+        LocalDateTime next = now.plusMinutes(30);
+        LocalDateTime before = next.minusMinutes(1);
+
+        assertThat(sessionMapper.renewIfDue(id, now, next, before)).isOne();
+        assertThat(sessionMapper.renewIfDue(id, now.plusSeconds(1), next.plusSeconds(1), before.plusSeconds(1)))
+                .isZero();
+        sessionMapper.update(null, Wrappers.<AuthSessionEntity>lambdaUpdate()
+                .eq(AuthSessionEntity::getId, id).set(AuthSessionEntity::getIdleExpiresAt, now.minusSeconds(1)));
+        assertThat(sessionMapper.renewIfDue(id, now, next, before)).isZero();
+        sessionMapper.update(null, Wrappers.<AuthSessionEntity>lambdaUpdate()
+                .eq(AuthSessionEntity::getId, id).set(AuthSessionEntity::getIdleExpiresAt, now.plusMinutes(1)));
+        assertThat(sessionMapper.revokeActive(id, now)).isOne();
+        assertThat(sessionMapper.renewIfDue(id, now, next, before)).isZero();
+    }
+
+    @Test
     void changePassword_shouldRevokeAllSessions() {
         // Given: 用户已登录
         authService.login("testuser", "password123");

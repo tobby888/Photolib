@@ -582,6 +582,8 @@ export interface ShareOwnUpload {
   id: EntityId
   title?: string | null
   thumbnailUrl?: string | null
+  /** 缩略图尚未就绪，当前地址是回退用的成品图。 */
+  previewPending?: boolean
   takenAt?: string | null
   createdAt?: string | null
   size?: number | null

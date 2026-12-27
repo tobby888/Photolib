@@ -53,12 +53,17 @@ public class TimedDataSource extends DelegatingDataSource implements AutoCloseab
 
     @Override
     public Connection getConnection() throws SQLException {
-        return wrap(super.getConnection());
+        SnapshotRecorder current = recorder;
+        if (current == null || !current.active()) return super.getConnection();
+        return wrap(current.measure(SnapshotRecorder.Stage.DB_ACQUIRE, super::getConnection));
     }
 
     @Override
     public Connection getConnection(String username, String password) throws SQLException {
-        return wrap(super.getConnection(username, password));
+        SnapshotRecorder current = recorder;
+        if (current == null || !current.active()) return super.getConnection(username, password);
+        return wrap(current.measure(SnapshotRecorder.Stage.DB_ACQUIRE,
+                () -> super.getConnection(username, password)));
     }
 
     private Connection wrap(Connection connection) {
@@ -82,6 +87,9 @@ public class TimedDataSource extends DelegatingDataSource implements AutoCloseab
             String name = method.getName();
             if ("equals".equals(name) && args != null && args.length == 1) return proxy == args[0];
             if ("hashCode".equals(name) && (args == null || args.length == 0)) return System.identityHashCode(proxy);
+            if ("commit".equals(name)) {
+                return recorder.measure(SnapshotRecorder.Stage.DB_COMMIT, () -> invokeTarget(target, method, args));
+            }
             Object result = invokeTarget(target, method, args);
             if (result instanceof CallableStatement statement && args != null && args.length > 0
                     && args[0] instanceof String sql) {

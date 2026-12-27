@@ -53,14 +53,23 @@ public class SnapshotRecorder {
     public static final String CATEGORY_SQL = "SQL";
     public static final String CATEGORY_STORAGE = "STORAGE";
     public static final String CATEGORY_IMAGE = "IMAGE";
+    public static final String CATEGORY_STAGE = "STAGE";
     public static final String CATEGORY_MARK = "MARK";
+
+    /** 阶段可与 SQL 等事件嵌套。只允许固定操作名，不能夹带口令、令牌或异常消息。 */
+    public enum Stage { DB_ACQUIRE, DB_COMMIT, SHARE_PASSWORD, AUDIT_WRITE, PHOTO_QUEUE }
+
+    @FunctionalInterface
+    public interface StageAction<T, E extends Throwable> {
+        T run() throws E;
+    }
 
     private static final int BATCH_SIZE = 2000;
     private static final int MAX_TARGET_LENGTH = 16000;
 
     /**
      * @param atMillis  结束时刻（epoch 毫秒）
-     * @param category  HTTP / SQL / STORAGE / IMAGE / MARK
+     * @param category  HTTP / SQL / STORAGE / IMAGE / STAGE / MARK
      * @param operation SQL 是 SELECT/INSERT/…，存储是 put/open/…，图片是 THUMBNAIL/COMPRESS，HTTP 是方法
      * @param micros    耗时（微秒）
      * @param target    SQL 原文 / 对象 key / 路由模板
@@ -183,6 +192,42 @@ public class SnapshotRecorder {
     public void record(Event event) {
         if (sessionId == null) return;
         if (!queue.offer(event)) dropped.incrementAndGet();
+    }
+
+    public <T, E extends Throwable> T measure(Stage stage, StageAction<T, E> action) throws E {
+        String id = sessionId;
+        if (id == null || PerformanceContext.silent()) return action.run();
+        long start = System.nanoTime();
+        boolean success = false;
+        try {
+            T result = action.run();
+            success = true;
+            return result;
+        } finally {
+            if (id.equals(sessionId)) {
+                long micros = (System.nanoTime() - start) / 1_000;
+                stage(stage, micros, success, PerformanceContext.operation(), PerformanceContext.requestId());
+            }
+        }
+    }
+
+    /** 只跨线程带走脱敏路由和请求 ID，不保留 servlet 请求。跨快照的任务不计入新快照。 */
+    public Runnable photoQueueTimer() {
+        String id = sessionId;
+        if (id == null || PerformanceContext.silent()) return () -> {};
+        String route = PerformanceContext.operation();
+        String requestId = PerformanceContext.requestId();
+        long start = System.nanoTime();
+        return () -> {
+            if (id.equals(sessionId)) {
+                stage(Stage.PHOTO_QUEUE, (System.nanoTime() - start) / 1_000, true, route, requestId);
+            }
+        };
+    }
+
+    private void stage(Stage stage, long micros, boolean success, String route, String requestId) {
+        record(new Event(clock.millis(), CATEGORY_STAGE, stage.name(), micros,
+                success, null, null, route, requestId, Thread.currentThread().getName(), null));
     }
 
     /** 加一条标记事件（快照开始、应用重启后续记等），方便在 CSV 里对齐时间线。 */

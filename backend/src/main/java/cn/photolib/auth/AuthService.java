@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 @Service
@@ -42,6 +43,7 @@ public class AuthService {
     private final MfaService mfa;
     private final JdbcClient jdbc;
     private final AuthSessionCache sessionCache;
+    private final Set<Long> renewingSessions = ConcurrentHashMap.newKeySet();
 
     @Autowired
     public AuthService(UserMapper userMapper, AuthSessionMapper sessionMapper,
@@ -367,19 +369,22 @@ public class AuthService {
     }
 
     public void touch(Long sessionId) {
-        LocalDateTime now = LocalDateTime.now();
-        LocalDateTime nextIdleExpiresAt = now.plus(properties.idleTtl());
-        int updated = sessionMapper.update(null, Wrappers.<AuthSessionEntity>lambdaUpdate()
-                .eq(AuthSessionEntity::getId, sessionId)
-                .isNull(AuthSessionEntity::getRevokedAt)
-                .set(AuthSessionEntity::getIdleExpiresAt, nextIdleExpiresAt)
-                .set(AuthSessionEntity::getUpdatedAt, now));
-        if (sessionCache != null) {
-            if (updated > 0) {
-                sessionCache.refreshIdleExpiry(sessionId, nextIdleExpiresAt);
-            } else {
-                sessionCache.invalidateBySessionId(sessionId);
+        // 同一页面的并发请求可能读到同一份待续期会话。只让一个请求写库，其他请求无需等行锁。
+        if (!renewingSessions.add(sessionId)) return;
+        try {
+            LocalDateTime now = LocalDateTime.now();
+            LocalDateTime nextIdleExpiresAt = now.plus(properties.idleTtl());
+            int updated = sessionMapper.renewIfDue(sessionId, now, nextIdleExpiresAt,
+                    nextIdleExpiresAt.minus(renewalInterval()));
+            if (sessionCache != null) {
+                if (updated > 0) {
+                    sessionCache.refreshIdleExpiry(sessionId, nextIdleExpiresAt);
+                } else {
+                    sessionCache.invalidateBySessionId(sessionId);
+                }
             }
+        } finally {
+            renewingSessions.remove(sessionId);
         }
     }
 
