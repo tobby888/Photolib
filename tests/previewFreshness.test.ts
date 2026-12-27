@@ -60,6 +60,21 @@ test('前台连续收到 visible 不会反复刷新', () => {
   assert.equal(counted.refreshes, 1)
 })
 
+test('上传会话可要求每次切回重验，即使刚离开也只触发一次', () => {
+  let checks = 0
+  const resume = createResumeRefresh(() => { checks++ }, { minHiddenMs: 0, now: () => 1_000 })
+  resume.visibilityChanged('visible')
+  assert.equal(checks, 0)
+  resume.visibilityChanged('hidden')
+  resume.visibilityChanged('visible')
+  resume.visibilityChanged('visible')
+  assert.equal(checks, 1)
+  resume.visibilityChanged('hidden')
+  resume.pageShown(true)
+  resume.visibilityChanged('visible')
+  assert.equal(checks, 2)
+})
+
 test('bfcache 恢复的页面一律刷新，前进后退的普通导航不刷', () => {
   const { resume, counted } = harness()
 

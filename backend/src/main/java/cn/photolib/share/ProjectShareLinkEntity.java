@@ -1,6 +1,8 @@
 package cn.photolib.share;
 
 import cn.photolib.common.model.BaseEntity;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Getter;
 import lombok.Setter;
@@ -24,9 +26,13 @@ public class ProjectShareLinkEntity extends BaseEntity {
      */
     private Boolean selectedPhotosOnly;
     private LocalDateTime expiresAt;
+    // 访客访问和上传通过原子 SQL 独立更新。管理操作不得把读取时的旧统计写回。
+    @TableField(updateStrategy = FieldStrategy.NEVER)
     private Long viewCount;
+    @TableField(updateStrategy = FieldStrategy.NEVER)
     private LocalDateTime lastViewedAt;
     /** 通过这条上传链接传进来的图片张数（完成上传时 +1）。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
     private Long uploadCount;
     private Long createdBy;
 }

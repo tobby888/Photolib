@@ -407,7 +407,7 @@ function SnapshotTab() {
     }
   }
 
-  const download = async (snapshot: PerformanceSnapshot, file: 'events' | 'samples') => {
+  const download = async (snapshot: PerformanceSnapshot, file: 'events' | 'samples' | 'session') => {
     try {
       const link = await api<PerformanceDownload>({ url: `/performance/snapshots/${snapshot.id}/download`, params: { file } })
       window.open(link.url, '_blank', 'noopener')
@@ -457,6 +457,10 @@ function SnapshotTab() {
           <Button size="small" icon={<CloudDownloadOutlined />} onClick={() => void download(row, 'samples')}>
             系统指标{row.samplesSize != null ? `（${formatBytes(row.samplesSize)}）` : ''}
           </Button>
+          <Button size="small" icon={<CloudDownloadOutlined />} title="下载采集时间、停止原因和丢弃统计"
+            onClick={() => void download(row, 'session')}>
+            采集说明
+          </Button>
         </>}
         {row.status === 'FAILED' && <Button size="small" icon={<RedoOutlined />} onClick={() => void retry(row)}>重新导出</Button>}
         {row.status === 'RECORDING' && <Button size="small" danger icon={<PauseCircleOutlined />} onClick={() => stop(row)}>停止</Button>}
@@ -492,7 +496,8 @@ function SnapshotTab() {
             <Typography.Paragraph type="secondary" className="perf-snapshot-intro">
               打开后系统会详细记录每一次数据库操作（含 ORM 生成的 SQL，不含参数值）、对象存储操作、
               缩略图生成和原图压缩的耗时，以及 CPU、内存、数据库连接池和图片处理队列，用来判断调优方向和是否需要扩容。
-              最长 {describeMinutes(maxMinutes)}，到点自动停止；停止后 CSV 原始文件上传到对象存储供下载并永久保留，数据库里的明细随即删除。
+              最长记录 {describeMinutes(maxMinutes)}，到点自动停止。停止后可下载事件明细、系统指标和采集说明。
+              CSV 文件由对象存储永久保留，数据库里的明细随即删除。
             </Typography.Paragraph>
             <Space wrap align="center">
               <Typography.Text>记录时长</Typography.Text>

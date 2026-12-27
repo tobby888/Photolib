@@ -4,6 +4,7 @@ import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.common.error.GlobalExceptionHandler;
 import cn.photolib.common.util.ClientIp;
+import cn.photolib.performance.SnapshotRecorder;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.module.SimpleModule;
@@ -13,6 +14,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
@@ -64,6 +66,8 @@ public class AuditInterceptor implements HandlerInterceptor {
 
     private final AuditLogMapper mapper;
     private final AuditTargets targets;
+    @Autowired(required = false)
+    private SnapshotRecorder recorder;
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
@@ -86,7 +90,13 @@ public class AuditInterceptor implements HandlerInterceptor {
                                 Object handler, Exception ex) {
         if (!(request.getAttribute(AUDITED_ATTRIBUTE) instanceof String actionName)) return;
         try {
-            mapper.insert(entry(request, response, actionName, ex));
+            // 保留同步落库及原有失败处理，另记组装、取连接和写库的总耗时。
+            if (recorder != null && recorder.active()) {
+                recorder.measure(SnapshotRecorder.Stage.AUDIT_WRITE,
+                        () -> mapper.insert(entry(request, response, actionName, ex)));
+            } else {
+                mapper.insert(entry(request, response, actionName, ex));
+            }
         } catch (Exception e) {
             AuditInterceptor.log.warn("审计日志写入失败: {} {}", request.getMethod(), request.getRequestURI(), e);
         }

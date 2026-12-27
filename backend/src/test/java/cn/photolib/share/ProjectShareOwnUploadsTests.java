@@ -3,6 +3,7 @@ package cn.photolib.share;
 import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
+import cn.photolib.photo.mapper.PhotoMapper;
 import cn.photolib.project.ProjectService;
 import cn.photolib.project.model.ProjectEntity;
 import cn.photolib.project.model.ProjectStatus;
@@ -38,6 +39,7 @@ class ProjectShareOwnUploadsTests {
     @Autowired private ProjectShareUploadService uploadService;
     @Autowired private ProjectService projectService;
     @Autowired private JdbcClient jdbc;
+    @Autowired private PhotoMapper photos;
 
     private AuthenticatedUser minister;
     private ProjectEntity event;
@@ -132,8 +134,25 @@ class ProjectShareOwnUploadsTests {
         assertThat(item.id()).isEqualTo(mine);
         assertThat(item.title()).isEqualTo("我的.jpg");
         assertThat(item.thumbnailUrl()).isNotBlank();
+        assertThat(item.previewPending()).isTrue();
         assertThat(item.deletable()).isTrue();
         assertThat(item.lockedReason()).isNull();
+    }
+
+    @Test
+    void aReadyPreviewReplacesTheFinishedFallbackOnBothPaginationPaths() {
+        var context = me();
+        Long id = photo(link, ME, "照片", "[\"跑步\"]", LocalDateTime.now(), "AVAILABLE");
+        var byTag = new ProjectShareUploadService.OwnUploadFilter(null, List.of("跑步"), null, null);
+        var fallback = uploadService.ownUploads(context, 1, 24, byTag).items().getFirst();
+        assertThat(fallback.previewPending()).isTrue();
+        assertThat(photos.attachCloudThumbnail(id, "photos/2026/own-" + id + ".jpg",
+                "thumbnails/ready.avif", 4096, LocalDateTime.now())).isEqualTo(1);
+        for (var filter : List.of(ProjectShareUploadService.OwnUploadFilter.NONE, byTag)) {
+            var item = uploadService.ownUploads(context, 1, 24, filter).items().getFirst();
+            assertThat(item.previewPending()).isFalse();
+            assertThat(item.thumbnailUrl()).isNotBlank().isNotEqualTo(fallback.thumbnailUrl());
+        }
     }
 
     @Test

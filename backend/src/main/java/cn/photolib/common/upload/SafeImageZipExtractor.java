@@ -110,6 +110,7 @@ public class SafeImageZipExtractor {
                 Path destination = destinations.create(ImageUploadPolicy.extension(contentType));
                 try {
                     CopiedFile copied = copyLimited(zip, destination, buffer, remaining, limits);
+                    destinations.afterClose(destination, copied.size());
                     remaining -= copied.size();
                     extracted.add(new ExtractedImage(originalFileName, destination,
                             contentType, copied.size(), copied.sha256(), folderPath(entryName)));
@@ -323,6 +324,9 @@ public class SafeImageZipExtractor {
     @FunctionalInterface
     public interface DestinationFactory {
         Path create(String extension) throws IOException;
+
+        /** 仅在图片条目完整写入且输出流已关闭后通知，不含跳过的条目。 */
+        default void afterClose(Path file, long bytes) {}
     }
 
     /** @param folderPath see {@link #folderPath}; {@code null} for an image at the archive root */

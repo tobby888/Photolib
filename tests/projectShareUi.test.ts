@@ -6,6 +6,18 @@ const read = (path: string) => readFile(new URL(`../src/${path}`, import.meta.ur
 const readBackend = (path: string) =>
   readFile(new URL(`../backend/src/main/java/cn/photolib/${path}`, import.meta.url), 'utf8')
 
+test('两个访客入口拒绝重复提交并使用开会话响应里的权限，恢复本地会话仍要重验', async () => {
+  for (const path of ['pages/SharedProjectPage.tsx', 'pages/SharedUploadPage.tsx']) {
+    const page = await read(path)
+    assert.match(page, /if \(opening\.current \|\| session\) return\s+opening\.current = true/)
+    assert.match(page, /setAccess\(opened\.access\)/)
+    assert.match(page, /readStoredShareSession\(token\)/)
+    assert.match(page, /shareApi\.access\(token, session\)/)
+    if (path.includes('SharedUpload')) assert.match(page, /if \(!access\) void recheckAccess\(\)/)
+    else assert.match(page, /if \(access\) return/)
+  }
+})
+
 test('分享页是未登录可达的独立路由，不会把已登录的人弹回工作台', async () => {
   const app = await read('App.tsx')
 

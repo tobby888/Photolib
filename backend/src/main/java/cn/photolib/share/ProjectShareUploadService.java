@@ -27,7 +27,9 @@ import cn.photolib.storage.StorageProperties;
 import cn.photolib.worklog.WorklogService;
 import cn.photolib.worklog.model.WorklogEntity;
 import cn.photolib.worklog.model.WorklogStatus;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
@@ -245,11 +247,9 @@ public class ProjectShareUploadService {
      * <p>标题和说明是选填的。标签也是选填的，可以是预设、相册里已有的，也可以自己造
      * （{@link #guestTags}，保留标签除外）。</p>
      */
-    @Transactional
     public UploadedPhoto complete(ProjectShareService.GuestContext context, Long photoId,
                                   CompleteCommand command) {
         ProjectShareLinkEntity link = shareService.requireUploadLink(context.link());
-        requireOpenProject(link);
         PhotoEntity photo = requireOwnUpload(link, photoId);
         requireTicketSession(context, photo);
         if (photo.getStatus() != PhotoStatus.UPLOADING) {
@@ -257,6 +257,7 @@ public class ProjectShareUploadService {
         }
         List<String> tags = guestTags(command.tags());
 
+        // 已验证票据归属。等待 OSS 时释放数据库连接，写入时再检查选题和链接。
         ObjectStorageService.ObjectInfo info = storage.stat(photo.getOriginalObjectKey());
         if (info.size() <= 0 || info.size() > uploadLimits.value(UploadLimit.PHOTO_IMAGE_MAX_BYTES)) {
             throw new BusinessException(ErrorCode.FILE_TOO_LARGE,
@@ -270,16 +271,36 @@ public class ProjectShareUploadService {
         // 这是一次新的处理，恢复任务的重提交次数从头算（Flyway V53）。
         photo.setProcessingRecoveries(0);
 
+        return transactions.execute(status -> submitUpload(context, photo));
+    }
+
+    private UploadedPhoto submitUpload(ProjectShareService.GuestContext context, PhotoEntity photo) {
+        ProjectShareLinkEntity link = context.link();
+        requireOpenProject(link);
         // 与站内 complete 同一条并发保护：只有仍看得见 UPLOADING 的那个请求算数。
         // version 由乐观锁拦截器自动处理，这里不要手动设置（见 PhotoService.complete 的注释）。
         int updated = photoMapper.update(photo, Wrappers.<PhotoEntity>lambdaUpdate()
-                .eq(PhotoEntity::getId, photoId)
+                .eq(PhotoEntity::getId, photo.getId())
+                .eq(PhotoEntity::getShareLinkId, link.getId())
                 .eq(PhotoEntity::getStatus, PhotoStatus.UPLOADING));
         if (updated != 1) {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "这张图片已经提交过了");
         }
-        jdbc.sql("UPDATE project_share_link SET upload_count = upload_count + 1 WHERE id = :id")
-                .param("id", link.getId()).update();
+        // 解析会话后，存储检查期间可能过期、撤销或重置口令。直接校验当前链接和已验证的
+        // 密码版本，避免持有 photo 行锁后再反向锁定续签中的 session。失败时回滚图片更新。
+        LocalDateTime now = LocalDateTime.now(clock);
+        if (!context.session().getExpiresAt().isAfter(now)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "分享访问已过期，请重新输入密码");
+        }
+        int counted = jdbc.sql("""
+                UPDATE project_share_link SET upload_count = upload_count + 1
+                WHERE id = :id AND deleted = 0 AND (expires_at IS NULL OR expires_at > :now)
+                  AND password_hash = :verified
+                """).param("id", link.getId()).param("verified", link.getPasswordHash())
+                .param("now", now).update();
+        if (counted != 1) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "分享访问已过期，请重新输入密码");
+        }
 
         events.publishEvent(new PhotoProcessingService.PhotoProcessRequested(photo.getId()));
         return new UploadedPhoto(photo.getId(), photo.getTitle(), PhotoStatus.PROCESSING, null);
@@ -293,7 +314,14 @@ public class ProjectShareUploadService {
      */
     public UploadedPhoto status(ProjectShareService.GuestContext context, Long photoId) {
         ProjectShareLinkEntity link = shareService.requireUploadLink(context.link());
-        PhotoEntity photo = requireOwnUpload(link, photoId);
+        // 轮询不需要取回技术信息、文件键等大字段。
+        PhotoEntity photo = photoMapper.selectOne(Wrappers.<PhotoEntity>lambdaQuery()
+                .select(PhotoEntity::getId, PhotoEntity::getTitle, PhotoEntity::getStatus,
+                        PhotoEntity::getFailureReason, PhotoEntity::getShareUploadSessionId)
+                .eq(PhotoEntity::getId, photoId).eq(PhotoEntity::getShareLinkId, link.getId()));
+        if (photo == null) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "这张图片不是通过这条链接上传的");
+        }
         requireTicketSession(context, photo);
         return new UploadedPhoto(photo.getId(), photo.getTitle(), photo.getStatus(),
                 photo.getFailureReason());
@@ -478,8 +506,7 @@ public class ProjectShareUploadService {
      * 不是冒名——链接和密码才是真正的凭据。公共照片不属于任何人，列表为空（删除时回 409）。</p>
      *
      * <p>筛选：关键字（标题、标签）、标签同时包含、拍摄日期两端都含整天，与相册访客页同一口径。
-     * 一个人在一条链接上最多几千张（{@link #MAX_UPLOADS_PER_LINK}），所以先取出 id 和标签在内存里按标签筛、
-     * 分页，只给当前这一页签缩略图地址。</p>
+     * 未指定标签时直接在数据库分页。只有按标签筛选才读取匹配范围内的 id 和标签，准确判断同时包含。</p>
      */
     public PageResponse<OwnUpload> ownUploads(ProjectShareService.GuestContext context, int page, int pageSize,
                                               OwnUploadFilter requested) {
@@ -488,29 +515,43 @@ public class ProjectShareUploadService {
         if (uploader.isPublic()) return new PageResponse<>(List.of(), page, pageSize, 0, 0);
         OwnUploadFilter filter = requested == null ? OwnUploadFilter.NONE : requested;
         List<String> tags = PhotoTags.normalize(filter.tags());
-        List<Long> matches = ownAvailable(link, uploader, filter).stream()
-                .filter(photo -> tags.isEmpty() || PhotoTags.parse(photo.getTagsJson()).containsAll(tags))
-                .map(PhotoEntity::getId)
-                .toList();
-        long total = matches.size();
+        long total;
+        List<PhotoEntity> photos;
+        if (tags.isEmpty()) {
+            Page<PhotoEntity> result = photoMapper.selectPage(Page.of(page, pageSize),
+                    ownQuery(link, uploader, filter)
+                            .select(PhotoEntity::getId, PhotoEntity::getTitle, PhotoEntity::getStatus,
+                                    PhotoEntity::getThumbnailObjectKey, PhotoEntity::getThumbnailSize,
+                                    PhotoEntity::getObjectKey, PhotoEntity::getTakenAt, PhotoEntity::getCreatedAt,
+                                    PhotoEntity::getSize, PhotoEntity::getWidth, PhotoEntity::getHeight,
+                                    PhotoEntity::getTagsJson));
+            total = result.getTotal();
+            photos = result.getRecords();
+        } else {
+            List<Long> matches = ownAvailable(link, uploader, filter).stream()
+                    .filter(photo -> PhotoTags.parse(photo.getTagsJson()).containsAll(tags))
+                    .map(PhotoEntity::getId).toList();
+            total = matches.size();
+            int from = (int) Math.min((long) (page - 1) * pageSize, total);
+            List<Long> ids = matches.subList(from, Math.min(from + pageSize, matches.size()));
+            photos = ids.isEmpty() ? List.of() : photoMapper.selectList(
+                    ownQuery(link, uploader, filter).in(PhotoEntity::getId, ids));
+        }
         long totalPages = (total + pageSize - 1) / pageSize;
-        long from = Math.min((long) (page - 1) * pageSize, total);
-        List<Long> pageIds = matches.subList((int) from, (int) Math.min(from + pageSize, total));
+        List<Long> pageIds = photos.stream().map(PhotoEntity::getId).toList();
         if (pageIds.isEmpty()) return new PageResponse<>(List.of(), page, pageSize, total, totalPages);
 
-        Map<Long, PhotoEntity> rows = new HashMap<>();
-        photoMapper.selectBatchIds(pageIds).forEach(photo -> rows.put(photo.getId(), photo));
         Set<Long> adopted = adoptedAnywhere(pageIds);
         Set<Long> elsewhere = inOtherAlbums(link.getProjectId(), pageIds);
         List<OwnUpload> items = new ArrayList<>();
-        for (Long id : pageIds) {
-            PhotoEntity photo = rows.get(id);
-            if (photo == null) continue;
+        for (PhotoEntity photo : photos) {
+            Long id = photo.getId();
             String locked = adopted.contains(id) ? LOCKED_ADOPTED
                     : elsewhere.contains(id) ? LOCKED_ELSEWHERE : null;
             items.add(new OwnUpload(photo.getId(), photo.getTitle(), photoService.previewUrl(photo),
                     photo.getTakenAt(), photo.getCreatedAt(), photo.getSize(), photo.getWidth(), photo.getHeight(),
-                    visibleTags(PhotoTags.parse(photo.getTagsJson())), locked == null, locked));
+                    visibleTags(PhotoTags.parse(photo.getTagsJson())), locked == null, locked,
+                    !photoService.hasThumbnail(photo)));
         }
         return new PageResponse<>(items, page, pageSize, total, totalPages);
     }
@@ -613,12 +654,17 @@ public class ProjectShareUploadService {
 
     /** 本人在这条链接上已处理完的图片，只取 id 和标签（筛选、计数用），按上传时间倒序。 */
     private List<PhotoEntity> ownAvailable(ProjectShareLinkEntity link, Uploader uploader, OwnUploadFilter filter) {
+        return photoMapper.selectList(ownQuery(link, uploader, filter)
+                .select(PhotoEntity::getId, PhotoEntity::getTagsJson));
+    }
+
+    private LambdaQueryWrapper<PhotoEntity> ownQuery(ProjectShareLinkEntity link, Uploader uploader,
+                                                     OwnUploadFilter filter) {
         String keyword = filter.keyword() == null ? null : filter.keyword().strip();
         String likeKeyword = LikeFilter.escape(keyword);
         LocalDate takenFrom = filter.takenFrom();
         LocalDate takenTo = filter.takenTo();
-        return photoMapper.selectList(Wrappers.<PhotoEntity>lambdaQuery()
-                .select(PhotoEntity::getId, PhotoEntity::getTagsJson)
+        return Wrappers.<PhotoEntity>lambdaQuery()
                 .eq(PhotoEntity::getShareLinkId, link.getId())
                 .eq(PhotoEntity::getPhotographerStudentId, uploader.studentId())
                 .eq(PhotoEntity::getStatus, PhotoStatus.AVAILABLE)
@@ -630,7 +676,7 @@ public class ProjectShareUploadService {
                 .lt(takenTo != null, PhotoEntity::getTakenAt,
                         takenTo == null ? null : takenTo.plusDays(1).atStartOfDay())
                 .orderByDesc(PhotoEntity::getCreatedAt)
-                .orderByDesc(PhotoEntity::getId));
+                .orderByDesc(PhotoEntity::getId);
     }
 
     /** 在任何选题里被采用过的（与站内删除的「已被采用的图片只能归档」同一口径）。 */
@@ -863,10 +909,11 @@ public class ProjectShareUploadService {
      *
      * @param deletable    现在能不能删；不能删时 {@code lockedReason} 说明原因（已被采用 / 已加入其他选题）
      * @param tags         图片上除保留标签以外的标签
+     * @param previewPending 尚无可用缩略图，当前预览地址回退到成品
      */
     public record OwnUpload(Long id, String title, String thumbnailUrl, LocalDateTime takenAt,
                             LocalDateTime createdAt, Long size, Integer width, Integer height,
-                            List<String> tags, boolean deletable, String lockedReason) {}
+                            List<String> tags, boolean deletable, String lockedReason, boolean previewPending) {}
 
     public record OwnUploadFilterOptions(List<String> tags) {}
 

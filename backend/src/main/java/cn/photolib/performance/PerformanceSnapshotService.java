@@ -62,6 +62,7 @@ public class PerformanceSnapshotService {
     public static final String REASON_LIMIT = "LIMIT";
     public static final String FILE_EVENTS = "events";
     public static final String FILE_SAMPLES = "samples";
+    public static final String FILE_SESSION = "session";
 
     /** 用户要求的硬上限：配置写得再大也不超过 72 小时。 */
     static final Duration HARD_MAX_DURATION = Duration.ofHours(72);
@@ -299,13 +300,23 @@ public class PerformanceSnapshotService {
         if (!STATUS_COMPLETED.equals(row.status())) {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "快照还没导出完成");
         }
-        String key = FILE_SAMPLES.equals(file) ? row.samplesObjectKey() : row.eventsObjectKey();
-        if (!FILE_EVENTS.equals(file) && !FILE_SAMPLES.equals(file) || key == null) {
+        // 历史快照导出时也会同时上传 session.csv，只有三份全部上传成功才会标记完成。
+        String key = switch (file) {
+            case FILE_EVENTS -> row.eventsObjectKey();
+            case FILE_SAMPLES -> row.samplesObjectKey();
+            case FILE_SESSION -> objectPrefix(row) + "session.csv";
+            case null, default -> null;
+        };
+        if (key == null) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "未知的文件类型");
         }
         String fileName = "performance-" + row.startedAt().format(KEY_TIME) + "-" + file + ".csv";
         ObjectStorageService.SignedUrl signed = storage.presignDirectGet(key, fileName, storageProperties.downloadUrlTtl());
         return new DownloadLink(signed.url().toString(), fileName, signed.expiresAt());
+    }
+
+    private static String objectPrefix(Row row) {
+        return "performance-snapshots/" + row.startedAt().format(KEY_TIME) + "-" + row.id() + "/";
     }
 
     // ------------------------------------------------------------------ 定时与启动
@@ -393,11 +404,12 @@ public class PerformanceSnapshotService {
             Path events = directory.resolve("events.csv");
             Path samples = directory.resolve("samples.csv");
             Path session = directory.resolve("session.csv");
-            long[] eventRange = writeEvents(id, events);
-            long[] sampleRange = writeSamples(id, samples);
-            writeSession(row, eventRange[0], sampleRange[0], session);
+            CaptureQuality quality = new CaptureQuality();
+            long[] eventRange = writeEvents(id, events, quality);
+            long[] sampleRange = writeSamples(id, samples, quality);
+            writeSession(row, eventRange[0], sampleRange[0], quality, session);
 
-            String prefix = "performance-snapshots/" + row.startedAt().format(KEY_TIME) + "-" + id + "/";
+            String prefix = objectPrefix(row);
             put(prefix + "events.csv", events);
             put(prefix + "samples.csv", samples);
             put(prefix + "session.csv", session);
@@ -452,8 +464,15 @@ public class PerformanceSnapshotService {
             "时间", "类别", "操作", "耗时(毫秒)", "成功", "对象(SQL / 存储 key / 接口)", "行数/字节数/状态码",
             "所属接口或功能", "请求ID", "线程", "错误"};
 
+    /** 导出时顺便统计，避免为生成采集说明再扫一遍事件表。 */
+    private static final class CaptureQuality {
+        long droppedSamples;
+        long slowFlushes;
+        Long longestIntervalMillis;
+    }
+
     /** 返回 {行数, 最小 id, 最大 id}。 */
-    private long[] writeEvents(String id, Path file) {
+    private long[] writeEvents(String id, Path file, CaptureQuality quality) {
         long[] range = {0, Long.MAX_VALUE, Long.MIN_VALUE};
         try (BufferedWriter writer = csvWriter(file)) {
             writeRow(writer, (Object[]) EVENT_HEADER);
@@ -468,7 +487,7 @@ public class PerformanceSnapshotService {
                                 LIMIT :limit
                                 """)
                         .param("id", id).param("cursor", cursor).param("limit", EXPORT_PAGE)
-                        .query(PerformanceSnapshotService::eventRow).list();
+                        .query((rs, rowNum) -> eventRow(rs, quality)).list();
                 if (page.isEmpty()) break;
                 for (Object[] values : page) {
                     long rowId = (Long) values[0];
@@ -487,14 +506,20 @@ public class PerformanceSnapshotService {
         return range;
     }
 
-    private static Object[] eventRow(ResultSet rs, int rowNum) throws SQLException {
+    private static Object[] eventRow(ResultSet rs, CaptureQuality quality) throws SQLException {
         long amount = rs.getLong("amount");
         boolean amountNull = rs.wasNull();
+        String category = rs.getString("category");
+        String operation = rs.getString("operation");
+        if (SnapshotRecorder.CATEGORY_MARK.equals(category)) {
+            if (SnapshotRecorder.SAMPLE_DROPPED.equals(operation)) quality.droppedSamples += amount;
+            if (SnapshotRecorder.SNAPSHOT_FLUSH_SLOW.equals(operation)) quality.slowFlushes++;
+        }
         return new Object[]{
                 rs.getLong("id"),
                 rs.getTimestamp("occurred_at").toLocalDateTime().format(CSV_TIME),
-                rs.getString("category"),
-                rs.getString("operation"),
+                category,
+                operation,
                 millis(rs.getLong("duration_micros")),
                 rs.getBoolean("success") ? "是" : "否",
                 rs.getString("target"),
@@ -509,19 +534,23 @@ public class PerformanceSnapshotService {
             "时间", "进程CPU(%)", "系统CPU(%)", "系统负载", "CPU核数", "堆已用(字节)", "堆已提交(字节)", "堆上限(字节)",
             "堆占用(%)", "非堆已用(字节)", "物理内存总量(字节)", "物理内存可用(字节)", "物理内存占用(%)", "线程数",
             "GC次数(累计)", "GC耗时毫秒(累计)", "连接池活跃", "连接池空闲", "连接池等待线程", "连接池总数",
-            "图片处理排队", "图片处理中", "磁盘可用(字节)"};
+            "图片处理排队", "图片处理中", "磁盘可用(字节)",
+            "进程RSS(字节)", "系统MemAvailable(字节)", "系统Cached(字节)", "系统Swap总量(字节)",
+            "系统Swap空闲(字节)", "进程VmSwap(字节)", "距上次采样(毫秒)"};
 
-    private long[] writeSamples(String id, Path file) {
+    private long[] writeSamples(String id, Path file, CaptureQuality quality) {
         long[] range = {0, Long.MAX_VALUE, Long.MIN_VALUE};
         try (BufferedWriter writer = csvWriter(file)) {
             writeRow(writer, (Object[]) SAMPLE_HEADER);
             long cursor = 0;
+            LocalDateTime previous = null;
             while (true) {
                 List<Object[]> page = jdbc.sql("""
                                 SELECT id, sampled_at, process_cpu, system_cpu, load_average, processors, heap_used,
                                        heap_committed, heap_max, non_heap_used, memory_total, memory_free, threads,
                                        gc_count, gc_time_ms, db_active, db_idle, db_waiting, db_total, image_queue,
-                                       image_active, disk_usable
+                                       image_active, disk_usable, process_rss, memory_available, file_cache,
+                                       swap_total, swap_free, process_swap
                                 FROM perf_snapshot_sample
                                 WHERE session_id = :id AND id > :cursor
                                 ORDER BY id
@@ -536,8 +565,19 @@ public class PerformanceSnapshotService {
                     range[0]++;
                     range[1] = Math.min(range[1], rowId);
                     range[2] = Math.max(range[2], rowId);
-                    Object[] cells = new Object[values.length - 1];
-                    System.arraycopy(values, 1, cells, 0, cells.length);
+                    // 沿用已有列顺序，按实际采样时间计算间隔。跨导出分页仍用上一页最后一个点。
+                    LocalDateTime at = (LocalDateTime) values[1];
+                    Object[] cells = new Object[values.length];
+                    cells[0] = at.format(CSV_TIME);
+                    System.arraycopy(values, 2, cells, 1, values.length - 2);
+                    if (previous != null && !at.isBefore(previous)) {
+                        long gap = Duration.between(previous, at).toMillis();
+                        cells[cells.length - 1] = gap;
+                        if (quality.longestIntervalMillis == null || gap > quality.longestIntervalMillis) {
+                            quality.longestIntervalMillis = gap;
+                        }
+                    }
+                    previous = at;
                     writeRow(writer, cells);
                 }
             }
@@ -554,7 +594,7 @@ public class PerformanceSnapshotService {
         Long memoryFree = nullableLong(rs, "memory_free");
         return new Object[]{
                 rs.getLong("id"),
-                rs.getTimestamp("sampled_at").toLocalDateTime().format(CSV_TIME),
+                rs.getTimestamp("sampled_at").toLocalDateTime(),
                 percent(nullableDouble(rs, "process_cpu")),
                 percent(nullableDouble(rs, "system_cpu")),
                 decimal(nullableDouble(rs, "load_average")),
@@ -577,10 +617,16 @@ public class PerformanceSnapshotService {
                 nullableLong(rs, "db_total"),
                 nullableLong(rs, "image_queue"),
                 nullableLong(rs, "image_active"),
-                rs.getLong("disk_usable")};
+                rs.getLong("disk_usable"),
+                nullableLong(rs, "process_rss"),
+                nullableLong(rs, "memory_available"),
+                nullableLong(rs, "file_cache"),
+                nullableLong(rs, "swap_total"),
+                nullableLong(rs, "swap_free"),
+                nullableLong(rs, "process_swap")};
     }
 
-    private void writeSession(Row row, long events, long samples, Path file) {
+    private void writeSession(Row row, long events, long samples, CaptureQuality quality, Path file) {
         try (BufferedWriter writer = csvWriter(file)) {
             writeRow(writer, "项目", "值");
             writeRow(writer, "快照ID", row.id());
@@ -595,6 +641,12 @@ public class PerformanceSnapshotService {
             writeRow(writer, "事件数", events);
             writeRow(writer, "采样次数", samples);
             writeRow(writer, "丢弃事件数（写库跟不上时）", row.droppedCount());
+            writeRow(writer, "已记录的丢失样本数", quality.droppedSamples);
+            writeRow(writer, "最长采样间隔(毫秒)", quality.longestIntervalMillis);
+            writeRow(writer, "事件写入耗时达到采样周期的批次数", quality.slowFlushes);
+            writeRow(writer, "采样口径", "间隔按相邻样点实测。Linux 进程指标取自 /proc/self/status，系统指标取自 /proc/meminfo。"
+                    + "系统内存可能包含容器外的用量。空白表示未采到，0 表示读数为零。");
+            writeRow(writer, "图片排队", "图片执行器的等待任务数，不含数据库中尚未调度的 ZIP 条目。");
             writeRow(writer, "说明", "SQL 只含 ? 占位符，不含参数值；耗时为应用侧测得的墙钟时间；"
                     + "存储 open 的耗时从打开算到读完关闭。");
         } catch (IOException failure) {

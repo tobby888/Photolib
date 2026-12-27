@@ -35,7 +35,7 @@ export interface ResumeRefresh {
 
 export function createResumeRefresh(
   refresh: () => void,
-  options: { now?: () => number; initiallyHidden?: boolean } = {},
+  options: { now?: () => number; initiallyHidden?: boolean; minHiddenMs?: number } = {},
 ): ResumeRefresh {
   const now = options.now ?? (() => Date.now())
   let hiddenSince: number | null = options.initiallyHidden ? now() : null
@@ -49,9 +49,10 @@ export function createResumeRefresh(
         if (hiddenSince === null) hiddenSince = now()
         return
       }
-      const hiddenFor = hiddenSince === null ? 0 : now() - hiddenSince
+      if (hiddenSince === null) return
+      const hiddenFor = now() - hiddenSince
       hiddenSince = null
-      if (hiddenFor >= PREVIEW_URL_STALE_AFTER_MS) refresh()
+      if (hiddenFor >= (options.minHiddenMs ?? PREVIEW_URL_STALE_AFTER_MS)) refresh()
     },
 
     pageShown(persisted) {

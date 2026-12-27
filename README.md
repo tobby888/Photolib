@@ -80,6 +80,10 @@ native/linux-x86_64/libvips-cpp.so.8.18.3
 
 **多人上传 ZIP** 时，图库、分享链接和开放项目共用一个串行解包线程，压图队列由数据库保存（Flyway V94）。解包和压图可同时进行，ZIP 调度器一次只向原生处理池提交一张图片，单张上传仍可优先处理。2 核 2 GiB 且 MySQL 同机时建议保留默认线程数，将 `PHOTO_PROCESSING_TEMPORARY_DIRECTORY` 指向重启后仍存在的磁盘目录，避免内存盘。标签确认前请保持上传页面打开。详见[并发压测、恢复行为和部署注意事项](docs/ZIP_UPLOAD_BENCHMARK.md)。
 
+在 Linux x86-64 上，图库 ZIP 解包每累计写完至少 64 MiB 图片建立一个检查点。从第二个检查点起，若系统 `MemAvailable` 低于 200 MiB，程序会向内核提示可回收较早写完的临时文件缓存。下一次检查仍然偏低时再提示一次。实际回收由内核决定，文件仍保留到后续处理。读不到内存指标或系统不支持时继续原有流式解包，上传限额和图片处理线程数不变。
+
+管理员可在「性能分析 → 性能快照」下载事件明细、系统指标和采集说明。排查解包时的内存压力，可对照进程 RSS、系统 MemAvailable、文件缓存和 Swap 读数。采集说明列出了已记录的丢失样本、最长间隔及慢写入批次数，字段含义见 [API 文档](API.md)。
+
 ## 本地开发
 
 ### 环境要求
@@ -496,9 +500,9 @@ PDF 在浏览器里生成（按 A4 分页截图，正文里的链接保留为可
    - **缓存配置 → 缓存过期时间**：建议对 `/thumbnails/` 目录配置较长缓存（如 30 天，缩略图对象 key 含代际和随机 UUID 不可变），`/photos/` 可按需配置 7～30 天；同时可按需通过 HTTP 响应头为 `/thumbnails/` 下发 `Cache-Control: private, max-age=600`（不超过 `download-url-ttl - signature-window`）以控制浏览器本地缓存。
    - **HTTPS 配置**：为 CDN 加速域名配置 SSL 证书并开启强制 HTTPS 跳转。
 
-OSS 模式使用图片处理持久化生成 AVIF 预览。缩放边界为长边 1600、短边 1200，保持比例，较小的图保留现有尺寸。原对象和转存对象使用同一个私有 Bucket。继续使用 `OSS_ACCESS_KEY_ID` 和 `OSS_ACCESS_KEY_SECRET`。Bucket 所在地域需支持 AVIF，RAM 权限需包含 `oss:PostProcessTask`、目标 Bucket 的 `oss:PutBucket` 和目标对象的 `oss:PutObject`。并行转换会把经过校验的输入暂存到 `temporary/avif-previews/`，该前缀需要读写和删除权限。可给此临时前缀设置生命周期，回收实例异常中止时留下的对象。管理后台会显示凭据异常和 AVIF 转存权限告警。
+OSS 模式使用图片处理持久化生成 AVIF 预览。缩放边界为长边 1600、短边 1200，保持比例，较小的图保留现有尺寸。原对象和转存对象使用同一个私有 Bucket。继续使用 `OSS_ACCESS_KEY_ID` 和 `OSS_ACCESS_KEY_SECRET`。Bucket 所在地域需支持 AVIF，RAM 权限需包含 `oss:PostProcessTask`、目标 Bucket 的 `oss:PutBucket` 和目标对象的 `oss:PutObject`。GIF 首帧转换仍会将 PNG 暂存到 `temporary/avif-previews/`，该前缀需要读写和删除权限。可给此临时前缀设置生命周期，回收实例异常中止时留下的对象。管理后台会显示凭据异常和 AVIF 转存权限告警。
 
-上传和裁切时，虚拟线程可在成品图压缩期间准备并提交转存。照片先发布，AVIF 对象通过 HEAD 核验后再按当前成品对象和预览 profile 挂接。超过 OSS 输入上限的原图会在成品图发布后尝试转换成品对象。待生成、失败或不适用时使用现有成品图回退。浏览器访问的是持久化对象，以普通签名 GET 读取。
+单图上传和裁切在服务端写好成品后，直接用成品对象异步生成 AVIF，省去重复上传一份临时源文件。单图的原片 PUT 签名可能仍有效，不能直接拿该对象转存。ZIP 内的单张原片仅由服务端写入，可在压缩期间并行转存，原片超限或不适用时再尝试成品。照片发布无需等待预览。AVIF 对象通过 HEAD 核验后，按当前成品对象和预览 profile 挂接。预览待生成、失败或不适用时，允许访问成品的页面可回退到成品。浏览器通过普通签名 GET 读取持久化对象。
 
 切换到 OSS AVIF profile 时，启动核对将已有预览迁移到新代际，再原子切换照片引用和数据库 profile。转存对象用专用前缀、MIME 和大小识别，暂存检查点另外校验内容 SHA-256。存储故障保留现有预览引用，启动核对会在独立执行器中重试。磁盘模式继续用原有本地 WebP 预览和 `PREVIEW_COMPRESSION_RATIO`。如需用测试 Bucket 验证真实转存，在 `backend/.env` 中配置其凭据并同时设置 `OSS_INTEGRATION_TEST=true` 和 `OSS_AVIF_INTEGRATION_TEST=true`。
 

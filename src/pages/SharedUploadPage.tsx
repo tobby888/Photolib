@@ -13,7 +13,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate, useParams } from 'react-router-dom'
 import { ApiError } from '../api'
 import { BrandGlyph, useBranding } from '../branding'
+import { useRefreshOnResume } from '../hooks'
 import SharedOwnUploads from '../SharedOwnUploads'
+import { createOwnUploadRefresh } from '../shareOwnUploads'
 import SiteFooter from '../SiteFooter'
 import LiquidGlassSurface from '../LiquidGlassSurface'
 import TagSelect from '../TagSelect'
@@ -48,6 +50,7 @@ const PROCESSING_TIMEOUT_MS = 90_000
 const BATCH_TIMEOUT_MS = 20 * 60_000
 
 type UploadMode = 'files' | 'archive'
+type GateValues = { password: string; uploaderName: string; uploaderStudentId: string; publicPhoto?: boolean }
 /** ZIP 的四个阶段，用来把"卡住了吗"这个问题回答清楚。 */
 type ArchivePhase = 'uploading' | 'extracting' | 'reviewing' | 'organizing' | 'processing'
 
@@ -101,13 +104,15 @@ const describeUploader = (identity: ShareUploaderIdentity) =>
  */
 export default function SharedUploadPage() {
   const { token = '' } = useParams()
+  return <SharedUpload key={token} token={token} />
+}
+
+function SharedUpload({ token }: { token: string }) {
   const startZipUpload = useZipUploadSignal()
   const { message } = App.useApp()
   const branding = useBranding()
   const uploadLimits = useUploadLimits()
-  const [gateForm] = Form.useForm<{
-    password: string; uploaderName: string; uploaderStudentId: string; publicPhoto?: boolean
-  }>()
+  const [gateForm] = Form.useForm<GateValues>()
   const gatePublic = Form.useWatch('publicPhoto', gateForm)
   /** 选题仅接收公共照片：密码页不用报姓名学号（greet 告诉我们的，进门后以 access 为准）。 */
   const [greetPublicOnly, setGreetPublicOnly] = useState(false)
@@ -119,6 +124,7 @@ export default function SharedUploadPage() {
   const [access, setAccess] = useState<ShareGuestAccess | null>(null)
   const [linkState, setLinkState] = useState<'checking' | 'usable' | 'broken' | 'browse'>('checking')
   const [unlocking, setUnlocking] = useState(false)
+  const opening = useRef(false)
   const [items, setItems] = useState<ShareUploadItem[]>([])
   // 队列的真相放在 ref 里同步改：入队要按刚改完的列表判重，而连着两次拖拽之间
   // 等不到 React 把 state 提交回来。state 只是它的一份快照，用来渲染。
@@ -134,8 +140,9 @@ export default function SharedUploadPage() {
   const [review, setReview] = useState<TagReview | null>(null)
   const [worklogs, setWorklogs] = useState<ShareGuestWorklog[]>([])
   const [declaring, setDeclaring] = useState(false)
-  /** 每有一张（或一包）处理完就加一，「我传的图片」跟着刷新。 */
   const [ownUploadsSignal, setOwnUploadsSignal] = useState(0)
+  const [ownRefresh] = useState(() => createOwnUploadRefresh(() => setOwnUploadsSignal(current => current + 1)))
+  useEffect(() => ownRefresh.cancel, [ownRefresh, session])
   const worklogDate = Form.useWatch('workDate', worklogForm)
   /** 「这批照片的标签」：入队时抄到每一张上，ZIP 整包共用。 */
   const [batchTags, setBatchTags] = useState<string[]>([])
@@ -146,6 +153,18 @@ export default function SharedUploadPage() {
   // 签票据时要知道「现在记在谁名下」，而 worker 是常驻队列里的闭包，读 state 会读到旧的。
   const accessRef = useRef(access)
   useEffect(() => { accessRef.current = access }, [access])
+  const accessCheck = useRef(0)
+  useEffect(() => () => { accessCheck.current++ }, [session])
+
+  const updateUploader = useCallback((next: ShareGuestAccess) => {
+    const previous = accessRef.current
+    if (previous && uploaderKey(previous) !== uploaderKey(next)) {
+      setWorklogs([])
+      if (!previous.publicPhotosOnly) worklogForm.resetFields()
+    }
+    accessRef.current = next
+    setAccess(next)
+  }, [worklogForm])
 
   const remember = useCallback((identity: ShareUploaderIdentity) => {
     setUploaders(current => {
@@ -163,6 +182,7 @@ export default function SharedUploadPage() {
   }, [access?.uploaderName, access?.uploaderStudentId, remember])
 
   const dropSession = useCallback((notice?: string) => {
+    accessCheck.current++
     clearShareSession(token)
     setSession(null)
     setAccess(null)
@@ -199,20 +219,27 @@ export default function SharedUploadPage() {
     return () => { cancelled = true }
   }, [token])
 
-  useEffect(() => {
-    if (!session) return
-    let cancelled = false
-    const load = async () => {
-      try {
-        const current = await shareApi.access(token, session)
-        if (!cancelled) setAccess(current)
-      } catch (reason) {
-        if (!cancelled) handleGuestError(reason)
+  const recheckAccess = useCallback(async () => {
+    if (!session || linkState !== 'usable' || switching) return
+    const check = ++accessCheck.current
+    try {
+      const current = await shareApi.access(token, session)
+      if (check !== accessCheck.current) return
+      updateUploader(current)
+      ownRefresh.now()
+    } catch (reason) {
+      if (check !== accessCheck.current) return
+      if (!accessRef.current || (reason instanceof ApiError && (reason.status === 403 || reason.status === 404))) {
+        handleGuestError(reason)
       }
     }
-    void load()
-    return () => { cancelled = true }
-  }, [handleGuestError, session, token])
+  }, [handleGuestError, linkState, ownRefresh, session, switching, token, updateUploader])
+  // 新建会话已经拿到 access；恢复本地凭据时才单独验证。
+  useEffect(() => {
+    if (!access) void recheckAccess()
+  }, [access, recheckAccess])
+  // 同一会话可能在另一个标签页切换了拍摄者。即使只离开几秒，也要先核对身份再刷新列表。
+  useRefreshOnResume(recheckAccess, 0)
 
   // 申报记录要等确认了这是一条上传链接再取：浏览链接调这个接口一律 403，而这一页对
   // 403 的处理是清会话退回密码页——拿着相册会话误开到这里的人，会话会在跳走之前被清掉。
@@ -225,7 +252,7 @@ export default function SharedUploadPage() {
     const load = async () => {
       try {
         const declared = await shareUploadApi.worklogs(token, session)
-        if (!cancelled) setWorklogs(declared)
+        if (!cancelled && uploaderKey(accessRef.current) === currentStudentId) setWorklogs(declared)
       } catch (reason) {
         if (!cancelled) handleGuestError(reason)
       }
@@ -253,6 +280,7 @@ export default function SharedUploadPage() {
       const declared = await shareUploadApi.declareWorklog(token, session, {
         ...draft, remark: values.remark?.trim() || null,
       })
+      if (sessionRef.current !== session || uploaderKey(accessRef.current) !== currentStudentId) return
       setWorklogs(current => [declared, ...current.filter(item => item.id !== declared.id)])
       worklogForm.resetFields()
       message.success('工时已提交，等待部长或管理员确认')
@@ -267,6 +295,7 @@ export default function SharedUploadPage() {
   /** 切换拍摄者。成功后 access 换成新身份，申报记录随之重取（见上面那个 effect）。 */
   const applyUploader = async (identity: ShareUploaderChoice) => {
     if (!session) return
+    accessCheck.current++
     setSwitching(true)
     try {
       const next = await shareUploadApi.switchUploader(token, session, 'publicPhoto' in identity
@@ -275,7 +304,8 @@ export default function SharedUploadPage() {
             uploaderName: identity.uploaderName.trim(),
             uploaderStudentId: identity.uploaderStudentId.trim(),
           })
-      setAccess(next)
+      if (sessionRef.current !== session) return
+      updateUploader(next)
       setSwitchOpen(false)
       switchForm.resetFields()
       message.success(next.uploaderPublic
@@ -311,12 +341,17 @@ export default function SharedUploadPage() {
       } catch (reason) {
         handleGuestError(reason)
       }
-      if (seq === state.seq) patch(item.key, { tags: state.confirmed })
+      if (seq === state.seq) {
+        patch(item.key, { tags: state.confirmed })
+        // 连点时前一笔可能成功、最后一笔失败，列表和筛选仍须追上已经保存的标签。
+        ownRefresh.now()
+      }
     })
   }
 
-  const unlock = async () => {
-    const values = await gateForm.validateFields()
+  const unlock = async (values: GateValues) => {
+    if (opening.current || session) return
+    opening.current = true
     setUnlocking(true)
     try {
       // 公共照片不报姓名学号；选题仅收公共照片时服务端不论填了什么都按公共照片记。
@@ -334,6 +369,7 @@ export default function SharedUploadPage() {
     } catch (reason) {
       message.error((reason as Error).message)
     } finally {
+      opening.current = false
       setUnlocking(false)
     }
   }
@@ -354,7 +390,7 @@ export default function SharedUploadPage() {
       const status = await shareUploadApi.status(token, guestSession, photoId)
       if (status.status === 'AVAILABLE' || status.status === 'ARCHIVED') {
         patch(item.key, { stage: 'done', percent: 100 })
-        setOwnUploadsSignal(current => current + 1)
+        ownRefresh.schedule()
         return
       }
       if (status.status === 'UPLOADING') {
@@ -367,6 +403,7 @@ export default function SharedUploadPage() {
     }
     // 还在排队不是失败：告诉访客它已经交上去了，由后台继续处理。
     patch(item.key, { stage: 'done', percent: 100, error: undefined })
+    ownRefresh.schedule()
   }
 
   const uploadOne = async (guestSession: string, item: ShareUploadItem) => {
@@ -394,7 +431,7 @@ export default function SharedUploadPage() {
       })
       if (ticket.status === 'AVAILABLE' || ticket.status === 'ARCHIVED') {
         patch(item.key, { stage: 'done', percent: 100 })
-        setOwnUploadsSignal(current => current + 1)
+        ownRefresh.schedule()
         return
       }
       if (ticket.uploadUrl) {
@@ -447,7 +484,12 @@ export default function SharedUploadPage() {
     setQueueRunning(false)
     const expired = expiredRef.current
     expiredRef.current = null
-    if (expired) handleGuestError(expired)
+    if (expired) {
+      ownRefresh.cancel()
+      handleGuestError(expired)
+    } else {
+      ownRefresh.flush()
+    }
   }
 
   const startQueue = (queued: ShareUploadItem[]) => {
@@ -530,7 +572,7 @@ export default function SharedUploadPage() {
       const finished = await pollZipBatch(loadBatch, setArchiveBatch, signal,
         batch => isTerminalBatchStatus(batch.status), BATCH_TIMEOUT_MS)
       const outcome = describeBatchOutcome(finished)
-      if (finished.successCount) setOwnUploadsSignal(current => current + 1)
+      if (finished.successCount) ownRefresh.now()
       if (outcome.tone === 'success') message.success(outcome.message)
       else if (outcome.tone === 'warning') message.warning(outcome.message)
       else message.error(outcome.message)
@@ -604,7 +646,7 @@ export default function SharedUploadPage() {
               密码由发给你链接的同学提供。姓名和学号会作为你这次上传的每一张照片的拍摄者，
               传完之后申报工时用的也是这一份，请填写本人的。替别的同学交图时，进去之后可以切换拍摄者。
             </Typography.Paragraph>}
-        <Form form={gateForm} layout="vertical" requiredMark={false} onFinish={() => void unlock()}>
+        <Form form={gateForm} layout="vertical" requiredMark={false} onFinish={unlock}>
           <Form.Item label="上传密码" name="password" rules={[{ required: true, message: '请输入上传密码' }]}>
             <Input.Password autoFocus placeholder="请输入上传密码" maxLength={64} />
           </Form.Item>
@@ -841,8 +883,9 @@ export default function SharedUploadPage() {
       {/* 用户反馈要能删掉自己传错的图：按学号认人，只列当前拍摄者通过这条链接传成功的。
           要等确认了是上传链接再挂：浏览链接调它一律 403，而这一页对 403 的处理是清会话。 */}
       {access?.purpose === 'UPLOAD' && session &&
-        <SharedOwnUploads token={token} session={session} access={access}
-          onGuestError={handleGuestError} refreshSignal={ownUploadsSignal} />}
+        <SharedOwnUploads key={access.uploaderPublic ? 'public' : `student:${currentStudentId}`}
+          token={token} session={session} access={access}
+          onGuestError={handleGuestError} refreshSignal={ownUploadsSignal} uploading={queueRunning} />}
 
       {/* 最后一步：传完图申报这次的工时。排在上传之后，是因为它本来就是上传之后的事——
           服务端也要求先通过这条链接交过图。选题只收公共照片时没有人能报，整张卡片不出现。 */}

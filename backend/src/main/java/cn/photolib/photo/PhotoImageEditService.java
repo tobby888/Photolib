@@ -176,9 +176,6 @@ public class PhotoImageEditService {
 
             PreviewProfilePolicy.CommitPermit cloudPermit = properties.usesOss()
                     ? previewProfiles.permitForNewPreview() : null;
-            if (cloudPermit != null && cloudPermit.profile().cloud()) {
-                pending = ossThumbnails.begin(photo.getId(), source, command.contentType(), sourceSize, cloudPermit);
-            }
             Path processedPath = workspace.taskFile(taskDirectory, "processed." + extension);
             ImageCompressor.FileResult result = compressor.compress(
                     source, processedPath, command.contentType(), properties.imageTargetBytes());
@@ -190,6 +187,10 @@ public class PhotoImageEditService {
             String finishedKey = "photos/" + LocalDateTime.now().getYear() + "/"
                     + UUID.randomUUID() + "." + extension;
             upload(finishedKey, result.path(), result.size(), result.contentType());
+            var finished = new OssThumbnailJobs.Source(finishedKey, result.contentType(), result.size());
+            if (cloudPermit != null && cloudPermit.profile().cloud()) {
+                pending = ossThumbnails.beginFromStored(photo.getId(), finished, cloudPermit);
+            }
 
             PreviewProfilePolicy.CommitPermit permit = cloudPermit == null
                     ? previewProfiles.permitForNewPreview() : cloudPermit;
@@ -247,8 +248,7 @@ public class PhotoImageEditService {
                 throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT,
                         "图片或预览设置在保存期间发生了变化，请刷新后重新编辑");
             }
-            if (pending != null) pending.publish(
-                    new OssThumbnailJobs.Source(finishedKey, result.contentType(), result.size()));
+            if (pending != null) pending.publish(finished);
             // 到这里数据库已经指向新对象，旧对象删失败只是留下垃圾，不能让整次编辑报错。
             deleteQuietly(photo.getId(), "旧成品图", oldFinishedKey);
             deleteQuietly(photo.getId(), "旧预览图", oldPreviewKey);

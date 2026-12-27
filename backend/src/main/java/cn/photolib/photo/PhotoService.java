@@ -1662,7 +1662,7 @@ public class PhotoService {
         return StringUtils.hasText(p.getObjectKey()) ? p.getObjectKey() : null;
     }
 
-    private boolean hasThumbnail(PhotoEntity photo) {
+    public boolean hasThumbnail(PhotoEntity photo) {
         return StringUtils.hasText(photo.getThumbnailObjectKey())
                 && photo.getThumbnailSize() != null && photo.getThumbnailSize() > 0;
     }

@@ -6,6 +6,66 @@ export const MAX_OWN_DELETE = 200
 /** 「我传的图片」一页几张：缩略图网格四列时正好整行。 */
 export const OWN_UPLOADS_PAGE_SIZE = 24
 
+// 大批量上传时让列表定期追上进度；最后一张和手动操作不必等定时器。
+export const OWN_UPLOAD_REFRESH_MS = 4_000
+
+export function createOwnUploadRefresh(refresh: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const cancel = () => {
+    clearTimeout(timer)
+    timer = undefined
+  }
+  const now = () => {
+    cancel()
+    refresh()
+  }
+  return {
+    schedule() { timer ??= setTimeout(now, OWN_UPLOAD_REFRESH_MS) },
+    flush() { if (timer !== undefined) now() },
+    now,
+    cancel,
+  }
+}
+
+/** 同一页上的预览补查、过期重签和切回前台共用在途请求。换页或刷新时新建，避免复用旧数据。 */
+export function sharePageRequest<T>(load: () => Promise<T>) {
+  let pending: Promise<T> | undefined
+  return () => pending ??= load().finally(() => { pending = undefined })
+}
+
+type OwnPage = { items: ShareOwnUpload[]; total: number }
+
+/** 单张重签只把地址交回 PreviewPhoto。改写整页会将每张图的重试次数归零。 */
+export function createOwnUploadPage(load: () => Promise<OwnPage | null>, display: (page: OwnPage | null) => void) {
+  const request = sharePageRequest(load)
+  return {
+    async reload() {
+      display(await request())
+    },
+    async thumbnail(id: EntityId) {
+      const result = await request()
+      return result?.items.find(item => item.id === id && !item.previewPending)?.thumbnailUrl ?? null
+    },
+  }
+}
+
+/**
+ * 成品可用时，OSS 可能还没挂好预览。整页稍后再查一次；如果正常刷新已跨过这段等待，
+ * 可以直接用那次结果。持续没有缩略图的照片回退成品，同一拍摄者不必为它反复查列表。
+ */
+export const PREVIEW_WAIT_MS = 1_500
+
+export function createOwnPreviewWait() {
+  const since = new Map<EntityId, number>()
+  return (items: ShareOwnUpload[], now = Date.now()) => items.map(item => {
+    if (!item.previewPending) return item
+    const started = since.get(item.id)
+    if (started === undefined) since.set(item.id, now)
+    else if (now - started >= PREVIEW_WAIT_MS) return { ...item, previewPending: false }
+    return item
+  })
+}
+
 /** 「我传的图片」的筛选：关键字（标题、标签）、标签同时包含、拍摄日期两端含整天。 */
 export interface OwnUploadFilters {
   keyword: string

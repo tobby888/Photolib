@@ -74,6 +74,7 @@ function SharedAlbum({ token }: { token: string }) {
   const [purpose, setPurpose] = useState<ShareLinkPurpose | null>(null)
   const [checking, setChecking] = useState(true)
   const [unlocking, setUnlocking] = useState(false)
+  const opening = useRef(false)
 
   const [page, setPage] = useState(1)
   const [keyword, setKeyword] = useState('')
@@ -174,6 +175,8 @@ function SharedAlbum({ token }: { token: string }) {
 
   useEffect(() => {
     if (!session || purpose !== 'BROWSE') return
+    // 新会话的响应自带当前权限。从本地恢复时仍重新核对。
+    if (access) return
     let cancelled = false
     const load = async () => {
       try {
@@ -185,7 +188,7 @@ function SharedAlbum({ token }: { token: string }) {
     }
     void load()
     return () => { cancelled = true }
-  }, [handleGuestError, purpose, session, token])
+  }, [access, handleGuestError, purpose, session, token])
 
   // 筛选条件与选题详情页同一组（ProjectPhotoFilterBar），但访客这边是服务端分页，
   // 所以每次都随列表请求发给后端，而不是在前端对一页图片做筛选。
@@ -270,8 +273,9 @@ function SharedAlbum({ token }: { token: string }) {
     return items.find(item => item.id === photoId)?.thumbnailUrl
   }, [handleGuestError, listQuery, page, query, session, token])
 
-  const unlock = async () => {
-    const values = await passwordForm.validateFields()
+  const unlock = async (values: { password: string }) => {
+    if (opening.current || session) return
+    opening.current = true
     setUnlocking(true)
     try {
       const opened = await shareApi.openSession(token, values.password)
@@ -283,6 +287,7 @@ function SharedAlbum({ token }: { token: string }) {
     } catch (reason) {
       message.error((reason as Error).message)
     } finally {
+      opening.current = false
       setUnlocking(false)
     }
   }
@@ -467,7 +472,7 @@ function SharedAlbum({ token }: { token: string }) {
         <Typography.Paragraph type="secondary">
           密码由分享给你的同学提供。通过后可以浏览这个选题项目里的图片。
         </Typography.Paragraph>
-        <Form form={passwordForm} layout="vertical" requiredMark={false} onFinish={() => void unlock()}>
+        <Form form={passwordForm} layout="vertical" requiredMark={false} onFinish={unlock}>
           <Form.Item label="分享密码" name="password" rules={[{ required: true, message: '请输入分享密码' }]}>
             <Input.Password autoFocus placeholder="请输入分享密码" maxLength={64} />
           </Form.Item>
