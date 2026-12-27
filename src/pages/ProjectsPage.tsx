@@ -8,6 +8,7 @@ import {
 import { useEffect, useState } from 'react'
 import dayjs from 'dayjs'
 import { Link } from 'react-router-dom'
+import { detailLinkProps } from '../detailTab'
 import { useAuth } from '../auth'
 import { api, emptyPage, qs } from '../api'
 import type { EntityId, PageData, Project } from '../types'
@@ -114,7 +115,7 @@ export default function ProjectsPage() {
           <Card className="project-card" hoverable>
             <ProjectIdentity project={item} pinning={pinningId === item.id} onPin={() => void togglePin(item)} list />
             <Typography.Title level={4}>
-              <Link className="project-open" to={`/projects/${item.id}`}>{item.title}<ArrowRightOutlined /></Link>
+              <Link className="project-open" to={`/projects/${item.id}`} {...detailLinkProps}>{item.title}<ArrowRightOutlined /></Link>
             </Typography.Title>
             {item.description && <Typography.Paragraph ellipsis={{ rows: 2 }}>{markdownExcerpt(item.description)}</Typography.Paragraph>}
             {!!item.tags?.length && <ProjectTags tags={item.tags} onSearch={searchKeyword} />}

@@ -31,8 +31,9 @@ import PhotoCardTitle from '../PhotoCardTitle'
 import PhotoGridPlaceholder from '../PhotoGridPlaceholder'
 import { useAlbumLoader } from '../useAlbumLoader'
 import {
-  finishPhotoReturn, focusPhotoCard, photoScope, rememberPhotoList, restoreLibrarySelection, returningToList,
+  finishPhotoReturn, focusPhotoCard, openPhotoTab, photoScope, restoreLibrarySelection, returningToList,
 } from '../photoBrowse'
+import { detailTabBlocked } from '../detailTab'
 import { useAuth } from '../auth'
 import { preparePhotoBatchDownload } from '../photoBatchDownload'
 import { photoTitleFromFileName } from '../photoTitle'
@@ -411,13 +412,12 @@ function PhotoList({ scope, favoritesOnly }: { scope: string; favoritesOnly: boo
   }
   const showDetail = (photo: Photo) => {
     if (!pageReady) return
-    rememberPhotoList({
+    const opened = openPhotoTab(withPhotoLibrarySearch(`${libraryRoot}/${photo.id}`, location.search), {
       scope, listKey: location.key, focusId: photo.id,
       selected: selectedIds.map(id => ({ id, query: selectionQueries.current.get(id) ?? pageQuery })),
       index: data.items.findIndex(item => item.id === photo.id),
     })
-    navigate(withPhotoLibrarySearch(`${libraryRoot}/${photo.id}`, location.search),
-      { state: { photoListKey: location.key } })
+    if (!opened) message.warning(detailTabBlocked)
   }
   const { click: queuePhotoSelect, doubleClick: openPhotoDetail, cancel } = usePhotoCardClick<Photo>(
     photo => { if (data.items.includes(photo)) toggleSelected(photo, !selectedIdSet.has(photo.id)) },
@@ -681,10 +681,10 @@ function PhotoList({ scope, favoritesOnly }: { scope: string; favoritesOnly: boo
             {...hoverPlayback.bind(String(photo.id), !!photo.animated && !!photo.animationUrl)}
             aria-pressed={isSelected}
             aria-label={`${canSelectPhoto(photo) ? '选择' : '查看'}图片：${photo.title || photo.id}`}
-            title={canSelectPhoto(photo) ? photoCardHint(shortcuts, '查看详情') : '查看图片详情'}
+            title={canSelectPhoto(photo) ? photoCardHint(shortcuts, '在新标签页查看详情') : '在新标签页查看图片详情'}
             onClick={event => {
               if (!canSelectPhoto(photo)) {
-                showDetail(photo)
+                if (event.detail <= 1) showDetail(photo)
                 return
               }
               if (event.shiftKey) {
@@ -696,7 +696,7 @@ function PhotoList({ scope, favoritesOnly }: { scope: string; favoritesOnly: boo
             }}
             onDoubleClick={event => {
               event.preventDefault()
-              openPhotoDetail(photo)
+              if (canSelectPhoto(photo)) openPhotoDetail(photo)
             }}
             onKeyDown={event => {
               if (event.target !== event.currentTarget) return
@@ -705,7 +705,7 @@ function PhotoList({ scope, favoritesOnly }: { scope: string; favoritesOnly: boo
               if (!action) return
               event.preventDefault()
               if (action === 'open' || !canSelectPhoto(photo)) {
-                showDetail(photo)
+                if (!event.repeat) showDetail(photo)
               } else if (event.shiftKey) {
                 selectRangeTo(photo.id)
               } else {
@@ -736,10 +736,10 @@ function PhotoList({ scope, favoritesOnly }: { scope: string; favoritesOnly: boo
               <Space size={8} className="photo-card-actions">
                 {/* 触屏上没有可靠的双击，单击又用来选图，详情得有个看得见的入口。 */}
                 {canSelectPhoto(photo) && <Button className="photo-view-button" shape="circle" icon={<EyeOutlined />}
-                  aria-label={`查看图片详情 ${photo.title || photo.id}`} title="查看详情"
+                  aria-label={`查看图片详情 ${photo.title || photo.id}`} title="在新标签页查看详情"
                   onClick={event => {
                     event.stopPropagation()
-                    showDetail(photo)
+                    if (event.detail <= 1) showDetail(photo)
                   }}
                   onKeyDown={event => event.stopPropagation()} />}
                 <Button className={`photo-favorite-button${photo.favorited ? ' is-favorited' : ''}`}

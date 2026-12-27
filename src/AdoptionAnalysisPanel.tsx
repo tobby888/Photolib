@@ -4,6 +4,7 @@ import {
 import { DownloadOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { detailLinkProps } from './detailTab'
 import dayjs from 'dayjs'
 import { api } from './api'
 import { DataState } from './components'
@@ -212,7 +213,7 @@ export default function AdoptionAnalysisPanel() {
                 dataSource={result.projects}
                 pagination={clientTablePagination(result.projects.length, { size: 'small' })} columns={[
                   { title: '选题', dataIndex: 'title', render: (value, project) =>
-                    <Link to={`/projects/${project.projectId}`}><TableEllipsisText value={value} maxWidth={240} /></Link> },
+                    <Link to={`/projects/${project.projectId}`} {...detailLinkProps}><TableEllipsisText value={value} maxWidth={240} /></Link> },
                   { title: '状态', dataIndex: 'status', render: value => <Tag>{PROJECT_STATUS_LABELS[value] ?? value}</Tag> },
                   { title: '选题结束', dataIndex: 'completedAt', render: value => value ? formatDateTime(value).slice(0, 10) : '—' },
                   { title: '被引张数', dataIndex: 'photoCount', render: value => <strong>{value} 张</strong>,
@@ -232,7 +233,7 @@ export default function AdoptionAnalysisPanel() {
                     { title: '摄影师', dataIndex: 'photographerName', render: (value, row) =>
                       <div className="table-title"><strong>{value}</strong><span>{row.photographerStudentId}</span></div> },
                     { title: '图片', dataIndex: 'photoTitle', render: (value, row) =>
-                      <Link to={`/photos/${row.photoId}`}><TableEllipsisText value={value ?? `#${row.photoId}`} maxWidth={160} /></Link> },
+                      <Link to={`/photos/${row.photoId}`} {...detailLinkProps}><TableEllipsisText value={value ?? `#${row.photoId}`} maxWidth={160} /></Link> },
                     { title: '拍摄时间', dataIndex: 'takenAt', render: formatDateTime },
                     { title: '选题', dataIndex: 'projectTitle', render: value => <TableEllipsisText value={value} maxWidth={180} /> },
                     { title: '校区', dataIndex: 'campusName', render: value => value || '—' },

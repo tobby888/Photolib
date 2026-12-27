@@ -13,9 +13,12 @@ import dayjs from 'dayjs'
 import { api, emptyPage, qs } from '../api'
 import { DataState, PhotoStatusTag } from '../components'
 import { useAuth } from '../auth'
+import { useDetailTitle } from '../branding'
 import { useLoad, useRefreshOnResume } from '../hooks'
 import { useAlbumLoader } from '../useAlbumLoader'
-import { collectAlbumPages, forgetSelectedPhoto, photoListKey, photoScope, rememberViewedPhoto } from '../photoBrowse'
+import {
+  collectAlbumPages, forgetSelectedPhoto, photoListKey, photoScope, readPhotoTab, rememberPhotoList, rememberViewedPhoto,
+} from '../photoBrowse'
 import { hasPermission, isAdministrator } from '../permissions'
 import PhotoMetadataModal from '../PhotoMetadataModal'
 import PhotoAnalysis from '../photoAnalysis/PhotoAnalysis'
@@ -84,14 +87,25 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
   const { photoId } = useParams()
   const navigate = useNavigate()
   const location = useLocation()
+  const { user } = useAuth()
   const libraryRoot = favoritesOnly ? '/favorites' : '/photos'
   // 从选题相册点进来的（URL 带 ?project=）：返回回到那个选题，上一张 / 下一张在那个相册里翻。
   // 见 src/projectPhotoContext.ts。
   const projectContext = favoritesOnly ? null : readProjectContext(location.search)
-  const navProjectPhotoIds = readProjectNavState(location.state)
-  const listKey = photoListKey(location.state)
+  const scope = photoScope(user, projectContext ?? libraryRoot)
+  const [source] = useState(() => readPhotoTab(scope, photoId))
+  const origin = source?.scope === scope && source.focusId === photoId ? source : undefined
+  const navProjectPhotoIds = readProjectNavState(location.state) ?? origin?.projectPhotoIds
+  const listKey = photoListKey(location.state) ?? origin?.listKey
+  useEffect(() => {
+    if (!origin || location.state) return
+    rememberPhotoList(origin)
+    // 让浏览器后退到第一张、刷新详情页时也能按原相册翻图。勾选只留在本页内存里。
+    navigate(location.pathname + location.search, {
+      replace: true, state: { photoListKey: origin.listKey, projectPhotoIds: origin.projectPhotoIds },
+    })
+  }, [origin, location, navigate])
   const { message, modal } = App.useApp()
-  const { user } = useAuth()
   const canAddToProject = hasPermission(user, 'PROJECT_ADOPT')
   const canDelete = hasPermission(user, 'PHOTO_DELETE')
   const canDownload = hasPermission(user, 'PHOTO_DOWNLOAD')
@@ -116,6 +130,7 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
   useRefreshOnResume(refresh)
   const photo = requestedId === photoId && !loading && !error && loadedPhoto && String(loadedPhoto.id) === photoId
     ? loadedPhoto : null
+  useDetailTitle(photo?.title || `图片 #${photoId}`)
   const technical = useTechnicalInfo(photo)
   // 预览图取不回来多半只是签名过期，先重取一次地址（详见 src/previewRetry.ts）。
   // 大图和直方图共用这一份结果，所以重试一次两处一起恢复。
@@ -149,7 +164,7 @@ export default function PhotoDetailPage({ favoritesOnly = false }: { favoritesOn
   const libraryTagKey = JSON.stringify(libraryFilters.tags)
   const libraryPageParams = (page: number) => photoLibraryRequestParams(libraryFilters, { page, favoritesOnly })
   // JSON.stringify(URLSearchParams) 总是 "{}"。用实际查询串隔离页码、收藏与筛选，缓存仅存顺序。
-  const libraryPageCacheKey = `${photoScope(user, libraryRoot)}:${libraryPageParams(libraryFilters.page)}`
+  const libraryPageCacheKey = `${scope}:${libraryPageParams(libraryFilters.page)}`
   const { data: loadedPage } = useLoad(
     async () => {
       if (projectContext) return null

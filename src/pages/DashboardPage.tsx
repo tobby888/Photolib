@@ -5,6 +5,7 @@ import {
 } from '@ant-design/icons'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { detailLinkProps } from '../detailTab'
 import dayjs from 'dayjs'
 import { useAuth } from '../auth'
 import { api, emptyPage } from '../api'
@@ -36,7 +37,7 @@ function RecentPhotos({ photos, total }: { photos: Photo[]; total: number }) {
     }
   }}>
     <div className="desk-stage">
-      <Link className="desk-cover" to={`/photos/${current.id}`} aria-label={`查看图片：${current.title}`}>
+      <Link className="desk-cover" to={`/photos/${current.id}`} {...detailLinkProps} aria-label={`查看图片：${current.title}`}>
         {image(current)}
         <span className="desk-caption" aria-live="polite">
           <strong>{current.title || '未命名图片'}</strong>
@@ -144,7 +145,7 @@ export default function DashboardPage() {
           {projects.data.items.slice(0, 3).map(project => {
             const cover = photos.data.items.find(photo => photo.thumbnailUrl &&
               (photo.projectId === project.id || photo.relatedProjectIds?.includes(project.id)))
-            return <Link key={project.id} className="desk-project" to={`/projects/${project.id}`}>
+            return <Link key={project.id} className="desk-project" to={`/projects/${project.id}`} {...detailLinkProps}>
               <span className="desk-project-art">{cover?.thumbnailUrl ?
                 <PreviewPhotoImg src={cover.thumbnailUrl} alt="" refresh={() => refreshPhotoPreviewUrl(cover.id)} />
                 : <FolderOpenOutlined />}</span>
