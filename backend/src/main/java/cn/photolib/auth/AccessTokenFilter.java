@@ -5,6 +5,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -23,10 +24,28 @@ public class AccessTokenFilter extends OncePerRequestFilter {
     public static final String SESSION_ID_ATTRIBUTE = "photolib.sessionId";
 
     private final AuthService authService;
+    @Autowired(required = false)
+    private FtpIngestAuthentication ftp;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
+        // 仅在此路径信任 FTP 服务传来的 IdP 主体。普通 Bearer 和服务凭据不能互换。
+        if (applicationPath(request).startsWith("/api/v1/ftp/")) {
+            if (ftp != null && ftp.accepts(request.getHeader("X-PhotoLib-FTP-Token"))) {
+                AuthenticatedUser user = ftp.resolve(request.getHeader("X-PhotoLib-Subject"));
+                if (user == null) {
+                    response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+                    response.setContentType("application/json;charset=UTF-8");
+                    response.getWriter().write(
+                            "{\"code\":\"FORBIDDEN\",\"message\":\"请先登录 PhotoLib 主站并确认账号已启用且具备访问权限\"}");
+                    return;
+                }
+                authenticate(user, List.of(new SimpleGrantedAuthority(FtpIngestAuthentication.AUTHORITY)));
+            }
+            chain.doFilter(request, response);
+            return;
+        }
         // 选题分享链接的访客通道整条不看令牌：能力完全由"链接 + 密码"换来的分享会话
         // 决定，浏览器里恰好存着的那份登录令牌与它无关。不这样早退的话，未改初始密码
         // 或尚未分配权限组的会话会在下面被 403 顶掉——一个成员点开同事发来的分享链接，

@@ -3,6 +3,7 @@ package cn.photolib.common.upload;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestInputStream;
@@ -48,7 +49,26 @@ public final class ImageSignature {
     }
 
     public static boolean matches(Path path, String declaredContentType) throws IOException {
+        if (ImageUploadPolicy.RAW.equals(declaredContentType)) {
+            try (InputStream input = Files.newInputStream(path)) {
+                return cameraContainer(input.readNBytes(16));
+            }
+        }
         return declaredContentType != null && declaredContentType.equals(detect(path));
+    }
+
+    /** 这里只筛掉伪造扩展名的文件。TIFF 族容器还必须由 LibRaw 成功识别并解码传感器数据。 */
+    private static boolean cameraContainer(byte[] header) {
+        if (header.length < 16) return false;
+        String bytes = new String(header, StandardCharsets.ISO_8859_1);
+        return bytes.startsWith("II*\0") || bytes.startsWith("MM\0*")  // TIFF、DNG、CR2、NEF、ARW 等
+                || bytes.startsWith("IIRO") || bytes.startsWith("IIRS") || bytes.startsWith("MMOR")
+                || bytes.startsWith("IIU\0")                          // Panasonic RW2
+                || bytes.startsWith("II\032\0\0\0HEAPCCDR")           // Canon CRW
+                || bytes.startsWith("ftypcrx ", 4)                     // Canon CR3
+                || bytes.startsWith("FUJIFILMCCD-RAW ")
+                || bytes.startsWith("FOVb") || bytes.startsWith("\0MRM")
+                || bytes.startsWith("IIII") || bytes.startsWith("MMMM"); // Phase One
     }
 
     public static String sha256(Path path) throws IOException {

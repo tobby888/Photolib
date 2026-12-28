@@ -114,6 +114,16 @@ if (-not (Test-Path -LiteralPath (Join-Path $libjpegSource "CMakeLists.txt"))) {
     Expand-TarArchive -Archive $libjpegArchive -Destination $dependencySourceDirectory
 }
 
+$librawArchive = Join-Path $archiveDirectory "LibRaw-0.22.3.tar.gz"
+$librawSource = Join-Path $dependencySourceDirectory "LibRaw-0.22.3"
+Get-VerifiedArchive `
+    -Url "https://www.libraw.org/data/LibRaw-0.22.3.tar.gz" `
+    -Path $librawArchive `
+    -Sha256 "789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4"
+if (-not (Test-Path -LiteralPath (Join-Path $librawSource "libraw/libraw.h"))) {
+    Expand-TarArchive -Archive $librawArchive -Destination $dependencySourceDirectory
+}
+
 $stbCommit = "31c1ad37456438565541f4919958214b6e762fb4"
 $stbArchive = Join-Path $archiveDirectory "stb-$stbCommit.tar.gz"
 $stbSource = Join-Path $dependencySourceDirectory "stb-$stbCommit"
@@ -170,6 +180,7 @@ $linuxResourceDirectory = Join-Path $OutputDirectory "native/linux-x86_64"
 $windowsLicenseDirectory = Join-Path $OutputDirectory "native/licenses/sharp-libvips/windows-x64"
 $linuxLicenseDirectory = Join-Path $OutputDirectory "native/licenses/sharp-libvips/linux-x64"
 $libjpegLicenseDirectory = Join-Path $OutputDirectory "native/licenses/libjpeg-turbo"
+$librawLicenseDirectory = Join-Path $OutputDirectory "native/licenses/libraw"
 $stbLicenseDirectory = Join-Path $OutputDirectory "native/licenses/stb"
 $commonLicenseDirectory = Join-Path $OutputDirectory "native/licenses/common"
 New-Item -ItemType Directory -Force -Path $windowsResourceDirectory | Out-Null
@@ -177,6 +188,10 @@ New-Item -ItemType Directory -Force -Path $linuxResourceDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $windowsLicenseDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $linuxLicenseDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $libjpegLicenseDirectory | Out-Null
+New-Item -ItemType Directory -Force -Path $librawLicenseDirectory | Out-Null
+foreach ($license in @("COPYRIGHT", "LICENSE.CDDL", "LICENSE.LGPL")) {
+    Copy-Item -Force -LiteralPath (Join-Path $librawSource $license) -Destination $librawLicenseDirectory
+}
 New-Item -ItemType Directory -Force -Path $stbLicenseDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $commonLicenseDirectory | Out-Null
 Copy-Item -Force -LiteralPath $vipsWindowsDll `
@@ -247,6 +262,7 @@ function Invoke-NativeBuild {
     & cmake --build $libjpegBuildDirectory --target turbojpeg-static
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+    $env:CXX = "zig c++ -target $ZigTarget"
     & cmake -S $sourceDirectory -B $wrapperBuildDirectory -G Ninja `
         "-DCMAKE_BUILD_TYPE=Release" `
         "-DCMAKE_SYSTEM_NAME=$SystemName" `
@@ -255,6 +271,7 @@ function Invoke-NativeBuild {
         "-DCMAKE_RANLIB=$zigRanlibCmd" `
         "-DPL_LIBJPEG_SOURCE=$libjpegSource" `
         "-DPL_LIBJPEG_BUILD=$libjpegBuildDirectory" `
+        "-DPL_LIBRAW_SOURCE=$librawSource" `
         "-DPL_STB_SOURCE=$stbSource" `
         "-DPL_VIPS_LINK_LIBRARY=$VipsLinkLibrary" `
         "-DPL_BUILD_HOST_TESTS=$($RunHostTests.ToString().ToUpperInvariant())" `

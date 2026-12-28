@@ -43,7 +43,7 @@ class PhotoMetadataReaderTests {
 
         Path processed = Files.write(dir.resolve("processed.jpg"), jpeg);
         var result = new ImageCompressor.FileResult(processed, jpeg.length, 2, 2, "image/jpeg");
-        var saved = PhotoMetadataReader.uploaded(source, Files.size(source), result, AnimatedImages.Info.STILL);
+        var saved = PhotoMetadataReader.uploaded(source, Files.size(source), result.contentType(), result, AnimatedImages.Info.STILL);
         assertThat(saved.capture()).isEqualTo(info.capture());
         assertThat(saved.iccProfile()).isNull();
     }

@@ -1,6 +1,7 @@
 package cn.photolib.admin;
 
 import cn.photolib.audit.AuditAction;
+import cn.photolib.common.upload.ImageUploadPolicy;
 import cn.photolib.auth.AuthenticatedUser;
 import cn.photolib.auth.mfa.RequiresStepUp;
 import cn.photolib.common.api.ApiResponse;
@@ -37,7 +38,7 @@ public class AdminController {
                 "requestStatuses", RequestStatus.values(),
                 "photoStatuses", PhotoStatus.values(),
                 "worklogStatuses", WorklogStatus.values(),
-                "allowedImageTypes", List.of("image/jpeg", "image/png", "image/gif"),
+                "allowedImageTypes", List.of("image/jpeg", "image/png", "image/gif", ImageUploadPolicy.RAW),
                 "singleImageMaxBytes", uploadLimits.value(UploadLimit.PHOTO_IMAGE_MAX_BYTES),
                 "batchImageMaxCount", uploadLimits.count(UploadLimit.PHOTO_ZIP_MAX_IMAGES),
                 "zipMaxBytes", uploadLimits.value(UploadLimit.PHOTO_ZIP_MAX_BYTES),

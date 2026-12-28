@@ -12,6 +12,7 @@
 - [本地开发](#本地开发)
 - [构建与部署](#构建与部署)
 - [生产环境配置](#生产环境配置)
+- [相机直传与 RAW 入库](#相机直传与-raw-入库)
 - [成员招募与公开报名页](#成员招募与公开报名页)
 - [AI 客户端接入（MCP）](#ai-客户端接入mcp)
 - [旧系统数据迁移](#旧系统数据迁移)
@@ -54,14 +55,14 @@
 | 后端 | Java 21、Spring Boot 4、Spring Security、MyBatis-Plus |
 | 数据 | MySQL 8、Flyway |
 | 文件与通知 | 阿里云 OSS、本地磁盘存储、阿里云 DirectMail |
-| 图片处理 | Zig、libjpeg-turbo、stb、libvips、JNA |
+| 图片处理 | Zig、LibRaw、libjpeg-turbo、stb、libvips、JNA |
 | 导出与任务 | Apache POI、异步导出、异步 ZIP 处理 |
 
 所有 REST API 使用 `/api/v1` 前缀。前端采用 Hash Router，既可由 Vite 独立运行，也可打包进 Spring Boot Fat JAR 后从服务根路径访问。
 
 ### 原生图片处理
 
-成品图压缩、缩略图生成和后台预览图重建使用 `backend/native/` 的 Zig 原生组件。新上传走 `photoProcessingExecutor`，全库预览维护走独立的 `previewRegenerationExecutor`。小于或等于成品目标体积的文件保留原始字节和 EXIF，宽高会按 EXIF 方向换算。普通 JPEG 使用 libjpeg-turbo，优先尝试逐行编解码，超出目标体积时再走质量和尺寸搜索。普通 PNG 通过固定版本的 stb 从文件解码，保留透明通道。
+成品图压缩、缩略图生成和后台预览图重建使用 `backend/native/` 的 Zig 原生组件。新上传走 `photoProcessingExecutor`，全库预览维护走独立的 `previewRegenerationExecutor`。小于或等于成品目标体积的普通 JPEG、PNG 保留原始字节和 EXIF，宽高会按 EXIF 方向换算。普通 JPEG 使用 libjpeg-turbo，优先尝试逐行编解码，超出目标体积时再走质量和尺寸搜索。普通 PNG 通过固定版本的 stb 从文件解码，保留透明通道。
 
 需要重新编码时，达到 100 MP、任一边达到 30,000 像素、按实际通道数估算的像素缓冲超过 128 MiB，或 EXIF Orientation 不为 1 的图片改走 libvips 8.18.3，按需缩小并校正方向。JPEG 使用 4:2:0，在释放解码器后单独优化霍夫曼表。PNG 使用无损 compression 9。所有本地缩略图也走 libvips。原生层仍限制输入 100 MiB、输出 256 MiB、10 亿像素及单边 100,000 像素，关闭 libvips 缓存，并串行执行 libvips 操作。超出流式处理阈值的隔行 PNG 会被拒绝。大幅渐进式 JPEG 需要整幅图的 DCT 系数，估算时考虑色度抽样，系数超过 384 MiB 时提示改用基线 JPEG。该限制只覆盖系数缓冲，运行时还要为其他内存留出空间。
 
@@ -74,7 +75,7 @@ native/linux-x86_64/libphotolib-image.so
 native/linux-x86_64/libvips-cpp.so.8.18.3
 ```
 
-应用启动后按系统和架构加载对应组件。当前仅支持 Windows x86-64 和 Linux x86-64；Linux 运行环境需要 glibc 2.28+、`libstdc++.so.6`（至少提供 `GLIBCXX_3.4.22`）与 `libgcc_s.so.1`。首次原生构建需要联网下载并校验锁定版本的 libjpeg-turbo、stb 与 libvips 依赖包，后续可复用本地缓存；GPL/LGPL/MPL 许可正文改为随仓库分发在 `backend/native/licenses/`，构建时只按 SHA-256 校验、不再联网取回（gnu.org、mozilla.org 在部分构建网络上不可达，会让原生构建卡在连接超时）。Windows/Linux 发布流水线应分别在目标系统实际加载组件并运行图片处理测试，不能只检查另一平台资源是否存在。
+应用启动后按系统和架构加载对应组件。当前仅支持 Windows x86-64 和 Linux x86-64；Linux 运行环境需要 glibc 2.28+、`libstdc++.so.6`（至少提供 `GLIBCXX_3.4.22`）与 `libgcc_s.so.1`。首次原生构建需要联网下载并校验锁定版本的 LibRaw、libjpeg-turbo、stb 与 libvips 依赖包，后续可复用本地缓存；GPL/LGPL/MPL 许可正文改为随仓库分发在 `backend/native/licenses/`，构建时只按 SHA-256 校验、不再联网取回（gnu.org、mozilla.org 在部分构建网络上不可达，会让原生构建卡在连接超时）。Windows/Linux 发布流水线应分别在目标系统实际加载组件并运行图片处理测试，不能只检查另一平台资源是否存在。
 
 `PHOTO_PROCESSING_THREADS` 的取值范围是 1～32，默认 1。每个线程都可能持有一张高像素图片的原生像素缓冲，提高线程数前应先评估内存峰值并使用真实相机图片压测。
 
@@ -508,6 +509,12 @@ OSS 模式使用图片处理持久化生成 AVIF 预览。缩放边界为长边 
 
 运行期巡检不会因为对象大小碰巧一致而跳过 HEAD。明确确认对象缺失或 profile 不匹配时，才会在照片 version/key/size 与数据库 profile 都未变化的前提下 CAS 清空引用并提交修复；权限、网络或服务端 HEAD 异常会记录错误、写入管理员告警并保留旧引用。CAS 清空后的旧预览对象不承诺自动删除，需要由独立的孤儿对象维护流程处理。启动重建、巡检和定向修复共用进程内互斥维护锁；跨实例的新上传由 profile 行 CAS 保护，滚动切换还会核对 eligible 照片集合。V23 会把无法确定历史编码器的已有数据标为 `legacy/unknown`，因此升级后的首次后台核对会执行一次安全重建；V24 会逐图持久化暂存检查点，所有检查点（包括本轮刚生成的对象）在切换前都必须验证 MIME、大小、SHA-256 和完整 profile 元数据；V25 为清理增加可恢复 claim，并在原子切换中用行锁核对未被其他实例认领的精确检查点，防止复验后的对象被另一实例删除。调整压缩倍率或部署 V23～V25 前，应确认对象存储权限、磁盘空间和服务器资源充足。
 
+## 相机直传与 RAW 入库
+
+单图、需求交付、开放项目、上传链接、批量文件和 ZIP 均可上传相机 RAW。网页只规范化 MIME 并传输原始字节。主站校验原件后，通过 LibRaw 解码，在首次 JPEG 编码时使用 libjpeg-turbo 按目标体积压缩。缩略图和后续预览使用成品，查重仍按原始文件计算。原件按临时对象清理策略回收，摄影师应另存需要长期保留的 RAW。解码器、机型和像素限制见 [原生组件说明](backend/native/README.md)。
+
+独立服务 `photolib_ftp` 使用 PhotolibIdp 登录，接收相机显式 FTPS 上传。主站默认禁用其[专用接口](API.md#24-相机直传)。启用时用 `openssl rand -hex 32` 生成独立密钥，在两端设置相同的 `PHOTOLIB_FTP_TOKEN`。只有受信任的 FTP 服务应能访问此路径。配置主站用户同步及 `PROJECT_OPEN_UPLOAD`，确保摄影师已在 IdP 登记学号，且相应应用有权读取。主站不接收或存储相机密码。Caddy、证书授权、FTP 数据库与防火墙配置见 `photolib_ftp/README.md`。
+
 ## 成员招募与公开报名页
 
 部长设计报名表并限时发布，同学不登录就能在公开页填写、上传原图作品；提交后的报名集中在工作站内查看。这是系统中唯一对匿名访客开放写操作的功能，上线前请完整读完本节。
@@ -656,7 +663,7 @@ PHOTOLIB_MCP_READ_ONLY=true
 
 ## 关键业务约束
 
-- 只接受 JPG、JPEG 和 PNG；单图最大 100 MiB，成品图目标体积为 10 MiB。
+- 图库接受 JPG、JPEG、PNG、GIF 和相机 RAW。单图默认最大 100 MiB，静态成品图默认目标体积为 10 MiB。
 - 单次批量上传最多 100 张；ZIP 最大 1.5 GB，展开后总量最大 10 GiB。
 - 图片原图和导出下载地址均为短时有效的签名 URL，默认有效期 15 分钟。
 - 临时原图默认保留 30 天；只清理已成功生成可用图片且满足到期条件的原始对象。
@@ -703,7 +710,7 @@ pytest -q
 PhotoLib/
 ├── src/                       # React 前端
 ├── backend/
-│   ├── native/                # Zig + libjpeg-turbo/stb/libvips 双平台图片组件
+│   ├── native/                # Zig + LibRaw/libjpeg-turbo/stb/libvips 图片组件
 │   └── src/
 │       ├── main/java/         # Spring Boot 业务代码
 │       ├── main/resources/    # 配置与 Flyway 迁移

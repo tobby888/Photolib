@@ -65,7 +65,7 @@ public class SafeImageZipExtractor {
      * Extracts under the administrator-managed gallery quota while keeping entry
      * display names whole, which is how the gallery path has always behaved (its
      * own persistence decides what an over-long name means). The gallery also
-     * takes GIF entries; the other entry points (public recruitment) do not.
+     * takes GIF and RAW entries; the other entry points (public recruitment) do not.
      */
     public List<ExtractedImage> extractKeepingNames(InputStream source, DestinationFactory destinations,
                                                     Limits limits) throws IOException {
@@ -75,7 +75,7 @@ public class SafeImageZipExtractor {
     private List<ExtractedImage> extract(InputStream source, DestinationFactory destinations,
                                          Limits limits,
                                          Integer maxDisplayNameCodePoints,
-                                         boolean acceptGif) throws IOException {
+                                         boolean galleryFormats) throws IOException {
         List<ExtractedImage> extracted = new ArrayList<>();
         byte[] buffer = new byte[BUFFER_BYTES];
         long remaining = limits.maxExpandedBytes();
@@ -93,7 +93,7 @@ public class SafeImageZipExtractor {
                     originalFileName = maxDisplayNameCodePoints == null
                             ? ImageUploadPolicy.safeDisplayFileName(baseName)
                             : ImageUploadPolicy.safeDisplayFileName(baseName, maxDisplayNameCodePoints);
-                    contentType = acceptGif
+                    contentType = galleryFormats
                             ? ImageUploadPolicy.galleryContentTypeFromFileName(originalFileName)
                             : ImageUploadPolicy.contentTypeFromFileName(originalFileName);
                 }
@@ -120,8 +120,8 @@ public class SafeImageZipExtractor {
                 }
             }
             if (extracted.isEmpty()) {
-                throw new IllegalArgumentException(acceptGif
-                        ? "ZIP 中没有 JPG/PNG/GIF 图片" : "ZIP 中没有 JPG/PNG 图片");
+                throw new IllegalArgumentException(galleryFormats
+                        ? "ZIP 中没有 JPG/PNG/GIF/RAW 图片" : "ZIP 中没有 JPG/PNG 图片");
             }
             return List.copyOf(extracted);
         } catch (IOException | RuntimeException exception) {

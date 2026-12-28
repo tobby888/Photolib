@@ -108,8 +108,8 @@ public class BatchUploadService {
         batchMapper.insert(batch);
         for (FileSpec file : command.files()) {
             validateFile(file);
-            String extension = ImageUploadPolicy.extension(file.contentType()).substring(1);
-            String key = "temporary/batches/" + batchId + "/" + UUID.randomUUID() + "." + extension;
+            String extension = ImageUploadPolicy.extension(file.contentType());
+            String key = "temporary/batches/" + batchId + "/" + UUID.randomUUID() + extension;
             PhotoUploadItemEntity item = new PhotoUploadItemEntity();
             item.setBatchId(batchId);
             item.setOriginalFileName(file.fileName());
@@ -420,7 +420,7 @@ public class BatchUploadService {
             markDuplicate(item, duplicate);
             return;
         }
-        String extension = ImageUploadPolicy.extension(item.getContentType()).substring(1);
+        String extension = ImageUploadPolicy.extension(ImageUploadPolicy.finishedType(item.getContentType()));
         PhotoEntity photo = new PhotoEntity();
         photo.setRequestId(batch.getRequestId());
         photo.setProjectId(batch.getProjectId());
@@ -436,7 +436,7 @@ public class BatchUploadService {
         photo.setSize(item.getSize());
         photo.setContentType(item.getContentType());
         photo.setOriginalObjectKey(item.getTempObjectKey());
-        photo.setObjectKey("photos/" + LocalDateTime.now().getYear() + "/" + UUID.randomUUID() + "." + extension);
+        photo.setObjectKey("photos/" + LocalDateTime.now().getYear() + "/" + UUID.randomUUID() + extension);
         photo.setSha256(sha256 == null ? "0".repeat(64) : sha256);
         photo.setStatus(PhotoStatus.PROCESSING);
         photoMapper.insert(photo);
@@ -605,7 +605,7 @@ public class BatchUploadService {
                     "单张图片不得超过 " + uploadLimits.describe(UploadLimit.PHOTO_IMAGE_MAX_BYTES));
         }
         boolean valid = ImageUploadPolicy.galleryFileNameMatchesContentType(file.fileName(), file.contentType());
-        if (!valid) throw new BusinessException(ErrorCode.UNSUPPORTED_FILE_TYPE, "仅支持 JPG、PNG 和 GIF");
+        if (!valid) throw new BusinessException(ErrorCode.UNSUPPORTED_FILE_TYPE, "仅支持 JPG、PNG、GIF 和 RAW");
     }
 
     /**

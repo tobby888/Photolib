@@ -43,7 +43,7 @@ class CameraFocusReaderTests {
         var source = Files.write(dir.resolve("source.jpg"), ExifFixture.withFocus(jpeg.toByteArray(), 120, 80, 6));
         var finished = Files.write(dir.resolve("result.jpg"), jpeg.toByteArray());
         var result = new ImageCompressor.FileResult(finished, Files.size(finished), 80, 120, "image/jpeg");
-        var info = PhotoMetadataReader.uploaded(source, Files.size(source), result, AnimatedImages.Info.STILL);
+        var info = PhotoMetadataReader.uploaded(source, Files.size(source), result.contentType(), result, AnimatedImages.Info.STILL);
         assertThat(info.focusAreas()).containsExactly(new FocusArea(POSITION, .5, .25, .1, .1));
         assertThat(info.toJson()).doesNotContain("Private", "Secret!", "SONY DSC", "MakerNote");
         assertThat(PhotoTechnicalInfo.fromJson(info.toJson())).isEqualTo(info);

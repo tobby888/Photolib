@@ -48,7 +48,8 @@ public interface PhotoMapper extends BaseMapper<PhotoEntity> {
      */
     @Update("""
             UPDATE photo
-            SET stored_file_name=#{storedFileName}, size=#{size}, width=#{width}, technical_json=#{technicalJson},
+            SET stored_file_name=#{storedFileName}, content_type=#{contentType}, technical_json=#{technicalJson},
+                size=#{size}, width=#{width}, taken_at=#{takenAt},
                 height=#{height}, animated=#{animated}, thumbnail_object_key=#{thumbnailObjectKey,jdbcType=VARCHAR},
                 thumbnail_size=#{thumbnailSize,jdbcType=BIGINT}, original_delete_after=#{originalDeleteAfter},
                 status='AVAILABLE', failure_reason=NULL,
@@ -86,6 +87,8 @@ public interface PhotoMapper extends BaseMapper<PhotoEntity> {
             @Param("version") Integer version,
             @Param("storedFileName") String storedFileName,
             @Param("technicalJson") String technicalJson,
+            @Param("contentType") String contentType,
+            @Param("takenAt") LocalDateTime takenAt,
             @Param("size") long size,
             @Param("width") int width,
             @Param("height") int height,

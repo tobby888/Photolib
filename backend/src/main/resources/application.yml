@@ -55,6 +55,8 @@ management:
       enabled: false
 
 photolib:
+  ftp:
+    token: ${PHOTOLIB_FTP_TOKEN:}
   cache:
     # 进程内 Caffeine 缓存：减少高频只读查询直接打到数据库；所有写入口与整库回滚均做事务级精准失效。
     enabled: ${CACHE_ENABLED:true}

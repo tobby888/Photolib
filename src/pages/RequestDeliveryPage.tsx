@@ -14,6 +14,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api, emptyPage } from '../api'
 import { AnimatedHoverLayer, useHoverPlayback } from '../AnimatedPhoto'
 import { readTakenAt } from '../exif'
+import { GALLERY_ACCEPT } from '../cameraRaw'
 import { prepareImageForUpload } from '../prepareUploadImage'
 import { uploadToObjectStorage } from '../storageUpload'
 import { describeBytes } from '../uploadLimits'
@@ -528,7 +529,7 @@ function DeliveryUploadCard({ request, actioning, uploading, setUploading, onFin
       initialValues={{ takenAt: dayjs() }}>
       <Form.Item name="files" valuePropName="fileList" getValueFromEvent={event => event.fileList}
         rules={[{ required: true, message: '请选择图片' }]}>
-        <Upload.Dragger multiple accept=".jpg,.jpeg,.png,.gif" beforeUpload={async (file, fileList) => {
+        <Upload.Dragger multiple accept={GALLERY_ACCEPT} beforeUpload={async (file, fileList) => {
           if (file.size > uploadLimits.PHOTO_IMAGE_MAX_BYTES) {
             message.error(`${file.name}：单张图片不得超过 ${describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)}`)
             return Upload.LIST_IGNORE
@@ -548,7 +549,7 @@ function DeliveryUploadCard({ request, actioning, uploading, setUploading, onFin
           <p className="ant-upload-drag-icon"><InboxOutlined /></p>
           <p className="ant-upload-text">拖入或选择需求图片</p>
           <p className="ant-upload-hint">
-            支持多张 JPG / PNG / GIF（动图原样保存，不压缩），单张不超过 {describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)}
+            支持多张 JPG / PNG / GIF / RAW（服务器将 RAW 转为 JPEG，动图原样保存），单张不超过 {describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)}
           </p>
         </Upload.Dragger>
       </Form.Item>

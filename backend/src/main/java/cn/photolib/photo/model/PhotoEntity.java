@@ -12,6 +12,13 @@ import java.time.LocalDateTime;
 @Setter
 @TableName("photo")
 public class PhotoEntity extends BaseEntity {
+    public static final String CAMERA_SOURCE_PREFIX = "temporary/photos/ftp/";
+
+    /** 仅供临时原件还在时的票据、处理流程判断来源。 */
+    public boolean hasCameraSource() {
+        return originalObjectKey != null && originalObjectKey.startsWith(CAMERA_SOURCE_PREFIX);
+    }
+
     private Long requestId;
     private Long projectId;
     private String title;

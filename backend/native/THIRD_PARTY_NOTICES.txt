@@ -7,6 +7,13 @@ License and required IJG attribution are included in the JAR at:
 native/licenses/libjpeg-turbo/LICENSE.md
 native/licenses/libjpeg-turbo/README.ijg
 
+LibRaw 0.22.3
+Project and corresponding unmodified source:
+https://www.libraw.org/data/LibRaw-0.22.3.tar.gz
+License: CDDL 1.0 (upstream also offers LGPL 2.1).
+The notices and license texts are included in the JAR at:
+native/licenses/libraw/{COPYRIGHT,LICENSE.CDDL,LICENSE.LGPL}
+
 stb (commit 31c1ad37456438565541f4919958214b6e762fb4)
 Project: https://github.com/nothings/stb
 License: Public Domain or MIT; the exact upstream text is included at:
@@ -36,6 +43,6 @@ ABI-compatible package after updating the pinned version, filenames and both
 archive checksums in native/build-native.ps1 and native/build-native.sh.
 
 The build downloads pinned archives and verifies their SHA-256 digests.
-libjpeg-turbo and stb are statically linked into the PhotoLib wrapper. The
+libjpeg-turbo, LibRaw and stb are statically linked into the PhotoLib wrapper. The
 platform-specific libvips shared library is packaged beside that wrapper in
 the JAR and is extracted and preloaded by the Java runtime.

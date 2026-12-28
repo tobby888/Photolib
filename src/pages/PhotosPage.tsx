@@ -17,6 +17,7 @@ import dayjs from 'dayjs'
 import { api, emptyPage, qs } from '../api'
 import { AnimatedHoverLayer, useHoverPlayback } from '../AnimatedPhoto'
 import { readTakenAt } from '../exif'
+import { GALLERY_ACCEPT } from '../cameraRaw'
 import { prepareImageForUpload } from '../prepareUploadImage'
 import { uploadToObjectStorage } from '../storageUpload'
 import { describeBytes } from '../uploadLimits'
@@ -284,7 +285,7 @@ function PhotoList({ scope, favoritesOnly }: { scope: string; favoritesOnly: boo
       } else {
         message.error(photo.failureReason
           ? `这张图片没能处理完成：${photo.failureReason}`
-          : '这张图片没能处理完成，可能是文件损坏。换一张 JPG / PNG / GIF 再传一次。')
+          : '这张图片没能处理完成，可能是文件损坏。换一张 JPG / PNG / GIF / RAW 再传一次。')
       }
       setUploadOpen(false); uploadForm.resetFields(); await reload(); void reloadPhotographerNames()
     } catch (e) { message.error((e as Error).message) }
@@ -780,7 +781,7 @@ function PhotoList({ scope, favoritesOnly }: { scope: string; favoritesOnly: boo
       mask={{ closable: !uploading }} closable={!uploading} cancelButtonProps={{ disabled: uploading }}>
       <Form form={uploadForm} layout="vertical" requiredMark={false}>
         <Form.Item name="file" valuePropName="fileList" getValueFromEvent={e => e.fileList} rules={[{ required: true, message: '请选择图片' }]}>
-          <Upload.Dragger accept=".jpg,.jpeg,.png,.gif" maxCount={1} beforeUpload={async file => {
+          <Upload.Dragger accept={GALLERY_ACCEPT} maxCount={1} beforeUpload={async file => {
             if (file.size > uploadLimits.PHOTO_IMAGE_MAX_BYTES) {
               message.error(`单张图片不得超过 ${describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)}`)
               return Upload.LIST_IGNORE
@@ -797,7 +798,7 @@ function PhotoList({ scope, favoritesOnly }: { scope: string; favoritesOnly: boo
           }}>
             <p className="ant-upload-drag-icon"><InboxOutlined /></p>
             <p className="ant-upload-text">拖入图片或点击选择</p>
-            <p className="ant-upload-hint">JPG、PNG、GIF · 最大 {describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)} · 动图原样保存</p>
+            <p className="ant-upload-hint">JPG、PNG、GIF、RAW · RAW 由服务器转为 JPEG · 最大 {describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)} · 动图原样保存</p>
           </Upload.Dragger>
         </Form.Item>
         <Row gutter={16}><Col span={12}><Form.Item label="图片标题" name="title" rules={[{ required: true }]}><Input /></Form.Item></Col>

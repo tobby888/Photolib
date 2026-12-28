@@ -1,5 +1,6 @@
 package cn.photolib.photo;
 
+import cn.photolib.common.upload.ImageUploadPolicy;
 import cn.photolib.performance.PerformanceMonitor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.ImportRuntimeHints;
@@ -72,7 +73,7 @@ public class ImageCompressor {
      */
     FileResult prepareUpload(Path source, Path destination, String contentType,
                              long targetBytes, AnimatedImages.Info animation) throws IOException {
-        if (!animation.keepAsIs() && Files.size(source) > targetBytes) {
+        if (ImageUploadPolicy.RAW.equals(contentType) || (!animation.keepAsIs() && Files.size(source) > targetBytes)) {
             return compress(source, destination, contentType, targetBytes);
         }
         long started = System.nanoTime();
@@ -96,17 +97,20 @@ public class ImageCompressor {
         long sourceSize = requireSafeInputSize(source);
         AnimatedImages.Info animation = AnimatedImages.inspect(source, contentType);
         if (animation.keepAsIs()) return doKeepAsIs(source, destination, contentType, animation);
-        NativeImageProcessor.Dimensions dimensions = nativeProcessor.dimensions(source, contentType);
-        if (sourceSize <= targetBytes) {
-            Files.copy(source, destination, StandardCopyOption.REPLACE_EXISTING);
-            return new FileResult(destination, Files.size(destination), dimensions.width(),
-                    dimensions.height(), contentType);
+        // RAW 即便小于目标体积也要解码。直接在原生转换时控制 JPEG 大小，避免二次有损编码。
+        if (!ImageUploadPolicy.RAW.equals(contentType)) {
+            NativeImageProcessor.Dimensions dimensions = nativeProcessor.dimensions(source, contentType);
+            if (sourceSize <= targetBytes) {
+                Files.copy(source, destination, StandardCopyOption.REPLACE_EXISTING);
+                return new FileResult(destination, Files.size(destination), dimensions.width(),
+                        dimensions.height(), contentType);
+            }
         }
         NativeImageProcessor.ProcessedFile processed = nativeProcessor.compress(
                 source, destination, contentType, targetBytes);
         validateOutput(processed);
         return new FileResult(processed.path(), processed.length(), processed.width(),
-                processed.height(), contentType);
+                processed.height(), ImageUploadPolicy.finishedType(contentType));
     }
 
     /**

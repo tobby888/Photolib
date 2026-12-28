@@ -32,6 +32,7 @@ public class SecurityConfig {
                                         && "application/pdf".equals(response.getContentType()) ? "SAMEORIGIN" : "DENY")))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/api/v1/ftp/**").hasAuthority(FtpIngestAuthentication.AUTHORITY)
                         // 前端路由的 permitAll 只表示"匿名也能拿到 index.html"，
                         // 页面里的数据依旧要过 /api/v1/** 的鉴权。清单要和
                         // SpaForwardController（以及 src/App.tsx 的 <Route>）保持一致，

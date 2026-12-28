@@ -200,7 +200,7 @@ function BatchUpload({ scope, requestId, requestedProjectId }: {
       if (extracted.batch.status === 'FAILED' && resume?.stage !== 'organizing') {
         setCheckpoint(undefined)
         throw new Error(extracted.batch.failureReason
-          || '压缩包没能解开。请确认它是完整的 .zip，且里面有 JPG / PNG / GIF 图片，然后重新上传。')
+          || '压缩包没能解开。请确认它是完整的 .zip，且里面有 JPG / PNG / GIF / RAW 图片，然后重新上传。')
       }
 
       if (extracted.batch.status === 'WAITING_METADATA') {
@@ -293,7 +293,7 @@ function BatchUpload({ scope, requestId, requestedProjectId }: {
       返回{requestId ? '需求交付' : '图片库'}
     </Button>
     <PageTitle title="ZIP 批量上传"
-      description="支持 JPG、PNG 和 GIF，动图保留原文件。文件名用作标题，各级文件夹名用作标签，导入前可修改。" />
+      description="支持 JPG、PNG、GIF 和 RAW。服务器将 RAW 转为 JPEG，动图保留原文件。文件名用作标题，各级文件夹名用作标签，导入前可修改。" />
     <Card loading={context.loading}>
       {context.data.request && <Alert showIcon type="info" style={{ marginBottom: 20 }}
         title={`上传到需求：${context.data.request.title}`}
@@ -335,7 +335,7 @@ function BatchUpload({ scope, requestId, requestedProjectId }: {
               <p className="ant-upload-drag-icon"><InboxOutlined /></p>
               <p className="ant-upload-text">拖入 ZIP，或点击选择文件</p>
               <p className="ant-upload-hint">
-                最大 {describeBytes(uploadLimits.PHOTO_ZIP_MAX_BYTES)}；包内最多 {uploadLimits.PHOTO_ZIP_MAX_IMAGES} 张 JPG / PNG / GIF；
+                最大 {describeBytes(uploadLimits.PHOTO_ZIP_MAX_BYTES)}；包内最多 {uploadLimits.PHOTO_ZIP_MAX_IMAGES} 张 JPG / PNG / GIF / RAW；
                 单张不超过 {describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)}
               </p>
             </Upload.Dragger>

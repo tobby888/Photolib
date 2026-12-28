@@ -260,7 +260,27 @@ public class OpenProjectUploadService {
     public UploadTicket createTicket(AuthenticatedUser user, Long projectId, TicketCommand command) {
         Uploader uploader = resolveUploadIdentity(user, command.publicPhoto());
         photoService.validateUploadFile(command.fileName(), command.contentType(), command.size());
+        return issueTicket(command, requireActiveProject(projectId), user, uploader, false);
+    }
+
+    /** 相机只带文件名，上传身份和格式一律由主站决定。 */
+    @Transactional
+    public UploadTicket createCameraTicket(AuthenticatedUser user, Long projectId, String fileName, long size,
+                                           String sha256, LocalDateTime takenAt) {
+        requirePermission(user);
         ProjectEntity project = requireActiveProject(projectId);
+        boolean publicOnly = Boolean.TRUE.equals(project.getPublicPhotosOnly());
+        String type = ImageUploadPolicy.galleryContentTypeFromFileName(fileName);
+        photoService.validateUploadFile(fileName, type, size);
+        // 服务器所在时区可能不同于摄影师。使用主站业务时钟判断，忽略相机误设的未来时间。
+        LocalDateTime now = LocalDateTime.now(clock);
+        TicketCommand command = new TicketCommand(fileName, type, size, sha256,
+                takenAt == null || takenAt.isAfter(now) ? now : takenAt, publicOnly);
+        return issueTicket(command, project, user, resolveUploadIdentity(user, publicOnly), true);
+    }
+
+    private UploadTicket issueTicket(TicketCommand command, ProjectEntity project, AuthenticatedUser user,
+                                     Uploader uploader, boolean camera) {
         projectService.requireAcceptsPhotographer(project.getId(), uploader.isPublic());
         Long campusId = galleryCampus(user);
         if (!StringUtils.hasText(command.sha256()) || !command.sha256().matches("(?i)[0-9a-f]{64}")) {
@@ -271,7 +291,8 @@ public class OpenProjectUploadService {
         if (!duplicates.isEmpty()) {
             PhotoEntity existing = duplicates.getFirst();
             if (duplicates.size() == 1 && isOwn(existing, uploader) && project.getId().equals(existing.getProjectId())) {
-                if (existing.getStatus() == PhotoStatus.UPLOADING && StringUtils.hasText(existing.getOriginalObjectKey())) {
+                if (existing.getStatus() == PhotoStatus.UPLOADING && StringUtils.hasText(existing.getOriginalObjectKey())
+                        && camera == existing.hasCameraSource()) {
                     return renewTicket(existing, uploader);
                 }
                 if (existing.getStatus() == PhotoStatus.PROCESSING || existing.getStatus() == PhotoStatus.AVAILABLE
@@ -283,7 +304,7 @@ public class OpenProjectUploadService {
             throw new BusinessException(ErrorCode.DUPLICATE_RESOURCE, "图库里已经有一张一模一样的图片");
         }
 
-        String extension = ImageUploadPolicy.extension(command.contentType()).substring(1);
+        String extension = ImageUploadPolicy.extension(command.contentType());
         String id = UUID.randomUUID().toString();
         PhotoEntity photo = new PhotoEntity();
         photo.setProjectId(project.getId());
@@ -294,8 +315,10 @@ public class OpenProjectUploadService {
         photo.setTakenAt(command.takenAt() == null ? LocalDateTime.now(clock) : command.takenAt());
         photo.setSize(command.size());
         photo.setContentType(command.contentType());
-        photo.setObjectKey("photos/" + LocalDateTime.now(clock).getYear() + "/" + id + "." + extension);
-        photo.setOriginalObjectKey("temporary/photos/" + id + "." + extension);
+        photo.setObjectKey("photos/" + LocalDateTime.now(clock).getYear() + "/" + id
+                + ImageUploadPolicy.extension(ImageUploadPolicy.finishedType(command.contentType())));
+        photo.setOriginalObjectKey((camera ? PhotoEntity.CAMERA_SOURCE_PREFIX : "temporary/photos/") + id + extension);
+        if (camera) photo.setTitle(trimmedOrNull(ImageUploadPolicy.safeDisplayFileName(command.fileName()), 200));
         photo.setSha256(sha256Lower);
         photo.setStatus(PhotoStatus.UPLOADING);
         photo.setUploadUrlExpiresAt(abandonedUploads.uploadUrlExpiresAt());
@@ -334,6 +357,24 @@ public class OpenProjectUploadService {
     @Transactional
     public UploadedPhoto complete(AuthenticatedUser user, Long photoId, CompleteCommand command) {
         PhotoEntity photo = requireOwnPhoto(user, photoId);
+        return completeUpload(photo, command);
+    }
+
+    @Transactional
+    public UploadedPhoto completeCameraUpload(AuthenticatedUser user, Long photoId) {
+        PhotoEntity photo = requireOwnPhoto(user, photoId);
+        if (!photo.hasCameraSource()) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "没有对应的相机上传票据");
+        }
+        if (photo.getStatus() != PhotoStatus.UPLOADING || StringUtils.hasText(photo.getFailureReason())) {
+            // complete 的回包丢失后可以安全重试，不能再次触发处理。
+            return new UploadedPhoto(photoId, photo.getTitle(), photo.getStatus(), photo.getFailureReason());
+        }
+        return completeUpload(photo, new CompleteCommand(photo.getTitle(), null, List.of()));
+    }
+
+    private UploadedPhoto completeUpload(PhotoEntity photo, CompleteCommand command) {
+        Long photoId = photo.getId();
         requireActiveProject(photo.getProjectId());
         projectService.requireAcceptsPhotographer(photo.getProjectId(), PublicPhoto.isPublic(photo));
         if (photo.getStatus() != PhotoStatus.UPLOADING) {

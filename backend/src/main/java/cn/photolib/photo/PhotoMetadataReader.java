@@ -1,5 +1,6 @@
 package cn.photolib.photo;
 
+import cn.photolib.common.upload.ImageUploadPolicy;
 import com.drew.imaging.jpeg.JpegMetadataReader;
 import com.drew.lang.ByteArrayReader;
 import com.drew.metadata.Directory;
@@ -21,6 +22,10 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.List;
 
 import static com.drew.metadata.exif.ExifDirectoryBase.*;
@@ -29,14 +34,27 @@ import static com.drew.metadata.exif.ExifDirectoryBase.*;
 @Slf4j
 final class PhotoMetadataReader {
     private static final int HEADER_BUDGET = 2 * 1024 * 1024;
+    private static final DateTimeFormatter EXIF_TIME = DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss")
+            .withResolverStyle(ResolverStyle.STRICT);
     private PhotoMetadataReader() {}
 
-    static PhotoTechnicalInfo uploaded(Path source, long sourceSize, ImageCompressor.FileResult result,
+    static LocalDateTime cameraTime(String exif, LocalDateTime received) {
+        if (exif == null) return received;
+        try {
+            LocalDateTime taken = LocalDateTime.parse(exif, EXIF_TIME);
+            return taken.getYear() < 1970 || taken.isAfter(received) ? received : taken;
+        } catch (DateTimeParseException ignored) {
+            return received;
+        }
+    }
+
+    static PhotoTechnicalInfo uploaded(Path source, long sourceSize, String sourceType,
+                                       ImageCompressor.FileResult result,
                                        AnimatedImages.Info animation) {
         if (animation.gif()) return gif(animation);
-        PhotoTechnicalInfo original = readPath(source, result.contentType());
+        PhotoTechnicalInfo original = readPath(source, sourceType);
         // 未超过目标体积的文件逐字节复制，只有实际重编码后才需要再读一次成品文件头。
-        if (sourceSize == result.size()) return original;
+        if (sourceType.equals(result.contentType()) && sourceSize == result.size()) return original;
         return readPath(result.path(), result.contentType()).withCamera(original.capture(), original.focusAreas());
     }
 
@@ -58,11 +76,23 @@ final class PhotoMetadataReader {
                 case "image/jpeg" -> jpeg(input);
                 case AnimatedImages.GIF -> gif(AnimatedImages.inspectGif(input));
                 case AnimatedImages.PNG -> png(new DataInputStream(input));
+                case ImageUploadPolicy.RAW -> raw(input);
                 default -> PhotoTechnicalInfo.UNKNOWN;
             };
         } catch (com.drew.imaging.jpeg.JpegProcessingException | RuntimeException corrupted) {
             return PhotoTechnicalInfo.UNKNOWN;
         }
+    }
+
+    // 相机 RAW 里的 TIFF/EXIF 元数据只作可选补充。只读有界文件头，不加载整张 RAW。
+    private static PhotoTechnicalInfo raw(InputStream input) throws IOException {
+        byte[] header = input.readNBytes(HEADER_BUDGET);
+        if (header.length < 8 || (header[0] != 'I' && header[0] != 'M') || header[0] != header[1]) {
+            return PhotoTechnicalInfo.UNKNOWN;
+        }
+        Metadata metadata = new Metadata();
+        new ExifReader().extract(new ByteArrayReader(header), metadata);
+        return PhotoTechnicalInfo.UNKNOWN.withCamera(capture(metadata, null, null), List.of());
     }
 
     private static PhotoTechnicalInfo gif(AnimatedImages.Info info) {
