@@ -433,6 +433,8 @@ class ImageCompressorTests {
                 .contains("Independent JPEG Group", "Redistribution and use");
         assertThat(resourceText("/native/licenses/libjpeg-turbo/README.ijg"))
                 .contains("Independent JPEG Group's JPEG software");
+        assertThat(resourceText("/native/licenses/libraw/COPYRIGHT")).contains("LibRaw LLC");
+        assertThat(resourceText("/native/licenses/libraw/LICENSE.CDDL")).contains("CDDL");
         assertThat(resourceText("/native/licenses/stb/LICENSE"))
                 .contains("MIT License", "Permission is hereby granted");
         assertThat(resourceText("/native/licenses/common/GPL-3.0.txt"))

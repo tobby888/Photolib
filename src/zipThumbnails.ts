@@ -5,6 +5,7 @@
 // 先出当前这一页），同时最多 CONCURRENCY 张。缩略图拿不到（压缩方式不认、图太大、浏览器
 // 解不了）就返回 null，对话框显示占位图，不影响上传。
 
+import { isCameraRaw } from './cameraRaw.ts'
 import { readZipEntry, readZipIndex, type LocalZipEntry } from './localZip.ts'
 
 const THUMBNAIL_WIDTH = 240
@@ -62,7 +63,8 @@ export function createZipThumbnailer(archive: Blob): ZipThumbnailer {
   }
 
   const generate = async (key: string): Promise<string | null> => {
-    if (disposed) return null
+    // RAW 仅服务端解码，不在本地解压或转成 JPEG。
+    if (disposed || isCameraRaw(key)) return null
     index ??= readZipIndex(archive)
     const entry = (await index).get(key)
     if (!entry || entry.uncompressedSize > MAX_THUMBNAIL_SOURCE_BYTES) return null

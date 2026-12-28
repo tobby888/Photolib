@@ -5,6 +5,9 @@
 #include <stdint.h>
 
 void pl_trim_native_heap(void);
+/* Shared by libvips and LibRaw so their large working frames cannot overlap. */
+void pl_lock_large_image(void);
+void pl_unlock_large_image(void);
 void pl_remove_utf8(const char *path);
 
 int pl_vips_dimensions_file(const char *input_path,

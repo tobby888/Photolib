@@ -1240,7 +1240,7 @@ V89 新增 `photo.technical_json`。新上传在图片处理完成时写入，�
 
 规则：
 
-- 只支持 JPG/JPEG 和 PNG。
+- 图库支持 JPG/JPEG、PNG、GIF 和相机 RAW。RAW 使用 `image/x-camera-raw`，保留原文件名与原始字节。常见后缀有 ARW、CR2、CR3、NEF、DNG、RAF，完整清单见 [ImageUploadPolicy](backend/src/main/java/cn/photolib/common/upload/ImageUploadPolicy.java)。
 - `fileName` 扩展名必须与 `contentType` 一致。
 - 单张大小 `1..104857600` 字节（默认 100 MiB，管理员可调，见 16.5）。
 - `sha256` 必须为 64 位十六进制；服务端转小写并对未删除图片做全库查重。
@@ -1301,7 +1301,7 @@ await axios.request({
 
 现有 Web 客户端最多等待约 90 秒。不要在 `complete-upload` 返回 200 后立即假定图片已经可检索。
 
-处理成功后，JPEG 仍为 JPEG、PNG 仍为 PNG；成品目标不超过 10 MiB，PNG 保留透明通道。`PhotoView.size`、`width`、`height` 是处理后成品值，不一定等于客户端原文件。可用成品生成后，原始对象默认再保留 30 天，并由后台任务在到期后清理。
+处理成功后，JPEG 仍为 JPEG、PNG 仍为 PNG，PNG 保留透明通道。相机 RAW 转为 `image/jpeg`，成品文件后缀为 `.jpg`，SHA-256 仍标识上传原件。静态成品默认目标不超过 10 MiB。`PhotoView.size`、`width`、`height` 是处理后成品值，不一定等于客户端原文件。可用成品生成后，原始对象默认再保留 30 天，并由后台任务在到期后清理。
 
 ### 9.3 批量上传票据
 
@@ -1310,7 +1310,7 @@ await axios.request({
 批量模式：
 
 - `FILES`：1～100 个 JPG/PNG，每个最多 100 MiB（默认值，见 16.5），每个必须提供 SHA-256。
-- `ZIP`：一个最多 1,500,000,000 字节的 ZIP；解压后只接受 JPG/JPEG/PNG，最多 100 张有效图片，单张最多 100 MiB，总展开大小最多「张数 × 单张」且不超过 10 GiB。以上均为默认值，管理员可调，见 16.5。
+- `ZIP`：一个最多 1,500,000,000 字节的 ZIP；图库解压后接受 JPG/JPEG、PNG、GIF 和相机 RAW，最多 100 张有效图片，单张最多 100 MiB，总展开大小最多「张数 × 单张」且不超过 10 GiB。以上均为默认值，管理员可调，见 16.5。
 
 ZIP 请求：
 
@@ -2999,4 +2999,21 @@ interface SharePhoto {
 - 开放项目上传开的批次标记为 `open_project_upload`，站内批量上传接口（§9.3、§9.4）对它一律 `403`，管理员也不例外——那边可以从通讯录任选拍摄者。
 - 申报工时前要先在这个选题交过本人的图（不再是 `UPLOADING`），否则 `409`。工时直接落成 `SUBMITTED`，进部长和管理员的审核面板，`source=OPEN_PROJECT`（§11）。校验与站内填报相同：日期不晚于今天、两类分钟 `0..1440` 且不同时为 0、说明最多 1000。
 - 选题不在进行中时，签票据、提交、改标签、整理批次和申报工时都返回 `409`。
+
+## 24. 相机直传
+
+下列路径相对 `/api/v1`，仅供 `photolib_ftp` 调用。使用 `X-PhotoLib-FTP-Token` 传入两端共享的 `PHOTOLIB_FTP_TOKEN`（最少 32 字符，留空禁用），`X-PhotoLib-Subject` 传入已通过 IdP 验证的成员 ID。普通登录令牌没有相机服务权限。服务凭据仅适用于这些接口。禁止把请求头转发到存储服务、浏览器或写入日志。
+
+主站以 `app_user.idp_sub` 精确匹配启用的用户，沿用开放项目上传权限及身份校验。仅限公共照片的选题自动使用公共照片身份。选题与照片编号应按 64 位整数或十进制字符串处理，超出 JavaScript 安全整数范围时会返回字符串。
+
+| 方法 | 路径 | 请求 | 响应 data |
+| --- | --- | --- | --- |
+| GET | `/ftp/projects` | 无 | `[{id,title,publicPhotosOnly}]`，仅进行中的选题 |
+| POST | `/ftp/projects/{projectId}/tickets` | `{fileName,size,sha256,takenAt?}` | `{photoId,status,uploadUrl,method,contentType,expiresAt}` |
+| POST | `/ftp/photos/{photoId}/complete` | 无 | `{id,status,failureReason}` |
+| GET | `/ftp/photos/{photoId}` | 无 | `{id,status,failureReason}` |
+
+1. 用原件文件名、字节数、64 位十六进制 SHA-256 申请票据。可传本地拍摄时间，如 `2026-10-01T09:30:00`。相机 RAW 的有效 EXIF 拍摄时间由服务端读出，缺失或在未来时保留票据时间。
+2. 仅当状态为 `UPLOADING` 时，以返回的 `contentType` 将原始字节 PUT 到签名地址，然后调用提交接口。只有本人经相机路径创建的待上传票据可以从这里提交。已处理或处理中的重复请求可直接返回原状态。
+3. `PROCESSING` 时轮询。以 `AVAILABLE` 或 `ARCHIVED` 确认入库。处理失败时可能回到 `UPLOADING` 并携带 `failureReason`。接口不下发图片预览和下载地址。
 

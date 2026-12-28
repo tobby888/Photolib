@@ -1,5 +1,6 @@
 package cn.photolib.photo;
 
+import cn.photolib.common.upload.ImageUploadPolicy;
 import cn.photolib.common.upload.UnprocessableImageException;
 import com.sun.jna.Library;
 import com.sun.jna.Native;
@@ -33,6 +34,7 @@ final class NativeImageProcessor {
     private static final int FORMAT_PNG = 2;
     private static final int FORMAT_WEBP = 3;
     private static final int FORMAT_GIF = 4;
+    private static final int FORMAT_RAW = 5;
     private static final int OP_COMPRESS = 1;
     private static final int OP_THUMBNAIL = 2;
     private static final int ERROR_CAPACITY = 256;
@@ -61,7 +63,7 @@ final class NativeImageProcessor {
 
     ProcessedFile compress(Path source, Path destination, String contentType,
                            long targetBytes) throws IOException {
-        return processFile(source, destination, contentType, contentType, OP_COMPRESS,
+        return processFile(source, destination, contentType, ImageUploadPolicy.finishedType(contentType), OP_COMPRESS,
                 targetBytes, 0, 0);
     }
 
@@ -138,6 +140,7 @@ final class NativeImageProcessor {
             case "image/png" -> FORMAT_PNG;
             case "image/webp" -> FORMAT_WEBP;
             case "image/gif" -> FORMAT_GIF;
+            case ImageUploadPolicy.RAW -> FORMAT_RAW;
             default -> throw new IllegalArgumentException("不支持的图片类型: " + contentType);
         };
     }
@@ -161,6 +164,10 @@ final class NativeImageProcessor {
      * {@code ImageCompressorTests} 会发现两边对不上。
      */
     private static final Map<String, String> UPLOADER_MESSAGES = Map.of(
+            "RAW 图片解码失败",
+            "无法解码这张 RAW。请检查文件是否完整，或确认相机型号和压缩模式受支持。",
+            "RAW 图片像素尺寸超过安全上限",
+            "RAW 尺寸或解码内存超限。单边最多 30000 像素，总计最多 1 亿像素，不支持半尺寸解码时最多 3200 万像素。",
             "超大渐进式 JPEG 超出解码内存上限",
             "这张图片是分辨率很高的渐进式 JPEG，超出了服务器的解码内存上限。"
                     + "请在导出时取消勾选“渐进式”（改为标准/基线 JPEG），或把尺寸缩小后重新上传。",

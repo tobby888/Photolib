@@ -29,7 +29,7 @@ int pl_output_length_allowed(size_t length, size_t maximum_length);
 
 void pl_stb_free(void *pointer);
 
-unsigned char *pl_file_read_utf8(const char *path, size_t *output_length);
+unsigned char *pl_file_read_utf8(const char *path, size_t limit, size_t *output_length);
 
 int pl_file_write_utf8(const char *path, const unsigned char *data, size_t length);
 

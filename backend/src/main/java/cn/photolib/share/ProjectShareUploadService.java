@@ -182,10 +182,11 @@ public class ProjectShareUploadService {
         }
         requireCapacity(link);
 
-        String extension = ImageUploadPolicy.extension(command.contentType()).substring(1);
+        String extension = ImageUploadPolicy.extension(command.contentType());
         String id = UUID.randomUUID().toString();
-        String originalKey = "temporary/photos/" + id + "." + extension;
-        String finalKey = "photos/" + LocalDateTime.now(clock).getYear() + "/" + id + "." + extension;
+        String originalKey = "temporary/photos/" + id + extension;
+        String finalKey = "photos/" + LocalDateTime.now(clock).getYear() + "/" + id
+                + ImageUploadPolicy.extension(ImageUploadPolicy.finishedType(command.contentType()));
 
         PhotoEntity photo = new PhotoEntity();
         photo.setProjectId(project.getId());

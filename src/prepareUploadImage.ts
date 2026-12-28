@@ -1,3 +1,5 @@
+import { CAMERA_RAW_TYPE, isCameraRaw } from './cameraRaw.ts'
+
 /**
  * 上传前对超大渐进式 JPEG（SOF2）做客户端基线化预处理。
  *
@@ -122,6 +124,10 @@ export function computeTranscodeDimensions(
  * 由服务端按原有校验逻辑兜底，绝不阻塞正常上传。
  */
 export async function prepareImageForUpload(file: File): Promise<File> {
+  if (isCameraRaw(file.name)) {
+    return file.type === CAMERA_RAW_TYPE ? file
+      : new File([file], file.name, { type: CAMERA_RAW_TYPE, lastModified: file.lastModified })
+  }
   if (file.type !== 'image/jpeg' && !/\.jpe?g$/i.test(file.name)) return file
   if (typeof document === 'undefined' && typeof OffscreenCanvas === 'undefined') return file
 

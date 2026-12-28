@@ -2,6 +2,8 @@ package cn.photolib.photo;
 
 import cn.photolib.audit.AuditLogEntity;
 import cn.photolib.audit.AuditLogMapper;
+import cn.photolib.common.upload.ImageSignature;
+import cn.photolib.common.upload.ImageUploadPolicy;
 import cn.photolib.common.upload.UnprocessableImageException;
 import cn.photolib.common.upload.UploadFailureMessage;
 import cn.photolib.photo.mapper.PhotoMapper;
@@ -154,7 +156,7 @@ public class PhotoProcessingService {
                 batchSource = workspace.resolveStoredPath(batchItem.getTempLocalPath());
                 source = batchSource;
             } else {
-                source = workspace.taskFile(taskDirectory, "source" + extension(photo.getContentType()));
+                source = workspace.taskFile(taskDirectory, "source" + ImageUploadPolicy.extension(photo.getContentType()));
                 downloadedHash = downloadOriginal(photo, source);
             }
             long sourceSize = Files.size(source);
@@ -172,15 +174,17 @@ public class PhotoProcessingService {
                 upload(photo.getOriginalObjectKey(), source, sourceSize, photo.getContentType());
             }
 
+            boolean raw = ImageUploadPolicy.RAW.equals(photo.getContentType());
             Path processedPath = workspace.taskFile(taskDirectory,
-                    "processed" + extension(photo.getContentType()));
+                    "processed" + ImageUploadPolicy.extension(ImageUploadPolicy.finishedType(photo.getContentType())));
             // 动图（GIF、APNG）原样保存，不压缩，也不受成品目标体积约束：见 AnimatedImages。
             AnimatedImages.Info animation = AnimatedImages.inspect(source, photo.getContentType());
             photo.setAnimated(animation.animated());
             PreviewProfilePolicy.CommitPermit cloudPermit = properties.usesOss()
                     ? previewProfiles.permitForNewPreview() : null;
             boolean cloudPreview = cloudPermit != null && cloudPermit.profile().cloud();
-            if (cloudPreview && batchSource != null) {
+            // OSS 图片处理不认相机 RAW。即使来自 ZIP，也等 JPEG 成品就绪再触发预览。
+            if (cloudPreview && batchSource != null && !raw) {
                 // ZIP 只给整个压缩包签过 PUT，单张原片由服务端校验后写入，浏览器不能覆盖它。
                 pending = ossThumbnails.beginFromStored(photoId, new OssThumbnailJobs.Source(
                         photo.getOriginalObjectKey(), photo.getContentType(), sourceSize), cloudPermit);
@@ -198,7 +202,7 @@ public class PhotoProcessingService {
                 upload(photo.getObjectKey(), result.path(), result.size(), result.contentType());
             }
             var finished = new OssThumbnailJobs.Source(photo.getObjectKey(), result.contentType(), result.size());
-            if (cloudPreview && batchSource == null) {
+            if (cloudPreview && (batchSource == null || raw)) {
                 // 单图原片的浏览器 PUT 仍可能有效。只用服务端写好的成品，省去再上传一份校验副本。
                 pending = ossThumbnails.beginFromStored(photoId, finished, cloudPermit);
             }
@@ -230,14 +234,19 @@ public class PhotoProcessingService {
                         photo.getId(), previewFailure);
             }
             UserEntity uploader = userMapper.selectById(photo.getUploadedBy());
-            String extension = extension(photo.getContentType()).substring(1);
+            String extension = ImageUploadPolicy.extension(result.contentType()).substring(1);
             LocalDateTime originalDeleteAfter =
                     LocalDateTime.now().plus(properties.originalRetention());
+            PhotoTechnicalInfo info = PhotoMetadataReader.uploaded(source, sourceSize, photo.getContentType(),
+                    result, animation);
+            // FTP 未解码 RAW，票据时间是主站接收时间。网页上传由用户确认过的拍摄时间不能覆盖。
+            if (raw && photo.hasCameraSource() && info.capture() != null) {
+                photo.setTakenAt(PhotoMetadataReader.cameraTime(info.capture().dateTimeOriginal(), photo.getTakenAt()));
+            }
             String storedFileName = fileName(uploader.getDisplayName(),
                     photo.getPhotographerName(), photo.getTakenAt(), extension);
             completeProcessing(photo, batchItem, result, thumbnail, thumbnailKey, storedFileName,
-                    originalDeleteAfter, previewPermit,
-                    PhotoMetadataReader.uploaded(source, sourceSize, result, animation));
+                    originalDeleteAfter, previewPermit, info);
             if (pending != null) pending.publish(finished);
         } catch (Exception ex) {
             photo = markProcessingFailed(photo, batchItem, ex);
@@ -289,7 +298,7 @@ public class PhotoProcessingService {
         Integer updated = transactions.execute(status -> {
             if (!previewProfiles.lockAndValidateForCommit(permit)) return 0;
             int saved = photoMapper.completeProcessingWithProfileGuard(
-                    photo.getId(), photo.getVersion(), storedFileName, info.toJson(),
+                    photo.getId(), photo.getVersion(), storedFileName, info.toJson(), result.contentType(), photo.getTakenAt(),
                     result.size(), result.width(), result.height(),
                     Boolean.TRUE.equals(photo.getAnimated()),
                     previewKey, previewSize, originalDeleteAfter,
@@ -307,6 +316,7 @@ public class PhotoProcessingService {
 
         photo.setVersion(photo.getVersion() + 1);
         photo.setStoredFileName(storedFileName);
+        photo.setContentType(result.contentType());
         photo.setSize(result.size());
         photo.setWidth(result.width());
         photo.setHeight(result.height());
@@ -335,7 +345,7 @@ public class PhotoProcessingService {
                     photo.getId(), exception.getMessage());
         }
         String failureReason = UploadFailureMessage.forUploader(exception,
-                "这张图片没能处理完成。请确认是完整的 JPG / PNG / GIF 后重新上传；如果反复失败，请联系管理员。");
+                "这张图片没能处理完成。请确认是完整的 JPG / PNG / GIF / RAW 后重新上传；如果反复失败，请联系管理员。");
         Boolean failed = transactions.execute(status -> {
             if (photoMapper.failProcessing(photo.getId(), photo.getVersion(),
                     failureReason, LocalDateTime.now()) != 1) return false;
@@ -488,20 +498,7 @@ public class PhotoProcessingService {
 
     /** 包内可见：选片页的编辑保存（{@link PhotoImageEditService}）走同一道魔数校验。 */
     static void validateMagic(Path source, String contentType) throws Exception {
-        byte[] bytes = new byte[8];
-        int length;
-        try (InputStream input = Files.newInputStream(source)) {
-            length = input.read(bytes);
-        }
-        boolean jpeg = length >= 3 && (bytes[0] & 0xff) == 0xff
-                && (bytes[1] & 0xff) == 0xd8 && (bytes[2] & 0xff) == 0xff;
-        boolean png = length >= 8 && (bytes[0] & 0xff) == 0x89
-                && bytes[1] == 0x50 && bytes[2] == 0x4e && bytes[3] == 0x47
-                && bytes[4] == 0x0d && bytes[5] == 0x0a && bytes[6] == 0x1a && bytes[7] == 0x0a;
-        boolean gif = length >= 6 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F'
-                && bytes[3] == '8' && (bytes[4] == '7' || bytes[4] == '9') && bytes[5] == 'a';
-        if (contentType.equals("image/jpeg") && !jpeg || contentType.equals("image/png") && !png
-                || contentType.equals(AnimatedImages.GIF) && !gif) {
+        if (!ImageSignature.matches(source, contentType)) {
             throw new IllegalArgumentException("文件真实格式与声明类型不一致");
         }
     }
@@ -537,11 +534,6 @@ public class PhotoProcessingService {
         } catch (RuntimeException exception) {
             log.warn("清理图片处理辅助目录失败: {}", directory, exception);
         }
-    }
-
-    private String extension(String contentType) {
-        if (AnimatedImages.GIF.equals(contentType)) return ".gif";
-        return "image/png".equals(contentType) ? ".png" : ".jpg";
     }
 
     public record ZipPhotosReady() {}

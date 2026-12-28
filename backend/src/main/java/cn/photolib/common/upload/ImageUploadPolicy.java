@@ -16,10 +16,14 @@ public final class ImageUploadPolicy {
 
     private static final Set<String> SUPPORTED_TYPES = Set.of("image/jpeg", "image/png");
     /**
-     * 图库（单张、需求交付、批量、选题上传链接）另外收 GIF：动图原样保存，只生成静态首帧缩略图。
+     * 图库（单张、需求交付、批量、选题上传链接）另外收 GIF 和相机 RAW。
      * 公开招募仍只收 JPG / PNG，它走的是另一条校验链，见 {@code RecruitmentUploadProcessor}。
      */
-    private static final Set<String> GALLERY_TYPES = Set.of("image/jpeg", "image/png", "image/gif");
+    public static final String RAW = "image/x-camera-raw";
+    private static final Set<String> RAW_EXTENSIONS = Set.of(
+            "arw", "sr2", "srf", "cr2", "cr3", "crw", "nef", "nrw", "dng", "raf", "orf", "rw2",
+            "pef", "raw", "rwl", "srw", "3fr", "fff", "iiq", "mos", "mef", "dcr", "kdc", "erf", "mrw", "x3f");
+    private static final Set<String> GALLERY_TYPES = Set.of("image/jpeg", "image/png", "image/gif", RAW);
 
     private ImageUploadPolicy() {
     }
@@ -41,16 +45,21 @@ public final class ImageUploadPolicy {
         return contentType != null && contentType.equals(contentTypeFromFileName(fileName));
     }
 
-    /** 图库能收的类型：JPG、PNG（含 APNG）和 GIF。 */
+    /** 图库能收的类型：JPG、PNG（含 APNG）、GIF 和 RAW。 */
     public static boolean galleryContentType(String contentType) {
         return GALLERY_TYPES.contains(contentType);
     }
 
-    /** 同 {@link #contentTypeFromFileName}，另外认 {@code .gif}。 */
+    /** 同 {@link #contentTypeFromFileName}，额外识别 GIF 和相机 RAW。 */
     public static String galleryContentTypeFromFileName(String fileName) {
         String still = contentTypeFromFileName(fileName);
         if (still != null) return still;
-        return fileName != null && fileName.toLowerCase(Locale.ROOT).endsWith(".gif") ? "image/gif" : null;
+        if (fileName == null) return null;
+        int dot = fileName.lastIndexOf('.');
+        if (dot < 0) return null;
+        String ext = fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
+        if ("gif".equals(ext)) return "image/gif";
+        return RAW_EXTENSIONS.contains(ext) ? RAW : null;
     }
 
     public static boolean galleryFileNameMatchesContentType(String fileName, String contentType) {
@@ -87,12 +96,18 @@ public final class ImageUploadPolicy {
                 .stripTrailingZeros().toPlainString();
     }
 
+    /** 临时原件按上传格式落盘。RAW 从首次生成成品开始统一对外提供 JPEG。 */
+    public static String finishedType(String contentType) {
+        return RAW.equals(contentType) ? "image/jpeg" : contentType;
+    }
+
     public static String extension(String contentType) {
         return switch (contentType) {
             case "image/jpeg" -> ".jpg";
             case "image/png" -> ".png";
             case "image/gif" -> ".gif";
-            default -> throw new IllegalArgumentException("仅支持 JPG、PNG 和 GIF");
+            case RAW -> ".raw";
+            default -> throw new IllegalArgumentException("仅支持 JPG、PNG、GIF 和 RAW");
         };
     }
 

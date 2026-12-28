@@ -5,6 +5,7 @@ const c = @cImport({
     @cInclude("string.h");
     @cInclude("turbojpeg.h");
     @cInclude("jpeg_stream.h");
+    @cInclude("raw_bridge.h");
     @cInclude("stb_bridge.h");
     @cInclude("vips_bridge.h");
 });
@@ -13,6 +14,7 @@ const FORMAT_JPEG: i32 = 1;
 const FORMAT_PNG: i32 = 2;
 const FORMAT_WEBP: i32 = 3;
 const FORMAT_GIF: i32 = 4;
+const FORMAT_RAW: i32 = 5;
 const OP_COMPRESS: i32 = 1;
 const OP_THUMBNAIL: i32 = 2;
 const LEGACY_MAX_DIMENSION: i32 = 30_000;
@@ -31,6 +33,8 @@ const NativeError = error{
     UnsupportedFormat,
     InvalidDimensions,
     DecodeFailed,
+    RawDecodeFailed,
+    RawTooLarge,
     EncodeFailed,
     ResizeFailed,
     OutOfMemory,
@@ -126,6 +130,18 @@ export fn photolib_process_file(input_path: ?[*:0]const u8, output_path: ?[*:0]c
     out.* = std.mem.zeroes(PlFileResult);
     const source_path = input_path orelse return fail(&out.error_message, NativeError.InvalidInput);
     const destination_path = output_path orelse return fail(&out.error_message, NativeError.InvalidInput);
+    // A camera negative is the one upload that always becomes a new
+    // container. All subsequent operations (including previews) see JPEG.
+    if (format == FORMAT_RAW) {
+        if (operation != OP_COMPRESS or output_format != FORMAT_JPEG or target_bytes == 0)
+            return fail(&out.error_message, NativeError.InvalidInput);
+        c.pl_lock_large_image();
+        defer c.pl_unlock_large_image();
+        defer c.pl_trim_native_heap();
+        const processed = developRaw(source_path, target_bytes) catch |err|
+            return fail(&out.error_message, err);
+        return saveProcessed(processed, destination_path, out);
+    }
     if (!supportedFormat(format)) return fail(&out.error_message, NativeError.UnsupportedFormat);
     if (!supportedOutputFormat(output_format)) return fail(&out.error_message, NativeError.UnsupportedFormat);
     if (operation != OP_COMPRESS and operation != OP_THUMBNAIL)
@@ -176,6 +192,10 @@ export fn photolib_process_file(input_path: ?[*:0]const u8, output_path: ?[*:0]c
 
     const processed = process(source_path, format, operation, target_bytes, max_dimension, quality, dimensions) catch |err|
         return fail(&out.error_message, err);
+    return saveProcessed(processed, destination_path, out);
+}
+
+fn saveProcessed(processed: Processed, destination_path: [*:0]const u8, out: *PlFileResult) i32 {
     defer processed.encoded.deinit();
     if (c.pl_file_write_utf8(destination_path, processed.encoded.data, processed.encoded.length) == 0)
         return fail(&out.error_message, NativeError.WriteFailed);
@@ -305,13 +325,35 @@ const Processed = struct {
 
 fn readFile(path: [*:0]const u8) NativeError!FileSource {
     var length: usize = 0;
-    const memory = c.pl_file_read_utf8(path, &length) orelse return NativeError.ReadFailed;
+    const memory = c.pl_file_read_utf8(path, MAX_INPUT_BYTES, &length) orelse return NativeError.ReadFailed;
     const data: [*]u8 = @ptrCast(memory);
     if (length == 0 or length > MAX_INPUT_BYTES) {
         c.free(data);
         return NativeError.InvalidInput;
     }
     return .{ .data = data, .length = length };
+}
+
+fn developRaw(path: [*:0]const u8, target_bytes: u64) NativeError!Processed {
+    var rgb: [*c]u8 = null;
+    var width: c_int = 0;
+    var height: c_int = 0;
+    {
+        const source = try readFile(path);
+        defer source.deinit();
+        switch (c.pl_raw_decode(source.data, source.length, LEGACY_MAX_DIMENSION, LEGACY_MAX_PIXELS, &rgb, &width, &height)) {
+            c.PL_RAW_OK => {},
+            c.PL_RAW_TOO_LARGE => return NativeError.RawTooLarge,
+            c.PL_RAW_OUT_OF_MEMORY => return NativeError.OutOfMemory,
+            else => return NativeError.RawDecodeFailed,
+        }
+    }
+    // Reuse the JPEG quality search directly on the developed RGB. There
+    // is no intermediate JPEG to decode and re-compress.
+    var pixels = Pixels{ .data = rgb, .width = width, .height = height, .channels = 3 };
+    defer pixels.deinit();
+    const encoded = try compressJpeg(&pixels, target_bytes);
+    return .{ .encoded = encoded, .width = pixels.width, .height = pixels.height };
 }
 
 fn process(path: [*:0]const u8, format: i32, operation: i32, target_bytes: u64, max_dimension: i32, quality: f64, dimensions: Dimensions) NativeError!Processed {
@@ -736,6 +778,8 @@ fn fail(buffer: *[256]u8, err: NativeError) i32 {
         NativeError.UnsupportedFormat => "不支持的图片格式",
         NativeError.InvalidDimensions => "图片像素尺寸超过安全上限",
         NativeError.DecodeFailed => "原生图片解码失败",
+        NativeError.RawDecodeFailed => "RAW 图片解码失败",
+        NativeError.RawTooLarge => "RAW 图片像素尺寸超过安全上限",
         NativeError.EncodeFailed => "原生图片编码失败",
         NativeError.ResizeFailed => "原生图片缩放失败",
         NativeError.OutOfMemory => "原生图片内存分配失败",

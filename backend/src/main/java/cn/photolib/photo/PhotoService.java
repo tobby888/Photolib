@@ -166,10 +166,11 @@ public class PhotoService {
         var photographer = PublicPhoto.resolve(command.publicPhoto(), command.photographerContactId(),
                 campusId, campusMemberService);
         projectService.requireAcceptsPhotographer(projectId, photographer.isPublic());
-        String extension = ImageUploadPolicy.extension(command.contentType()).substring(1);
+        String extension = ImageUploadPolicy.extension(command.contentType());
         String id = UUID.randomUUID().toString();
-        String originalKey = "temporary/photos/" + id + "." + extension;
-        String finalKey = "photos/" + LocalDateTime.now().getYear() + "/" + id + "." + extension;
+        String originalKey = "temporary/photos/" + id + extension;
+        String finalKey = "photos/" + LocalDateTime.now().getYear() + "/" + id
+                + ImageUploadPolicy.extension(ImageUploadPolicy.finishedType(command.contentType()));
         PhotoEntity photo = new PhotoEntity();
         photo.setRequestId(command.requestId());
         photo.setProjectId(projectId);
@@ -536,13 +537,15 @@ public class PhotoService {
         if (stored != null && stored.focusAreas() != null) return stored;
         boolean still = !Boolean.TRUE.equals(photo.getAnimated()) && !AnimatedImages.GIF.equals(photo.getContentType());
         String originalKey = photo.getOriginalObjectKey();
+        String sourceType = originalKey != null && originalKey.endsWith(".raw")
+                ? ImageUploadPolicy.RAW : photo.getContentType();
         boolean retained = still && StringUtils.hasText(originalKey) && !key.equals(originalKey);
         if (stored != null) {
             // 升级已有的旧缓存时只补焦点，不能用成品的残缺 EXIF 覆盖最初的拍摄参数。
             List<FocusArea> areas = List.of();
             if (still) {
                 try (var source = storage.open(retained ? originalKey : key)) {
-                    areas = PhotoMetadataReader.read(source, photo.getContentType()).focusAreas();
+                    areas = PhotoMetadataReader.read(source, retained ? sourceType : photo.getContentType()).focusAreas();
                 } catch (Exception unavailable) {
                     return stored; // 依然可以查看原有参数，下一次打开时重试
                 }
@@ -562,7 +565,7 @@ public class PhotoService {
         // 旧成品有时仅保留 ICC。拍摄参数优先从仍在保留期内的上传文件补齐。
         if (retained && (!info.hasCameraSettings() || info.focusAreas().isEmpty())) {
             try (var original = storage.open(originalKey)) {
-                var uploaded = PhotoMetadataReader.read(original, photo.getContentType());
+                var uploaded = PhotoMetadataReader.read(original, sourceType);
                 info = info.withCamera(info.hasCameraSettings() ? info.capture() : uploaded.capture(),
                         uploaded.focusAreas().isEmpty() ? info.focusAreas() : uploaded.focusAreas());
             } catch (Exception ignored) {
@@ -1321,7 +1324,7 @@ public class PhotoService {
                     "单张图片不得超过 " + uploadLimits.describe(UploadLimit.PHOTO_IMAGE_MAX_BYTES));
         }
         if (!ImageUploadPolicy.galleryFileNameMatchesContentType(fileName, contentType)) {
-            throw new BusinessException(ErrorCode.UNSUPPORTED_FILE_TYPE, "仅支持 JPG、PNG 和 GIF");
+            throw new BusinessException(ErrorCode.UNSUPPORTED_FILE_TYPE, "仅支持 JPG、PNG、GIF 和 RAW");
         }
     }
 

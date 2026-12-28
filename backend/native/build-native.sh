@@ -113,6 +113,16 @@ if [ ! -f "$LIBJPEG_SOURCE/CMakeLists.txt" ]; then
     tar -xzf "$LIBJPEG_ARCHIVE" -C "$DEPENDENCY_SOURCE_DIRECTORY"
 fi
 
+LIBRAW_ARCHIVE="$ARCHIVE_DIRECTORY/LibRaw-0.22.3.tar.gz"
+LIBRAW_SOURCE="$DEPENDENCY_SOURCE_DIRECTORY/LibRaw-0.22.3"
+get_verified_archive \
+    https://www.libraw.org/data/LibRaw-0.22.3.tar.gz \
+    "$LIBRAW_ARCHIVE" \
+    789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4
+if [ ! -f "$LIBRAW_SOURCE/libraw/libraw.h" ]; then
+    tar -xzf "$LIBRAW_ARCHIVE" -C "$DEPENDENCY_SOURCE_DIRECTORY"
+fi
+
 STB_COMMIT=31c1ad37456438565541f4919958214b6e762fb4
 STB_ARCHIVE="$ARCHIVE_DIRECTORY/stb-$STB_COMMIT.tar.gz"
 STB_SOURCE="$DEPENDENCY_SOURCE_DIRECTORY/stb-$STB_COMMIT"
@@ -195,6 +205,7 @@ mkdir -p \
     "$OUTPUT_DIRECTORY/native/licenses/sharp-libvips/windows-x64" \
     "$OUTPUT_DIRECTORY/native/licenses/sharp-libvips/linux-x64" \
     "$OUTPUT_DIRECTORY/native/licenses/libjpeg-turbo" \
+    "$OUTPUT_DIRECTORY/native/licenses/libraw" \
     "$OUTPUT_DIRECTORY/native/licenses/stb" \
     "$OUTPUT_DIRECTORY/native/licenses/common"
 cp -f "$VIPS_WINDOWS_DLL" \
@@ -211,6 +222,9 @@ cp -f "$LIBJPEG_SOURCE/LICENSE.md" \
     "$OUTPUT_DIRECTORY/native/licenses/libjpeg-turbo/LICENSE.md"
 cp -f "$LIBJPEG_SOURCE/README.ijg" \
     "$OUTPUT_DIRECTORY/native/licenses/libjpeg-turbo/README.ijg"
+for license in COPYRIGHT LICENSE.CDDL LICENSE.LGPL; do
+    cp -f "$LIBRAW_SOURCE/$license" "$OUTPUT_DIRECTORY/native/licenses/libraw/$license"
+done
 cp -f "$STB_SOURCE/LICENSE" \
     "$OUTPUT_DIRECTORY/native/licenses/stb/LICENSE"
 cp -f "$GPL_LICENSE" \
@@ -260,7 +274,7 @@ build_target() {
     cmake --build "$libjpeg_build_directory" --target turbojpeg-static
 
     # shellcheck disable=SC2086
-    CC="zig cc -target $zig_target" cmake $ARCHIVER_ARGS \
+    CC="zig cc -target $zig_target" CXX="zig c++ -target $zig_target" cmake $ARCHIVER_ARGS \
         -S "$SOURCE_DIRECTORY" \
         -B "$wrapper_build_directory" \
         -G Ninja \
@@ -270,6 +284,7 @@ build_target() {
         -DPL_LIBRARY_RPATH="$library_rpath" \
         -DPL_LIBJPEG_SOURCE="$LIBJPEG_SOURCE" \
         -DPL_LIBJPEG_BUILD="$libjpeg_build_directory" \
+        -DPL_LIBRAW_SOURCE="$LIBRAW_SOURCE" \
         -DPL_STB_SOURCE="$STB_SOURCE" \
         -DPL_VIPS_LINK_LIBRARY="$vips_link_library" \
         -DPL_BUILD_HOST_TESTS="$run_host_tests" \

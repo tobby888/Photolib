@@ -134,7 +134,7 @@ FILE *pl_open_utf8(const char *path, const char *mode) {
 #endif
 }
 
-unsigned char *pl_file_read_utf8(const char *path, size_t *output_length) {
+unsigned char *pl_file_read_utf8(const char *path, size_t limit, size_t *output_length) {
     if (path == NULL || output_length == NULL) return NULL;
     FILE *file = pl_open_utf8(path, "rb");
     if (file == NULL) return NULL;
@@ -143,7 +143,7 @@ unsigned char *pl_file_read_utf8(const char *path, size_t *output_length) {
         return NULL;
     }
     long signed_length = ftell(file);
-    if (signed_length <= 0 || fseek(file, 0, SEEK_SET) != 0) {
+    if (signed_length <= 0 || (size_t)signed_length > limit || fseek(file, 0, SEEK_SET) != 0) {
         fclose(file);
         return NULL;
     }

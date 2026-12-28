@@ -1,3 +1,4 @@
+import { isCameraRaw } from './cameraRaw.ts'
 import type { ShareUploaderIdentity } from './projectShare'
 import type { BatchUploadStatus, EntityId } from './types'
 import { DEFAULT_UPLOAD_LIMITS, describeBytes, type UploadLimits } from './uploadLimits.ts'
@@ -67,7 +68,7 @@ export function rejectReason(
   const jpeg = file.type === 'image/jpeg' && (name.endsWith('.jpg') || name.endsWith('.jpeg'))
   const png = file.type === 'image/png' && name.endsWith('.png')
   const gif = file.type === 'image/gif' && name.endsWith('.gif')
-  if (!jpeg && !png && !gif) return `${file.name}：只能传 JPG、PNG 或 GIF 图片`
+  if (!jpeg && !png && !gif && !isCameraRaw(name)) return `${file.name}：只能传 JPG、PNG、GIF 或相机 RAW 文件`
   if (file.size <= 0) return `${file.name}：这个文件是空的`
   if (file.size > limits.PHOTO_IMAGE_MAX_BYTES) {
     return `${file.name}：单张不能超过 ${describeBytes(limits.PHOTO_IMAGE_MAX_BYTES)}`
@@ -233,7 +234,7 @@ export function describeBatchOutcome(batch: {
     return {
       tone: 'error',
       message: batch.failureReason
-        || '压缩包没能解开。请确认它是完整的 .zip，里面有 JPG / PNG / GIF 图片，然后重新上传。',
+        || '压缩包没能解开。请确认它是完整的 .zip，里面有 JPG / PNG / GIF / RAW 图片，然后重新上传。',
     }
   }
   // 还没跑完就被问到结果：后台仍在处理，不要说成失败。

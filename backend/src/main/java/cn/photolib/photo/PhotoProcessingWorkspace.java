@@ -24,7 +24,7 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 public class PhotoProcessingWorkspace {
     // UUID.randomUUID() 只产生小写 v4 UUID，扩展名由 ImageUploadPolicy.extension 生成。
     private static final Pattern BATCH_IMAGE = Pattern.compile(
-            "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.(jpg|png|gif)");
+            "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.(jpg|png|gif|raw)");
     private final Path root;
     private final Path batchesRoot;
     private final Path tasksRoot;

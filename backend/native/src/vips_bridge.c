@@ -95,21 +95,21 @@ static int vips_initialized = 0;
 #ifdef _WIN32
 static SRWLOCK vips_mutex = SRWLOCK_INIT;
 
-static void lock_vips(void) {
+void pl_lock_large_image(void) {
     AcquireSRWLockExclusive(&vips_mutex);
 }
 
-static void unlock_vips(void) {
+void pl_unlock_large_image(void) {
     ReleaseSRWLockExclusive(&vips_mutex);
 }
 #else
 static pthread_mutex_t vips_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-static void lock_vips(void) {
+void pl_lock_large_image(void) {
     pthread_mutex_lock(&vips_mutex);
 }
 
-static void unlock_vips(void) {
+void pl_unlock_large_image(void) {
     pthread_mutex_unlock(&vips_mutex);
 }
 #endif
@@ -358,13 +358,13 @@ int pl_vips_dimensions_file(const char *input_path,
                             int *orientation,
                             char *error_message,
                             size_t error_capacity) {
-    lock_vips();
+    pl_lock_large_image();
     int result = dimensions_file_unlocked(
         input_path, format, maximum_dimension, maximum_pixels,
         streaming_threshold_dimension, streaming_threshold_pixels,
         streaming_threshold_decoded_bytes,
         width, height, channels, orientation, error_message, error_capacity);
-    unlock_vips();
+    pl_unlock_large_image();
     return result;
 }
 
@@ -739,7 +739,7 @@ int pl_vips_process_file(const char *input_path,
                          int *output_height,
                          char *error_message,
                          size_t error_capacity) {
-    lock_vips();
+    pl_lock_large_image();
     int result = process_file_unlocked(
         input_path, output_path, format, output_format, operation, target_bytes,
         maximum_dimension, quality, safety_maximum_dimension,
@@ -748,7 +748,7 @@ int pl_vips_process_file(const char *input_path,
         maximum_output_bytes, output_length,
         output_width, output_height, error_message, error_capacity);
     pl_trim_native_heap();
-    unlock_vips();
+    pl_unlock_large_image();
     return result;
 }
 /*
@@ -916,12 +916,12 @@ int pl_vips_normalize_file(const char *input_path,
                            int *too_large,
                            char *error_message,
                            size_t error_capacity) {
-    lock_vips();
+    pl_lock_large_image();
     int result = normalize_file_unlocked(
         input_path, output_path, input_format, output_format,
         maximum_dimension, maximum_pixels, quality, keep_alpha,
         width, height, too_large, error_message, error_capacity);
     pl_trim_native_heap();
-    unlock_vips();
+    pl_unlock_large_image();
     return result;
 }

@@ -19,6 +19,7 @@ import {
 } from '../openProjectUploadRules'
 import { PhotoPlaceholder, pickPlaceholderImage, usePlaceholderImages } from '../photoPlaceholder'
 import { PUBLIC_PHOTOGRAPHER } from '../publicPhoto'
+import { GALLERY_ACCEPT } from '../cameraRaw'
 import { prepareImageForUpload } from '../prepareUploadImage'
 import { sha256Hex } from '../recruitmentUpload'
 import {
@@ -200,7 +201,7 @@ export default function OpenProjectUploadPage() {
       if (status.status === 'UPLOADING') {
         patch(item.key, {
           stage: 'failed',
-          error: status.failureReason || '这张图片没能处理完成，换一张 JPG / PNG / GIF 再试。',
+          error: status.failureReason || '这张图片没能处理完成，换一张 JPG / PNG / GIF / RAW 再试。',
         })
         return
       }
@@ -559,15 +560,15 @@ export default function OpenProjectUploadPage() {
 
           <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
             {mode === 'files'
-              ? `支持 JPG、PNG 和 GIF，单张不超过 ${describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)}，一次最多 ${MAX_QUEUE_SIZE} 张。`
+              ? `支持 JPG、PNG、GIF 和 RAW（服务器转为 JPEG），单张不超过 ${describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)}，一次最多 ${MAX_QUEUE_SIZE} 张。`
               : `一个压缩包最大 ${describeBytes(uploadLimits.PHOTO_ZIP_MAX_BYTES)}，里面最多 `
-                + `${uploadLimits.PHOTO_ZIP_MAX_IMAGES} 张 JPG / PNG / GIF，单张不超过 `
+                + `${uploadLimits.PHOTO_ZIP_MAX_IMAGES} 张 JPG / PNG / GIF / RAW，单张不超过 `
                 + `${describeBytes(uploadLimits.PHOTO_IMAGE_MAX_BYTES)}；包里的其他文件会被自动跳过。`}
             照片会同时进入这个选题的相册和图片库。
           </Typography.Paragraph>
 
           {mode === 'files' ? <>
-            <Upload.Dragger multiple accept="image/jpeg,image/png,image/gif" showUploadList={false}
+            <Upload.Dragger multiple accept={GALLERY_ACCEPT} showUploadList={false}
               beforeUpload={(file, fileList) => {
                 if (file === fileList[0]) enqueue(fileList as File[])
                 return Upload.LIST_IGNORE
