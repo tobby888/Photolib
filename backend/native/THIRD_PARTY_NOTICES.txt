@@ -7,9 +7,9 @@ License and required IJG attribution are included in the JAR at:
 native/licenses/libjpeg-turbo/LICENSE.md
 native/licenses/libjpeg-turbo/README.ijg
 
-LibRaw 0.22.3
+LibRaw 0.23.0-Snapshot202611 (commit a8f6488f4403ea3bd8d7ec6b16e904b2e82b89b3)
 Project and corresponding unmodified source:
-https://www.libraw.org/data/LibRaw-0.22.3.tar.gz
+https://codeload.github.com/LibRaw/LibRaw/tar.gz/a8f6488f4403ea3bd8d7ec6b16e904b2e82b89b3
 License: CDDL 1.0 (upstream also offers LGPL 2.1).
 The notices and license texts are included in the JAR at:
 native/licenses/libraw/{COPYRIGHT,LICENSE.CDDL,LICENSE.LGPL}

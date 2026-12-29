@@ -114,12 +114,13 @@ if (-not (Test-Path -LiteralPath (Join-Path $libjpegSource "CMakeLists.txt"))) {
     Expand-TarArchive -Archive $libjpegArchive -Destination $dependencySourceDirectory
 }
 
-$librawArchive = Join-Path $archiveDirectory "LibRaw-0.22.3.tar.gz"
-$librawSource = Join-Path $dependencySourceDirectory "LibRaw-0.22.3"
+$librawCommit = "a8f6488f4403ea3bd8d7ec6b16e904b2e82b89b3"
+$librawArchive = Join-Path $archiveDirectory "LibRaw-$librawCommit.tar.gz"
+$librawSource = Join-Path $dependencySourceDirectory "LibRaw-$librawCommit"
 Get-VerifiedArchive `
-    -Url "https://www.libraw.org/data/LibRaw-0.22.3.tar.gz" `
+    -Url "https://codeload.github.com/LibRaw/LibRaw/tar.gz/$librawCommit" `
     -Path $librawArchive `
-    -Sha256 "789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4"
+    -Sha256 "7e01918f571d3a8275015825eeb01fa6c6db4b948475f165d6e8de35ace60c85"
 if (-not (Test-Path -LiteralPath (Join-Path $librawSource "libraw/libraw.h"))) {
     Expand-TarArchive -Archive $librawArchive -Destination $dependencySourceDirectory
 }

@@ -3,13 +3,19 @@
 #include <cmath>
 #include <cstdlib>
 #include <memory>
+#include <string_view>
 #include "libraw/libraw.h"
 
 namespace {
 // Full-resolution demosaicing keeps at least 8 working bytes per pixel in
 // addition to the sensor data and RGB output. Use LibRaw's CFA reduction
 // before allocating that working frame for high-resolution cameras.
-constexpr uint64_t max_full_pixels = 32000000;
+constexpr uint64_t default_full_pixels = 32'000'000;
+constexpr uint64_t a7m5_full_pixels = 34'000'000;
+
+// LibRaw budgets 24 bytes per tile pixel before demosaicing. Even half_size
+// needs ~836 MiB of unpack budget for the A7 V's single full-frame ARW6 tile.
+constexpr unsigned a7m5_arw6_budget_mb = 1024;
 
 int status_for(int rc) {
     if (rc == LIBRAW_TOO_BIG) return PL_RAW_TOO_LARGE;
@@ -36,6 +42,31 @@ extern "C" int pl_raw_decode(const unsigned char *source, size_t length, int max
     const auto &s = image.sizes;
     if (!allowed(s.raw_width, s.raw_height) || !allowed(s.width, s.height))
         return PL_RAW_TOO_LARGE;
+
+    uint64_t max_full_pixels = default_full_pixels;
+    if (image.idata.maker_index == LIBRAW_CAMERAMAKER_Sony && !image.idata.dng_version &&
+        std::string_view(image.idata.normalized_model) == "ILCE-7M5") {
+        const char *name = raw->unpack_function_name();
+        const std::string_view decoder(name ? name : "");
+        if (decoder == "sony_arw6_load_raw()" &&
+            ((s.raw_width == 7040 && s.raw_height == 4688) ||
+             (s.raw_width == 4640 && s.raw_height == 3088))) {
+            // unpack() can enlarge the sensor buffer to accommodate margins.
+            // The ARW6 decoder also allocates the declared strip before reading it.
+            if (s.left_margin + s.width > s.raw_width || s.top_margin + s.height > s.raw_height)
+                return PL_RAW_INVALID;
+            const auto &data = raw->get_internal_data_pointer()->unpacker_data;
+            if (data.data_offset < 0 || uint64_t(data.data_offset) > length ||
+                data.data_size <= 0 || uint64_t(data.data_size) > length - uint64_t(data.data_offset) ||
+                data.meta_length > length)
+                return PL_RAW_INVALID;
+            image.rawparams.max_raw_memory_mb = a7m5_arw6_budget_mb;
+            max_full_pixels = a7m5_full_pixels;
+        } else if (decoder == "sony_ljpeg_load_raw()" && s.raw_width == 7168 && s.raw_height == 5120) {
+            // Lossless full-frame uses a padded sensor area and the normal unpack budget.
+            max_full_pixels = a7m5_full_pixels;
+        }
+    }
 
     rc = raw->unpack();
     if (rc != LIBRAW_SUCCESS) return status_for(rc);

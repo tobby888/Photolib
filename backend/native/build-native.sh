@@ -113,12 +113,13 @@ if [ ! -f "$LIBJPEG_SOURCE/CMakeLists.txt" ]; then
     tar -xzf "$LIBJPEG_ARCHIVE" -C "$DEPENDENCY_SOURCE_DIRECTORY"
 fi
 
-LIBRAW_ARCHIVE="$ARCHIVE_DIRECTORY/LibRaw-0.22.3.tar.gz"
-LIBRAW_SOURCE="$DEPENDENCY_SOURCE_DIRECTORY/LibRaw-0.22.3"
+LIBRAW_COMMIT=a8f6488f4403ea3bd8d7ec6b16e904b2e82b89b3
+LIBRAW_ARCHIVE="$ARCHIVE_DIRECTORY/LibRaw-$LIBRAW_COMMIT.tar.gz"
+LIBRAW_SOURCE="$DEPENDENCY_SOURCE_DIRECTORY/LibRaw-$LIBRAW_COMMIT"
 get_verified_archive \
-    https://www.libraw.org/data/LibRaw-0.22.3.tar.gz \
+    "https://codeload.github.com/LibRaw/LibRaw/tar.gz/$LIBRAW_COMMIT" \
     "$LIBRAW_ARCHIVE" \
-    789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4
+    7e01918f571d3a8275015825eeb01fa6c6db4b948475f165d6e8de35ace60c85
 if [ ! -f "$LIBRAW_SOURCE/libraw/libraw.h" ]; then
     tar -xzf "$LIBRAW_ARCHIVE" -C "$DEPENDENCY_SOURCE_DIRECTORY"
 fi
