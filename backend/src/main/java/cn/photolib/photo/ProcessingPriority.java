@@ -11,6 +11,6 @@ package cn.photolib.photo;
 public enum ProcessingPriority {
     /** 有人在页面上等结果：单张上传、上传链接单张提交、图片编辑。 */
     INTERACTIVE,
-    /** ZIP 批量上传的条目。 */
+    /** ZIP 批量上传的条目和 FTP 相机照片。 */
     BATCH
 }

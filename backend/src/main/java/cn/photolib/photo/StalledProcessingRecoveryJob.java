@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>判定"卡住"要同时满足三条：</p>
  * <ul>
- *   <li><b>不在持久化的 ZIP 待办中</b>。重启时未领取的条目仍由 ZIP 调度器处理，不消耗恢复次数。</li>
+ *   <li><b>不在持久化的 ZIP 或 FTP 待办中</b>。重启时未领取的条目仍由各自的调度器处理，不消耗恢复次数。</li>
  *   <li><b>不在本进程的处理池里</b>（{@link PhotoProcessingService#isInFlight}）。处理池的
  *       队列能放 1000 个任务，活动当天排队超过任何固定阈值都很正常，只看时间会把排着队
  *       的照片再提交一遍。</li>
@@ -155,6 +155,7 @@ public class StalledProcessingRecoveryJob {
                         WHERE deleted = 0 AND status = 'PROCESSING'
                           AND updated_at <= :before
                           AND NOT EXISTS (SELECT 1 FROM photo_zip_queue q WHERE q.photo_id = photo.id)
+                          AND NOT EXISTS (SELECT 1 FROM photo_ftp_queue q WHERE q.photo_id = photo.id)
                         ORDER BY id
                         LIMIT :limit
                         """)

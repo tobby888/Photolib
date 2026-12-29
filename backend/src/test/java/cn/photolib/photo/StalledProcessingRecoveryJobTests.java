@@ -77,6 +77,22 @@ class StalledProcessingRecoveryJobTests {
     }
 
     @Test
+    void ftpBacklogCannotBeFailedOrResubmittedUntilClaimed() {
+        insertPhoto(88_620L, "PROCESSING", 0, minutesAgo(180));
+        jdbc.sql("INSERT INTO photo_ftp_queue (photo_id) VALUES (88620)").update();
+        assertThat(job(0).recover().failed()).isZero();
+        assertThat(job(1).recover().resubmitted()).isZero();
+        assertThat(row(88_620L).version()).isOne();
+        assertThat(row(88_620L).recoveries()).isZero();
+        verify(processing, never()).submit(anyLong());
+
+        // 消费者领走以后若进程退出，下一次启动仍按原有的重试次数上限接手。
+        jdbc.sql("DELETE FROM photo_ftp_queue WHERE photo_id=88620").update();
+        assertThat(job(1).recover().resubmitted()).isOne();
+        verify(processing).submit(88_620L);
+    }
+
+    @Test
     void aStalledPhotoIsClaimedAndResubmitted() {
         insertPhoto(88_611L, "PROCESSING", 0, minutesAgo(STALE_MINUTES + 1));
 

@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.ToIntFunction;
 
 @Service
 @RequiredArgsConstructor
@@ -94,21 +95,31 @@ public class PhotoProcessingService {
      * <p>{@link StalledProcessingRecoveryJob} 靠它区分"真的卡住了"和"只是在排队"：处理池的
      * 队列能放 1000 个任务，活动当天积压超过任何固定阈值都很正常，单看 {@code updated_at}
      * 会把排着队的照片再提交一遍。JVM 重启后这个集合是空的，于是留在 {@code PROCESSING} 的
-     * 行（排除仍在 photo_zip_queue 中的）都成了恢复对象。前提是单实例部署（README）；多实例时
+     * 行（排除仍在 ZIP 和 FTP 队列中的）都成了恢复对象。前提是单实例部署（README）；多实例时
      * 别的实例的在途任务不在这里，只剩时间阈值一道保护。</p>
      */
     private final Set<Long> inFlight = ConcurrentHashMap.newKeySet();
 
-    /** 只有工作线程真正开始执行才领走任务。执行器满、进程重启均不丢排队中的照片。 */
     boolean processNextZipPhoto(ImageCompressor compressor) {
         PhotoUploadItemEntity item = batchItemMapper.nextZipPhoto();
         if (item == null) return false;
-        Long photoId = item.getPhotoId();
+        return processQueuedPhoto(item.getPhotoId(), compressor, item.getId() == null ? null : item,
+                batchItemMapper::claimZipPhoto);
+    }
+
+    boolean processNextFtpPhoto(ImageCompressor compressor) {
+        Long photoId = photoMapper.nextFtpPhoto();
+        return photoId != null && processQueuedPhoto(photoId, compressor, null, photoMapper::claimFtpPhoto);
+    }
+
+    /** 工作线程就绪才领取。只有删除队列行成功者可处理原件，领取后崩溃由卡单恢复任务接手。 */
+    private boolean processQueuedPhoto(Long photoId, ImageCompressor compressor, PhotoUploadItemEntity item,
+                                       ToIntFunction<Long> claim) {
         // 先登记再删除队列行，卡单恢复任务始终能在两处之一看到它。
         if (!inFlight.add(photoId)) return false;
         try {
-            if (batchItemMapper.claimZipPhoto(photoId) == 1) {
-                process(photoId, compressor, item.getId() == null ? null : item);
+            if (claim.applyAsInt(photoId) == 1) {
+                process(photoId, compressor, item);
             }
             return true;
         } finally {
@@ -537,6 +548,8 @@ public class PhotoProcessingService {
     }
 
     public record ZipPhotosReady() {}
+
+    public record FtpPhotosReady() {}
 
     /** @param priority 在处理池里的排队优先级，见 {@link ProcessingPriority} */
     public record PhotoProcessRequested(Long photoId, ProcessingPriority priority) {

@@ -2,6 +2,7 @@ package cn.photolib.openupload;
 
 import cn.photolib.auth.IdpStudentIdDirectory;
 import cn.photolib.common.upload.ImageUploadPolicy;
+import cn.photolib.photo.PhotoProcessingService;
 import cn.photolib.storage.ObjectStorageService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -28,12 +31,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = "photolib.ftp.token=" + FtpUploadHttpTests.TOKEN)
 @Transactional
+@RecordApplicationEvents
 class FtpUploadHttpTests {
     static final String TOKEN = "test-only-ftp-credential-123456789";
     private static final String API = "/api/v1/ftp";
     @Autowired WebApplicationContext context;
     @Autowired JdbcClient jdbc;
     @Autowired ObjectStorageService storage;
+    @Autowired ApplicationEvents events;
     @MockitoBean IdpStudentIdDirectory studentIds;
     MockMvc mvc;
 
@@ -99,19 +104,33 @@ class FtpUploadHttpTests {
         mvc.perform(signed(get(photo), "402")).andExpect(status().isNotFound());
         jdbc.sql("UPDATE project SET status='COMPLETED' WHERE id=91151").update();
         mvc.perform(signed(post(photo + "/complete"), "401")).andExpect(status().isConflict());
+        assertThat(queued(id)).isZero();
         jdbc.sql("UPDATE project SET status='ACTIVE' WHERE id=91151").update();
         storage.put(source, new ByteArrayInputStream(new byte[20]), 20, ImageUploadPolicy.RAW);
         try {
             for (int attempt = 0; attempt < 2; attempt++) {
                 mvc.perform(signed(post(photo + "/complete"), "401")).andExpect(status().isOk())
                         .andExpect(jsonPath("$.data.id").value(id)).andExpect(jsonPath("$.data.status").value("PROCESSING"));
+                assertThat(queued(id)).isOne();
             }
+            // 原回包丢失后，重试也可能到达已经领取、尚未处理完成的窗口。
+            jdbc.sql("DELETE FROM photo_ftp_queue WHERE photo_id=:id").param("id", id).update();
+            mvc.perform(signed(post(photo + "/complete"), "401")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("PROCESSING"));
+            assertThat(queued(id)).isZero();
+            assertThat(events.stream(PhotoProcessingService.FtpPhotosReady.class)).hasSize(1);
+            assertThat(events.stream(PhotoProcessingService.PhotoProcessRequested.class)).isEmpty();
             mvc.perform(signed(get(photo), "401")).andExpect(jsonPath("$.data.status").value("PROCESSING"));
             assertThat(jdbc.sql("SELECT COUNT(*) FROM audit_log WHERE resource_type='FTP' AND operator_id=91151")
                     .query(Long.class).single()).isGreaterThan(0L);
         } finally {
             storage.delete(source);
         }
+    }
+
+    private int queued(long photoId) {
+        return jdbc.sql("SELECT COUNT(*) FROM photo_ftp_queue WHERE photo_id=:id")
+                .param("id", photoId).query(Integer.class).single();
     }
 
     @Test

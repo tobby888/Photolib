@@ -3015,5 +3015,6 @@ interface SharePhoto {
 
 1. 用原件文件名、字节数、64 位十六进制 SHA-256 申请票据。可传本地拍摄时间，如 `2026-10-01T09:30:00`。相机 RAW 的有效 EXIF 拍摄时间由服务端读出，缺失或在未来时保留票据时间。
 2. 仅当状态为 `UPLOADING` 时，以返回的 `contentType` 将原始字节 PUT 到签名地址，然后调用提交接口。只有本人经相机路径创建的待上传票据可以从这里提交。已处理或处理中的重复请求可直接返回原状态。
-3. `PROCESSING` 时轮询。以 `AVAILABLE` 或 `ARCHIVED` 确认入库。处理失败时可能回到 `UPLOADING` 并携带 `failureReason`。接口不下发图片预览和下载地址。
+3. 首次提交成功后，主站在同一事务内记录 `PROCESSING` 和相机队列待办，后台从对象存储拉取处理。已知 PUT 成功但提交回包丢失时，按 `photoId` 查状态。仅当仍为 `UPLOADING` 且没有 `failureReason` 时补调提交接口，无需重传原件。
+4. `PROCESSING` 表示已排队或正在处理，可间隔数秒轮询，积压时适当延长间隔。以 `AVAILABLE` 或 `ARCHIVED` 确认入库。处理失败时可能回到 `UPLOADING` 并携带 `failureReason`。接口不下发图片预览和下载地址。
 
