@@ -17,6 +17,11 @@ def register(registry: ToolRegistry) -> None:
         return await session.request("GET", f"/projects/{project_id}/adoptions", params=page_params(
             page, page_size, photographerStudentId=photographer_student_id))
 
+    @registry.tool("adoptions_photographers", tags=("adoptions",))
+    async def adoptions_photographers(project_id: int) -> list[dict[str, Any]]:
+        """列出选题内被采用图片的拍摄者，用于核对署名名单。"""
+        return await session.request("GET", f"/projects/{project_id}/adoptions/photographers")
+
     @registry.tool("adoptions_adopt", write=True, tags=("adoptions",))
     async def adoptions_adopt(project_id: int, photo_ids: list[int],
                               remark: str | None = None) -> list[dict[str, Any]]:

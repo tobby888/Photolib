@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import httpx
 import pytest
 
@@ -95,6 +97,13 @@ async def test_missing_credentials_says_how_to_log_in(session: PhotoLibSession) 
     with pytest.raises(NotAuthenticatedError) as caught:
         await session.request("GET", "/auth/me")
     assert "photolib_login" in str(caught.value)
+    assert session._client is None
+
+
+async def test_read_only_login_hint_uses_terminal(settings) -> None:
+    session = PhotoLibSession(replace(settings, read_only=True))
+    with pytest.raises(NotAuthenticatedError, match="photolib-mcp login"):
+        await session.request("GET", "/auth/me")
 
 
 async def test_403_is_reported_as_a_permission_problem(session: PhotoLibSession) -> None:

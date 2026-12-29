@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
+
 import httpx
 import pytest
 
 from photolib_mcp.device_login import await_approval, start_pairing
 from photolib_mcp.errors import PhotoLibError
+from photolib_mcp.server import build_server
 from photolib_mcp.session import PhotoLibSession
 
 PAIRING = {
@@ -36,6 +40,40 @@ async def test_start_pairing_builds_the_verification_link(session: PhotoLibSessi
     assert pairing.verification_url == "https://photolib.test/mcp/authorize?request=req-123"
     assert pairing.user_code == "ABCD-EFGH"
     assert pairing.browser_opened is False  # 配置里关掉了自动打开
+
+
+async def test_login_returns_code_before_polling_and_status_reuses_pairing(settings) -> None:
+    server = build_server(replace(settings, toolsets=("auth",)))
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if len(calls) == 1:
+            return httpx.Response(200, json={"data": PAIRING})
+        assert request.url.path == "/api/v1/auth/mcp/token"
+        assert json.loads(request.content) == {"requestId": "req-123", "deviceCode": "device-secret"}
+        if len(calls) == 2:
+            return httpx.Response(200, json={"data": {"status": "PENDING"}})
+        return httpx.Response(200, json={"data": {
+            "status": "APPROVED", "accessToken": "access", "refreshToken": "refresh",
+            "user": {"id": 7, "username": "meng", "displayName": "孟同学"},
+        }})
+
+    session = server.photolib_session
+    _mount(session, handler)
+    try:
+        login = await server.call_tool("photolib_login", {})
+        assert calls == ["/api/v1/auth/mcp/authorizations"]
+        assert login.structured_content["userCode"] == PAIRING["userCode"]
+        assert "device-secret" not in str(login)
+        pending = await server.call_tool("photolib_login_status", {})
+        assert pending.structured_content["status"] == "WAITING_FOR_APPROVAL"
+        assert len(calls) == 2 and session.credentials() is None
+        result = await server.call_tool("photolib_login_status", {})
+        assert result.structured_content["user"]["id"] == 7
+        assert session.credentials().access_token == "access"
+    finally:
+        await session.aclose()
 
 
 async def test_approval_stores_tokens(session: PhotoLibSession) -> None:

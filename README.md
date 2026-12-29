@@ -594,7 +594,7 @@ OSS 模式使用图片处理持久化生成 AVIF 预览。缩放边界为长边 
 ## AI 客户端接入（MCP）
 
 仓库里的 `mcp/` 是一个 [MCP](https://modelcontextprotocol.io) 服务，把 PhotoLib 的能力
-（选题、需求、图库与上传、采用、工时、统计导出、站内信、通讯录、好图精选、文档中心、
+（选题、需求、图库与开放项目交图、采用、工时、统计导出、站内信、通讯录、好图精选、文档与文件库、
 成员招募、分享链接、系统管理）开放给支持 MCP 的 AI 客户端——Claude Desktop、Claude Code、
 Cursor 等。用 Python + FastMCP 写成，以 stdio 运行。完整说明见 [mcp/README.md](./mcp/README.md)。
 
@@ -614,15 +614,16 @@ Cursor 等。用 Python + FastMCP 写成，以 stdio 运行。完整说明见 [m
    并把末尾那几条针对当前配置的提示读给我听。
 4. 重启宿主让它加载这个服务，然后调用 photolib_login 工具，
    把浏览器链接和配对码给我——我会在浏览器里自己批准。
+5. 我确认已批准后，请调用 photolib_login_status 完成登录，核对返回的账号。
 ```
 
 第 4 步是这套接入唯一需要你动手的地方：AI 拿不到你的密码，也不能替你批准。
 
 ### 登录方式
 
-配置里没有账号密码这一项。首次使用时 AI 调用 `photolib_login`，你会拿到一条站内链接和
-一串配对码；在浏览器里用平时那个已登录的会话打开链接，核对客户端与设备信息，**手动输入**
-配对码后批准，客户端才会拿到令牌（存在本机 `~/.photolib-mcp/credentials.json`，权限 0600）。
+首次使用时，AI 调用 `photolib_login` 获取站内链接和配对码。用浏览器打开链接，核对客户端与
+设备信息，**手动输入配对码并批准**。随后让 AI 在同一服务进程中调用 `photolib_login_status`
+换取令牌，返回 `LOGGED_IN` 即登录成功。凭据保存在本机 `~/.photolib-mcp/credentials.json`。
 
 配对码必须手敲，这一步不能省：只凭链接就能批准的话，别人把他自己的配对链接发给你、你顺手
 一点，他就拿到了一个以你的身份说话的令牌。配对码只出现在发起配对的那个终端上，后端也只存
@@ -632,10 +633,16 @@ Cursor 等。用 Python + FastMCP 写成，以 stdio 运行。完整说明见 [m
 **MCP 不是一个新的权限边界**，AI 做不到你本人在网页上做不到的事；批准动作本身会进审计日志。
 要收回授权，调用 `photolib_logout`、跑 `photolib-mcp logout`，或者直接改密码。
 
+### MCP 更新提醒
+
+从 0.2.0 起，启动服务和运行 `photolib-mcp doctor` 时会检查 MCP 新版本。可用
+`photolib-mcp check-update` 立即查询，或通过只读工具 `photolib_check_update` 查看更新方法。
+需要离线使用时设置 `PHOTOLIB_MCP_CHECK_UPDATES=false`。详见[版本检查与升级](./mcp/README.md#版本检查与升级)。
+
 ### 收窄开放范围
 
-默认注册 196 个工具（122 个写、74 个读），会占掉宿主不少上下文，有些宿主还有工具数量上限。
-两个环境变量可以收窄，都写在宿主配置的 `env` 里，**改完要重启宿主**：
+0.2.0 默认注册 16 组共 259 个工具（150 个写、109 个读）。如果宿主限制工具数量，可以在
+宿主配置的 `env` 里设置以下环境变量，**改完要重启宿主**。
 
 ```bash
 # 只开这次用得上的分组（不写 = 全开；分组名写错服务会直接启动失败并列出可选值）
@@ -644,20 +651,14 @@ PHOTOLIB_MCP_TOOLSETS=auth,projects,requests,photos,worklogs,directory
 PHOTOLIB_MCP_READ_ONLY=true
 ```
 
-三件事值得先知道：
+- 本人向开放项目交图和申报工时可只开 `auth,open_uploads`。代成员交图或填报工时要查通讯录
+  成员 ID 时，加上 `directory`。
+- 只读模式不注册登录、导出和下载工具。先用相同站点配置在终端运行 `photolib-mcp login`。
+  如需统计导出，可以保留写操作并只开 `auth,statistics,directory`。
+- 账号权限由后端判定。`misc` 中的 `photolib_api_request` 能直接调用 `/api/v1` 下的接口。
 
-- **这两个开关不是权限边界。** 权限永远由后端按账号判定，关掉 `admin` 分组不会让你不再是
-  管理员。要限制一个人能做什么，去改他的权限组。
-- **只读模式会把登录和导出一起关掉**——`photolib_login` 和各类导出/下载在后端都是 POST。
-  只读下要先在终端跑 `photolib-mcp login`；想"只查数据但还能导表"，应该用分组收窄而不是只读。
-- **开着 `misc` 时分组收窄只省上下文**，因为 `photolib_api_request` 能直接打任意 `/api/v1` 接口。
-
-`photolib-mcp doctor` 的输出末尾会按当前这套配置把上面这些后果再说一遍（少了哪个依赖分组、
-只读下少了什么、要不要把 `admin` 关回去），不用先翻文档。每个分组的工具数、硬依赖（比如传图和
-填工时都要配 `directory`）、按场景抄的配方，以及什么时候该把某个分组关回去、什么时候该直接
-`photolib-mcp logout`，见
-[mcp/README.md 的"收窄工具链"](./mcp/README.md#收窄工具链开哪些改哪个变量什么时候关)。
-开哪些、什么时候关，由使用这台机器的人自己决定——服务不会替你收窄，也不会在后台改你的配置。
+运行 `photolib-mcp doctor` 可核对当前分组、工具数及登录状态。更多用法见
+[0.2.0 常用流程](./mcp/README.md#020-常用流程)和[分组配方](./mcp/README.md#几套现成配方)。
 
 ## 旧系统数据迁移
 

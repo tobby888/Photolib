@@ -77,6 +77,8 @@ class PhotoLibSession:
     def require_credentials(self) -> StoredCredentials:
         credentials = self.credentials()
         if credentials is None:
+            if self.settings.read_only or "auth" not in self.settings.toolsets:
+                raise NotAuthenticatedError("当前配置未启用登录工具，请先在终端运行 photolib-mcp login，再重启服务。")
             raise NotAuthenticatedError()
         return credentials
 
@@ -94,12 +96,13 @@ class PhotoLibSession:
         headers: Mapping[str, str] | None = None,
         file_path: str | None = None,
         file_field: str = "file",
+        form_data: Mapping[str, Any] | None = None,
     ) -> Any:
         """调一个 `/api/v1` 接口，返回信封里的 `data`。"""
         response = await self.raw_request(
             method, path, params=params, json_body=json_body,
             authenticated=authenticated, timeout=timeout, headers=headers,
-            file_path=file_path, file_field=file_field,
+            file_path=file_path, file_field=file_field, form_data=form_data,
         )
         return _unwrap(response)
 
@@ -116,19 +119,20 @@ class PhotoLibSession:
         headers: Mapping[str, str] | None = None,
         file_path: str | None = None,
         file_field: str = "file",
+        form_data: Mapping[str, Any] | None = None,
     ) -> httpx.Response:
         """同上，但把原始应答给出来。下载 CSV/ZIP/图片这类二进制响应要用它。
 
         `file_path` 给了就发 multipart（品牌图标、备份文件这类直接 POST 给后端的上传）。
         文件每次重试都要重新打开——httpx 不会替你把已经读完的流倒回去。
         """
-        client = await self.client()
         url = self._settings.url(path)
         sent: dict[str, str] = dict(headers or {})
         if accept:
             sent["Accept"] = accept
         if authenticated:
             sent["Authorization"] = f"Bearer {self.require_credentials().access_token}"
+        client = await self.client()
 
         async def send() -> httpx.Response:
             if file_path is None:
@@ -142,7 +146,7 @@ class PhotoLibSession:
             with target.open("rb") as stream:
                 return await client.request(
                     method, url, params=_clean_params(params),
-                    files={file_field: (target.name, stream)},
+                    data=_clean_params(form_data), files={file_field: (target.name, stream)},
                     headers=sent, timeout=timeout or self._settings.transfer_timeout,
                 )
 

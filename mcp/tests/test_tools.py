@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -42,6 +43,30 @@ def _payload(result) -> object:
         data = result.structured_content
         return data.get("result", data) if isinstance(data, dict) else data
     return json.loads(result.content[0].text)
+
+
+async def test_audit_export_matches_list_filters(settings: Settings, tmp_path: Path) -> None:
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/export"):
+            return httpx.Response(200, content=b"csv")
+        return httpx.Response(200, json={"data": {"items": []}})
+
+    server = _server(replace(settings, toolsets=("admin",)), handler)
+    path = tmp_path / "audit.csv"
+    filters = {"action": "PUT", "action_name": "修改账号信息", "ip_address": "192.0.2.1",
+               "success": False, "date_to": "2026-09-01"}
+    await server.call_tool("photolib_audit_logs_list", filters)
+    await server.call_tool("photolib_audit_logs_export", {**filters, "target_path": str(path)})
+    await server.photolib_session.aclose()
+    assert [req.url.path for req in seen] == ["/api/v1/audit-logs", "/api/v1/audit-logs/export"]
+    params = dict(seen[1].url.params)
+    assert params == {"action": "PUT", "actionName": "修改账号信息", "ipAddress": "192.0.2.1",
+                      "success": "false", "to": "2026-09-01"}
+    assert dict(seen[0].url.params) == {**params, "page": "1", "pageSize": "20"}
+    assert path.read_bytes() == b"csv"
 
 
 def test_content_type_comes_from_the_bytes_not_the_extension(tmp_path: Path) -> None:

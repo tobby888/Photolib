@@ -63,7 +63,7 @@ def register(registry: ToolRegistry) -> None:
     @registry.tool("selection_apply_edit", write=True, tags=("misc", "projects"))
     async def selection_apply_edit(project_id: int, photo_id: int,
                                    file_path: str) -> dict[str, Any]:
-        """在活动选题的选片台里，用一张本地图片替换某张照片的成品图（裁剪/调色后回传）。
+        """在活动或创作选题的选片台里，用一张本地图片替换某张照片的成品图（裁剪/调色后回传）。
 
         原图不会被动，替换的是成品图。只有该选题的选片人能做。
         """

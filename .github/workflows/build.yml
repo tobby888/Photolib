@@ -7,6 +7,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      mcp_only:
+        description: 仅运行 MCP 服务检查，跳过前端、打包和部署
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -34,6 +39,7 @@ env:
 jobs:
   frontend:
     name: 前端检查
+    if: github.event_name != 'workflow_dispatch' || !inputs.mcp_only
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -81,6 +87,7 @@ jobs:
 
   package:
     name: 打包 JAR
+    if: github.event_name != 'workflow_dispatch' || !inputs.mcp_only
     runs-on: ubuntu-latest
     # 原生组件要现编译 libjpeg-turbo + zig 包装层（Windows/Linux 两个目标），
     # 再加上前端构建、后端测试和对 JAR 的行为测试，冷缓存时耗时较长。
@@ -221,6 +228,7 @@ jobs:
 
   package-native:
     name: 构建原生二进制
+    if: github.event_name != 'workflow_dispatch' || !inputs.mcp_only
     runs-on: ubuntu-latest
     # GraalVM Native Image 需先完成前端构建与原生图片库编译，再执行 AOT 与静态编译，最后跑行为测试。
     timeout-minutes: 75

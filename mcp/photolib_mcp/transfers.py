@@ -18,9 +18,14 @@ import httpx
 from .errors import PhotoLibError
 from .session import PhotoLibSession
 
-#: 后端接受的图片类型（见 /metadata/options 的 allowedImageTypes）。
+# 招募和选片改图仍只收 JPEG / PNG。图库（含分享和开放项目）额外接受 GIF 和相机 RAW。
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png"}
-#: 单张图片的上限，和后端 singleImageMaxBytes 一致。
+GALLERY_IMAGE_TYPES = ALLOWED_IMAGE_TYPES | {"image/gif", "image/x-camera-raw"}
+RAW_EXTENSIONS = {
+    "arw", "sr2", "srf", "cr2", "cr3", "crw", "nef", "nrw", "dng", "raf", "orf", "rw2",
+    "pef", "raw", "rwl", "srw", "3fr", "fff", "iiq", "mos", "mef", "dcr", "kdc", "erf", "mrw", "x3f",
+}
+# 后端允许管理员设置更低的单张上限，实际限额见 /metadata/options。
 SINGLE_IMAGE_MAX_BYTES = 104_857_600
 
 
@@ -33,7 +38,15 @@ class LocalFile:
     content_type: str
 
 
-def inspect_batch(file_paths: list[str], *, require_image: bool = True) -> list[LocalFile]:
+def item_tags_payload(item_tags: dict[int, list[str]] | None) -> list[dict[str, object]] | None:
+    """批次内按条目 ID 覆盖标签，空列表表示把该条目的标签清空。"""
+    if item_tags is None:
+        return None
+    return [{"itemId": item_id, "tags": tags} for item_id, tags in item_tags.items()]
+
+
+def inspect_batch(file_paths: list[str], *, require_image: bool = True,
+                  gallery: bool = False) -> list[LocalFile]:
     """一批文件，附带批量上传独有的那条检查：文件名不能重复。
 
     批次票据是按文件名回来的（后端不认本地路径），两个同名文件——放在不同目录里的
@@ -41,7 +54,7 @@ def inspect_batch(file_paths: list[str], *, require_image: bool = True) -> list[
     传了两次、另一张的位置空着，而且**不会报错**。这条检查要在签票据之前做完：等对象
     传上去再发现，库里已经建了记录。
     """
-    files = [inspect_file(path, require_image=require_image) for path in file_paths]
+    files = [inspect_file(path, require_image=require_image, gallery=gallery) for path in file_paths]
     seen: dict[str, str] = {}
     for local in files:
         if local.name in seen:
@@ -54,7 +67,7 @@ def inspect_batch(file_paths: list[str], *, require_image: bool = True) -> list[
     return files
 
 
-def inspect_file(file_path: str, *, require_image: bool = True) -> LocalFile:
+def inspect_file(file_path: str, *, require_image: bool = True, gallery: bool = False) -> LocalFile:
     path = Path(file_path).expanduser()
     if not path.is_file():
         raise PhotoLibError(f"找不到文件：{path}", code="FILE_NOT_FOUND")
@@ -64,9 +77,10 @@ def inspect_file(file_path: str, *, require_image: bool = True) -> LocalFile:
 
     content_type = _content_type(path)
     if require_image:
-        if content_type not in ALLOWED_IMAGE_TYPES:
+        if content_type not in (GALLERY_IMAGE_TYPES if gallery else ALLOWED_IMAGE_TYPES):
+            supported = "JPEG、PNG、GIF 和 RAW" if gallery else "JPEG 和 PNG"
             raise PhotoLibError(
-                f"只接受 JPEG 和 PNG，这个文件看起来是 {content_type}：{path.name}",
+                f"只接受 {supported}，这个文件看起来是 {content_type}：{path.name}",
                 code="UNSUPPORTED_FILE_TYPE",
             )
         if size > SINGLE_IMAGE_MAX_BYTES:
@@ -77,6 +91,17 @@ def inspect_file(file_path: str, *, require_image: bool = True) -> LocalFile:
             )
     return LocalFile(path=path, name=path.name, size=size,
                      sha256=_sha256(path), content_type=content_type)
+
+
+def inspect_zip(archive_path: str) -> LocalFile:
+    """三个交图入口都要求 ZIP 扩展名和文件头一致。解包后由服务端逐张计算摘要。"""
+    path = Path(archive_path).expanduser()
+    if not path.is_file():
+        raise PhotoLibError(f"找不到文件：{path}", code="FILE_NOT_FOUND")
+    if path.suffix.lower() != ".zip" or _content_type(path) != "application/zip":
+        raise PhotoLibError(f"这不是一个 ZIP 文件：{path.name}", code="UNSUPPORTED_FILE_TYPE")
+    return LocalFile(path=path, name=path.name, size=path.stat().st_size,
+                     sha256="", content_type="application/zip")
 
 
 async def put_to_presigned_url(session: PhotoLibSession, upload_url: str, local: LocalFile,
@@ -163,12 +188,25 @@ def _content_type(path: Path) -> str:
     错误会推迟到直传之后才爆出来，那时票据已经签过、记录已经建了。
     """
     with path.open("rb") as stream:
-        header = stream.read(12)
+        header = stream.read(16)
     if header.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
     if header.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
+    if header.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
     if header[:4] == b"PK\x03\x04":
         return "application/zip"
+    # TIFF 容器不一定是 RAW。与后端 ImageSignature 一样先校验文件头，最终由 LibRaw 解码。
+    if path.suffix[1:].lower() in RAW_EXTENSIONS and len(header) == 16 and (
+        header.startswith((
+            b"II*\0", b"MM\0*", b"IIRO", b"IIRS", b"MMOR", b"IIU\0", b"II\x1a\0\0\0HEAPCCDR",
+            b"FUJIFILMCCD-RAW ", b"FOVb", b"\0MRM", b"IIII", b"MMMM",
+        )) or header[4:12] == b"ftypcrx "
+    ):
+        return "image/x-camera-raw"
     guessed, _ = mimetypes.guess_type(path.name)
+    # 无魔数的伪装图片或压缩包不能凭扩展名通过签票前的校验。
+    if guessed in GALLERY_IMAGE_TYPES or guessed == "application/zip":
+        return "application/octet-stream"
     return guessed or "application/octet-stream"

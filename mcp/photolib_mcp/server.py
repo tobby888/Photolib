@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import sys
 from typing import Callable
 
 from fastmcp import FastMCP
@@ -9,9 +11,10 @@ from fastmcp import FastMCP
 from .config import Settings, load_settings
 from .session import PhotoLibSession
 from .toolkit import ToolRegistry
+from .updates import UpdateCheck, __version__, check_update
 from .tools import (
     admin, adoptions, auth, directory, docs, featured, misc, notifications,
-    photo_requests, photos, projects, recruitment, shares, statistics, worklogs,
+    open_uploads, photo_requests, photos, projects, recruitment, shares, statistics, worklogs,
 )
 
 #: 分组名 → 注册函数。键必须和 `config.ALL_TOOLSETS` 一致，
@@ -21,6 +24,7 @@ TOOLSETS: dict[str, Callable[[ToolRegistry], None]] = {
     "projects": projects.register,
     "requests": photo_requests.register,
     "photos": photos.register,
+    "open_uploads": open_uploads.register,
     "adoptions": adoptions.register,
     "worklogs": worklogs.register,
     "statistics": statistics.register,
@@ -40,9 +44,9 @@ PhotoLib 摄影工作台的 MCP 服务：选题、图片需求、图库、采用
 
 几条贯穿全部工具的约定：
 
-1. 先登录。没有凭据时任何工具都会提示调用 `photolib_login`；它会给出一条浏览器
-   链接和一串配对码，**配对码必须由用户本人在浏览器里手敲**，不要替他绕过，
-   也不要把链接转给别人。
+1. 需要登录时调用 `photolib_login`，把链接和配对码交给用户。必须由用户本人在
+   浏览器里输入配对码，批准后调用 `photolib_login_status`。没有登录工具时请用户
+   在终端运行 `photolib-mcp login`。访客分享用单独的分享会话。
 2. 权限在后端。看不到或做不了某件事，就是这个账号没有那项权限，
    不要换个工具绕。用 `photolib_whoami` 看当前身份和权限。
 3. 改之前先读。带 `version` 参数的接口是乐观锁：先读一遍拿到当前 version 再改；
@@ -52,14 +56,20 @@ PhotoLib 摄影工作台的 MCP 服务：选题、图片需求、图库、采用
 5. 影响面大的操作要先确认。批量删除、选片收尾清理、重置密码、改权限组、
    群发站内信、建分享链接、数据库回滚——执行前把影响范围复述给用户并等他确认。
 6. 时间用 Asia/Shanghai 的本地时间：日期是 `YYYY-MM-DD`，时刻是 `2026-09-01T14:30:00`。
-7. 拍摄者和工时成员只能来自通讯录，用 `photolib_directory_members_list` 取 id。
+7. 代成员交图或填工时，先用 `photolib_directory_members_list` 取成员 id。
+   开放项目用 `photolib_open_uploads_projects` 查选题，交图和申报工时按本人身份处理。
+   公共照片不署个人姓名、不计被引，也不能用来申报工时。
 """
 
 
-def build_server(settings: Settings | None = None) -> FastMCP:
+def build_server(settings: Settings | None = None, *, update: UpdateCheck | None = None) -> FastMCP:
     settings = settings or load_settings()
     session = PhotoLibSession(settings)
-    mcp = FastMCP(name="photolib", instructions=INSTRUCTIONS)
+    instructions = INSTRUCTIONS
+    if update and update.status == "AVAILABLE":
+        instructions += ("\n请在本次会话首次使用 PhotoLib 时简短提醒用户一次，"
+                         "未经用户同意不要安装更新。\n" + update.message())
+    mcp = FastMCP(name="photolib", version=__version__, instructions=instructions)
     registry = ToolRegistry(mcp, session, read_only=settings.read_only)
 
     for name in settings.toolsets:
@@ -71,5 +81,10 @@ def build_server(settings: Settings | None = None) -> FastMCP:
     return mcp
 
 
-def main() -> None:
-    build_server().run()
+def main(settings: Settings | None = None) -> None:
+    settings = settings or load_settings()
+    update = asyncio.run(check_update(settings))
+    if update.status == "AVAILABLE":
+        # stdout 是 MCP 协议流。宿主不展示日志时，初始化指引里也有同一条提醒。
+        print(update.message(), file=sys.stderr)
+    build_server(settings, update=update).run()
