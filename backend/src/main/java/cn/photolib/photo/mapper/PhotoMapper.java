@@ -2,6 +2,8 @@ package cn.photolib.photo.mapper;
 
 import cn.photolib.photo.model.PhotoEntity;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import org.apache.ibatis.annotations.Delete;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -11,6 +13,15 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 public interface PhotoMapper extends BaseMapper<PhotoEntity> {
+    @Insert("INSERT INTO photo_ftp_queue (photo_id) VALUES (#{id})")
+    int enqueueFtpPhoto(@Param("id") Long id);
+
+    @Select("SELECT photo_id FROM photo_ftp_queue ORDER BY photo_id LIMIT 1")
+    Long nextFtpPhoto();
+
+    @Delete("DELETE FROM photo_ftp_queue WHERE photo_id = #{id}")
+    int claimFtpPhoto(@Param("id") Long id);
+
     // 该列不映射到 PhotoEntity，图库列表不会为每一行读取 JSON。
     @Select("SELECT technical_json FROM photo WHERE id=#{id} AND deleted=0 AND object_key=#{key}")
     String technicalJson(@Param("id") long id, @Param("key") String key);

@@ -14,7 +14,7 @@ class ZipUploadDispatcherTests {
     @Test
     void coalescesBurstsAndDoesNotLoseASignalRacingTheLastEmptyQuery() {
         List<CompletableFuture<Boolean>> submitted = new ArrayList<>();
-        var worker = new ZipUploadDispatcher.Worker("测试", () -> {
+        var worker = new UploadQueueWorker("测试", () -> {
             var job = new CompletableFuture<Boolean>();
             submitted.add(job);
             return job;
@@ -34,7 +34,7 @@ class ZipUploadDispatcherTests {
     @Test
     void bothKindsOfRejectionLeaveTheWorkerReadyForTheNextWakeupWithoutSpinning() {
         var attempts = new AtomicInteger();
-        var worker = new ZipUploadDispatcher.Worker("测试", () -> switch (attempts.incrementAndGet()) {
+        var worker = new UploadQueueWorker("测试", () -> switch (attempts.incrementAndGet()) {
             case 1 -> throw new RejectedExecutionException("full");
             case 2 -> CompletableFuture.failedFuture(new RejectedExecutionException("full"));
             default -> CompletableFuture.completedFuture(false);

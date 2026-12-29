@@ -399,7 +399,15 @@ public class OpenProjectUploadService {
         if (updated != 1) {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "这张图片已经提交过了");
         }
-        events.publishEvent(new PhotoProcessingService.PhotoProcessRequested(photo.getId()));
+        if (photo.hasCameraSource()) {
+            // 与 PROCESSING 同事务提交。通知只负责唤醒，主站重启后仍能按编号从对象存储拉取原件。
+            if (photoMapper.enqueueFtpPhoto(photoId) != 1) {
+                throw new IllegalStateException("相机照片入队失败");
+            }
+            events.publishEvent(new PhotoProcessingService.FtpPhotosReady());
+        } else {
+            events.publishEvent(new PhotoProcessingService.PhotoProcessRequested(photoId));
+        }
         return new UploadedPhoto(photo.getId(), photo.getTitle(), PhotoStatus.PROCESSING, null);
     }
 

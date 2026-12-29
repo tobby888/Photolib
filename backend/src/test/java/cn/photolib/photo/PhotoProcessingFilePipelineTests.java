@@ -5,10 +5,12 @@ import cn.photolib.common.upload.UnprocessableImageException;
 import cn.photolib.photo.batch.PhotoUploadBatchMapper;
 import cn.photolib.photo.batch.PhotoUploadItemMapper;
 import cn.photolib.photo.mapper.PhotoMapper;
+import cn.photolib.photo.model.PhotoStatus;
 import cn.photolib.storage.ObjectStorageService;
 import cn.photolib.storage.StorageProperties;
 import cn.photolib.user.mapper.UserMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -27,6 +29,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -85,6 +88,65 @@ class PhotoProcessingFilePipelineTests {
     @Autowired
     @Qualifier("photoProcessingExecutor")
     private ThreadPoolTaskExecutor processingExecutor;
+
+    @Test
+    @Transactional
+    void ftpBurstWaitsInTheDatabaseUntilTheWorkerCanPullTheOriginal(@TempDir Path directory) throws Exception {
+        String key = "temporary/photos/ftp/file-pipeline.jpg";
+        Path source = directory.resolve("camera.jpg");
+        writeJpeg(source);
+        long size = Files.size(source);
+        insertPhoto(key, size, PhotoProcessingService.sha256(source));
+        try {
+            try (InputStream input = Files.newInputStream(source)) {
+                storage.put(key, input, size, "image/jpeg");
+            }
+            Files.delete(source);
+            assertThat(photoMapper.enqueueFtpPhoto(PHOTO_ID)).isOne();
+
+            // 在测试事务里手动推进执行器，避免后台线程读不到未提交的待办。
+            var queue = new PrioritizedTaskQueue(2);
+            var executor = mock(ThreadPoolTaskExecutor.class);
+            doThrow(new RejectedExecutionException("full")).doAnswer(call -> {
+                queue.add(call.getArgument(0));
+                return null;
+            }).when(executor).execute(any(Runnable.class));
+            var tasks = new NativeImageTaskPool(executor, compressor);
+            var dispatcher = new FtpUploadDispatcher(tasks, processing);
+            var ready = new PhotoProcessingService.FtpPhotosReady();
+            dispatcher.photosReady(ready);
+            assertThat(queue).isEmpty();
+            assertThat(photoMapper.nextFtpPhoto()).isEqualTo(PHOTO_ID);
+
+            // 重启后没有新的上传事件也会继续。高峰期只向图片池排一个批量任务。
+            dispatcher = new FtpUploadDispatcher(tasks, processing);
+            dispatcher.resume();
+            assertThat(queue).hasSize(1);
+            for (int i = 0; i < 10_000; i++) dispatcher.photosReady(ready);
+            assertThat(queue).hasSize(1);
+            assertThat(photoMapper.nextFtpPhoto()).isEqualTo(PHOTO_ID);
+            assertThat(processing.isInFlight(PHOTO_ID)).isFalse();
+            var interactive = new PrioritizedTaskQueue.Task(ProcessingPriority.INTERACTIVE, () -> {});
+            queue.add(interactive);
+            assertThat(queue.remove()).isSameAs(interactive);
+
+            queue.remove().run();
+            assertThat(photoMapper.nextFtpPhoto()).isNull();
+            assertThat(photoMapper.selectById(PHOTO_ID).getStatus()).isEqualTo(PhotoStatus.AVAILABLE);
+            assertThat(processing.isInFlight(PHOTO_ID)).isFalse();
+            assertJpeg(PHOTO_KEY);
+            assertWebp(THUMBNAIL_KEY);
+            assertThat(storage.stat(key).size()).isEqualTo(size);
+            // 每处理一张重新排队。没有待办后停止，不能空转。
+            assertThat(queue).hasSize(1);
+            queue.remove().run();
+            assertThat(queue).isEmpty();
+        } finally {
+            deleteObject(THUMBNAIL_KEY);
+            deleteObject(PHOTO_KEY);
+            deleteObject(key);
+        }
+    }
 
     @Test
     void processesZipLocalFileUploadsAllObjectsAndDeletesAuxiliaryFiles() throws Exception {

@@ -6,6 +6,7 @@ import cn.photolib.common.error.BusinessException;
 import cn.photolib.common.error.ErrorCode;
 import cn.photolib.permission.DataScope;
 import cn.photolib.permission.PermissionCode;
+import cn.photolib.photo.PhotoProcessingService;
 import cn.photolib.photo.PublicPhoto;
 import cn.photolib.photo.batch.BatchUploadService;
 import cn.photolib.photo.mapper.PhotoMapper;
@@ -27,6 +28,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.ByteArrayInputStream;
@@ -52,6 +55,7 @@ import static org.mockito.Mockito.when;
  */
 @SpringBootTest
 @Transactional
+@RecordApplicationEvents
 class OpenProjectUploadTests {
     private static final long MINISTER_ID = 9_701L;
     private static final long MEMBER_ID = 9_702L;
@@ -67,6 +71,7 @@ class OpenProjectUploadTests {
     @Autowired private ObjectStorageService storage;
     @Autowired private PhotoMapper photoMapper;
     @Autowired private JdbcClient jdbc;
+    @Autowired private ApplicationEvents events;
     @MockitoBean private IdpStudentIdDirectory studentIds;
 
     private AuthenticatedUser minister;
@@ -146,6 +151,16 @@ class OpenProjectUploadTests {
     private static void assertCode(Throwable thrown, ErrorCode code) {
         assertThat(thrown).isInstanceOf(BusinessException.class);
         assertThat(((BusinessException) thrown).getCode()).isEqualTo(code);
+    }
+
+    @Test
+    void ordinaryWebUploadKeepsItsInteractiveProcessingPath() {
+        Long id = handIn(member, "a", List.of());
+        assertThat(events.stream(PhotoProcessingService.PhotoProcessRequested.class))
+                .containsExactly(new PhotoProcessingService.PhotoProcessRequested(id));
+        assertThat(events.stream(PhotoProcessingService.FtpPhotosReady.class)).isEmpty();
+        assertThat(jdbc.sql("SELECT COUNT(*) FROM photo_ftp_queue WHERE photo_id=:id")
+                .param("id", id).query(Integer.class).single()).isZero();
     }
 
     // ------------------------------------------------------------------ 权限
