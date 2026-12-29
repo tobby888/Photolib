@@ -60,6 +60,11 @@ def test_missing_auth_points_at_terminal_login(settings: Settings) -> None:
     assert "photolib-mcp login" in text
 
 
+def test_open_uploads_and_read_only_need_no_directory() -> None:
+    assert "没开 directory" not in notes_for(Settings(toolsets=("auth", "open_uploads")))
+    assert "没开 directory" not in notes_for(Settings(toolsets=("auth", "photos"), read_only=True))
+
+
 def test_misc_is_flagged_as_not_a_boundary(settings: Settings) -> None:
     """开着通用出口时，收窄分组只是省上下文——这一点不说清楚会被当成权限收窄。"""
     text = notes_for(Settings(**{**settings.__dict__, "toolsets": ("auth", "misc")}))

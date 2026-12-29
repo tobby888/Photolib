@@ -19,8 +19,7 @@ from .config import ALL_TOOLSETS, Settings
 #: 日常最常用的一套，够走完"选题 → 需求 → 传图 → 工时"。提示里拿它当例子。
 EVERYDAY_TOOLSETS = "auth,projects,requests,photos,worklogs,directory"
 
-#: 只读模式下一起消失的那批"其实是查数据"的工具：它们在后端都是 POST 建任务，
-#: 按"会不会改数据"划线时会被一起划走。这是只读模式最容易踩的一脚。
+#: 登录、创建导出任务和向本机写入文件的工具在只读模式下也不注册。
 READ_ONLY_CASUALTIES = (
     "photolib_login", "photolib_statistics_export", "photolib_worklogs_export",
     "photolib_export_job_download", "photolib_audit_logs_export",
@@ -36,9 +35,9 @@ def configuration_notes(settings: Settings, *, has_credentials: bool = False) ->
 
     if settings.read_only:
         notes.append(
-            "只读模式：写工具不注册。注意它按\"会不会改数据\"划线，"
-            f"{'、'.join(READ_ONLY_CASUALTIES[:4])} 等导出下载（后端都是 POST 建任务）"
-            "和登录工具一起没了——要先在终端跑 `photolib-mcp login` 登录好，再让宿主起服务。"
+            "只读模式下不注册登录、导出和下载工具，包括"
+            f"{'、'.join(READ_ONLY_CASUALTIES[:4])}。"
+            "先在终端跑 `photolib-mcp login` 登录好，再让宿主起服务。"
         )
         narrowed = len(enabled) < len(ALL_TOOLSETS)
         notes.append(
@@ -54,14 +53,15 @@ def configuration_notes(settings: Settings, *, has_credentials: bool = False) ->
         )
 
     missing_directory = [name for name in ("photos", "worklogs") if name in enabled]
-    if missing_directory and "directory" not in enabled:
+    if missing_directory and "directory" not in enabled and not settings.read_only:
         notes.append(
             f"开了 {'、'.join(missing_directory)} 却没开 directory："
-            "上传要 photographer_contact_id、工时要 member_contact_id，两个都只能从通讯录查，"
-            "缺了这组这两件事做不完。把 directory 加进 PHOTOLIB_MCP_TOOLSETS。"
+            "代成员交图要 photographer_contact_id、填报工时要 member_contact_id。"
+            "需要查成员 id 时把 directory 加进 PHOTOLIB_MCP_TOOLSETS。"
+            "公共照片或通过 open_uploads 本人交图不需要通讯录。"
         )
 
-    if "projects" in enabled and "photos" not in enabled:
+    if "projects" in enabled and "photos" not in enabled and not settings.read_only:
         notes.append(
             "开了 projects 没开 photos：往相册里加图（photolib_projects_add_photos）需要先在图库里"
             "找到图片 id，这一步会卡住。"

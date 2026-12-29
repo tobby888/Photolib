@@ -24,6 +24,7 @@ ALL_TOOLSETS = (
     "projects",
     "requests",
     "photos",
+    "open_uploads",
     "adoptions",
     "worklogs",
     "statistics",
@@ -77,6 +78,8 @@ class Settings:
     toolsets: tuple[str, ...] = ALL_TOOLSETS
     #: 只读模式。开启后所有写操作工具都不注册——想让 AI 只帮忙查数据时用。
     read_only: bool = False
+    #: 为 false 时，启动、自检和手动查询都不访问 GitHub。
+    check_updates: bool = True
 
     @property
     def api_base(self) -> str:
@@ -119,6 +122,7 @@ def load_settings() -> Settings:
         open_browser=_env_bool("PHOTOLIB_MCP_OPEN_BROWSER", True),
         toolsets=toolsets,
         read_only=_env_bool("PHOTOLIB_MCP_READ_ONLY", False),
+        check_updates=_env_bool("PHOTOLIB_MCP_CHECK_UPDATES", True),
     )
 
 

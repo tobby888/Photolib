@@ -60,10 +60,11 @@ def register(registry: ToolRegistry) -> None:
                            permission_group_id: int | None = None,
                            campus_ids: list[int] | None = None, phone: str | None = None,
                            email: str | None = None,
-                           wecom_userid: str | None = None) -> dict[str, Any]:
-        """修改账号（仅管理员）。全量覆盖，先 photolib_users_get 读一遍再改。"""
+                           wecom_userid: str | None = None,
+                           username: str | None = None) -> dict[str, Any]:
+        """修改本地账号（仅管理员）。省略 username 保留登录名，其他字段全量覆盖，先用 photolib_users_get 查询。"""
         return await session.request("PUT", f"/users/{user_id}", json_body=compact({
-            "displayName": display_name, "role": role, "campusId": campus_id,
+            "username": username, "displayName": display_name, "role": role, "campusId": campus_id,
             "permissionGroupId": permission_group_id, "campusIds": campus_ids,
             "phone": phone, "email": email, "wecomUserid": wecom_userid,
             "enabled": enabled, "version": version,
@@ -160,29 +161,38 @@ def register(registry: ToolRegistry) -> None:
 
     # ---- 审计与告警 -----------------------------------------------------
 
+    @registry.tool("audit_logs_catalog", tags=("admin",))
+    async def audit_logs_catalog() -> dict[str, Any]:
+        """查询审计日志的操作名和模块选项，用于列表和 CSV 导出的筛选。"""
+        return await session.request("GET", "/audit-logs/catalog")
+
     @registry.tool("audit_logs_list", tags=("admin",))
     async def audit_logs_list(page: int = 1, page_size: int = 20, operator_id: int | None = None,
                               action: str | None = None, resource_type: str | None = None,
                               keyword: str | None = None, date_from: str | None = None,
-                              date_to: str | None = None) -> dict[str, Any]:
+                              date_to: str | None = None, action_name: str | None = None,
+                              success: bool | None = None, ip_address: str | None = None) -> dict[str, Any]:
         """分页查询审计日志（仅管理员）。
 
-        只记写操作。`date_to` 那一天整天都包含在内。
+        action 是 HTTP 方法，action_name 是操作名，success=false 仅看失败。日期包含 date_to 全天。
         """
         return await session.request("GET", "/audit-logs", params=page_params(
             page, page_size, operatorId=operator_id, action=action,
-            resourceType=resource_type, keyword=keyword,
+            resourceType=resource_type, keyword=keyword, actionName=action_name,
+            success=success, ipAddress=ip_address,
             **{"from": date_from, "to": date_to}))
 
     @registry.tool("audit_logs_export", write=True, tags=("admin",))
     async def audit_logs_export(target_path: str, operator_id: int | None = None,
                                 action: str | None = None, resource_type: str | None = None,
                                 keyword: str | None = None, date_from: str | None = None,
-                                date_to: str | None = None) -> dict[str, Any]:
+                                date_to: str | None = None, action_name: str | None = None,
+                                success: bool | None = None, ip_address: str | None = None) -> dict[str, Any]:
         """把审计日志导成 CSV 存到本地（仅管理员，最多 10 万条）。"""
         response = await session.raw_request(
             "GET", "/audit-logs/export", accept="text/csv",
             params={"operatorId": operator_id, "action": action, "resourceType": resource_type,
+                    "actionName": action_name, "success": success, "ipAddress": ip_address,
                     "keyword": keyword, "from": date_from, "to": date_to},
             timeout=session.settings.transfer_timeout)
         return save_bytes(response.content, target_path, "audit-logs.csv")
@@ -197,6 +207,40 @@ def register(registry: ToolRegistry) -> None:
         """把一条告警标记为已处理（仅管理员）。"""
         await session.request("POST", f"/admin-alerts/{alert_id}/resolve")
         return {"status": "RESOLVED", "alertId": alert_id}
+
+    @registry.tool("admin_oss_alerts", tags=("admin",))
+    async def admin_oss_alerts() -> list[dict[str, Any]]:
+        """查看尚未解决的 OSS 访问凭据和转换告警（仅管理员）。"""
+        return await session.request("GET", "/admin-alerts/oss")
+
+    @registry.tool("oss_consistency_overview", tags=("admin",))
+    async def oss_consistency_overview() -> dict[str, Any]:
+        """查看 OSS 文件核对概况和当前进度，不会启动核对。"""
+        return await session.request("GET", "/oss-consistency")
+
+    @registry.tool("oss_consistency_records", tags=("admin",))
+    async def oss_consistency_records(
+        result: Literal["PROBLEM", "MISSING", "ERROR", "EXISTS", "ALL"] = "PROBLEM",
+        page: int = 1, page_size: int = 20,
+    ) -> dict[str, Any]:
+        """分页查看 OSS 文件核对记录。默认查看文件缺失和 HEAD 请求失败的记录。"""
+        return await session.request("GET", "/oss-consistency/records",
+                                     params=page_params(page, page_size, result=result))
+
+    @registry.tool("performance_live", tags=("admin",))
+    async def performance_live(window_seconds: int = 60) -> dict[str, Any]:
+        """查看最近 5 至 600 秒的实时性能数据（仅管理员）。"""
+        return await session.request("GET", "/performance/live", params={"windowSeconds": window_seconds})
+
+    @registry.tool("performance_weekly", tags=("admin",))
+    async def performance_weekly() -> dict[str, Any]:
+        """查看最近七天的性能统计（仅管理员）。"""
+        return await session.request("GET", "/performance/weekly")
+
+    @registry.tool("performance_snapshots", tags=("admin",))
+    async def performance_snapshots(page: int = 1, page_size: int = 20) -> dict[str, Any]:
+        """分页查看性能快照与导出状态（仅管理员）。"""
+        return await session.request("GET", "/performance/snapshots", params=page_params(page, page_size))
 
     # ---- 品牌 -----------------------------------------------------------
 

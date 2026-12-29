@@ -1,8 +1,6 @@
 """命令行入口。
 
-默认以 stdio 起 MCP 服务（宿主就是这么拉起它的）。另外两个子命令是给人用的：
-`login` 在装好之后先把浏览器登录走一遍，`doctor` 查配置和连通性——出问题时，
-在终端里看一行明确的报错，比在宿主的日志里翻要快得多。
+默认以 stdio 启动服务，另提供浏览器登录、注销、版本检查和自检命令。
 """
 
 from __future__ import annotations
@@ -15,30 +13,37 @@ from .advice import configuration_notes, render_notes
 from .config import ALL_TOOLSETS, Settings, load_settings
 from .device_login import await_approval, start_pairing
 from .errors import PhotoLibError
-from .server import build_server
+from .server import build_server, main as serve
 from .session import PhotoLibSession
+from .updates import __version__, check_update
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="photolib-mcp", description="PhotoLib 的 MCP 服务")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("serve", help="以 stdio 启动 MCP 服务（默认）")
     sub.add_parser("login", help="在浏览器里登录并把凭据保存到本机")
     sub.add_parser("logout", help="清掉本机保存的凭据")
     sub.add_parser("doctor", help="检查配置、连通性和登录状态")
+    sub.add_parser("check-update", help="跳过缓存检查 MCP 新版本并显示更新方法")
     args = parser.parse_args()
 
     # 先把配置读一遍：分组名写错时该看到一行人话，而不是一屏 traceback——
     # 宿主里这条错误只会以"photolib 起不来"的形式出现，人得能一眼看懂。
     try:
-        load_settings()
+        settings = load_settings()
     except ValueError as exc:
         print(f"配置有误：{exc}", file=sys.stderr)
         raise SystemExit(2) from None
 
     command = args.command or "serve"
     if command == "serve":
-        build_server().run()
+        serve(settings)
+    elif command == "check-update":
+        update = asyncio.run(check_update(settings, refresh=True))
+        print(update.message())
+        raise SystemExit(1 if update.status == "UNAVAILABLE" else 0)
     elif command == "login":
         raise SystemExit(asyncio.run(_login()))
     elif command == "logout":
@@ -111,6 +116,8 @@ async def _doctor() -> int:
     print(f"只读模式      : {'是' if settings.read_only else '否'}")
     print(f"已注册工具    : {len(tools)} 个"
           + (f"（另有 {skipped} 个写工具因只读模式未注册）" if skipped else ""))
+    update = await check_update(settings)
+    print(f"版本检查      : {update.message()}" + ("（24 小时内的缓存）" if update.cached else ""))
     try:
         health = await session.raw_request("GET", "/actuator/health", authenticated=False)
         print(f"后端连通性    : HTTP {health.status_code}")

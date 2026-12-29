@@ -1,7 +1,7 @@
 """通讯录与校区。
 
-拍摄者和工时成员都只能从通讯录里选：上传图片要 `photographer_contact_id`，
-填工时要 `member_contact_id`，两者都是这里的成员 id，不能凭姓名硬填。
+代成员交图的 `photographer_contact_id` 和填报工时的 `member_contact_id` 均取自通讯录。
+开放项目按登录身份交图或申报工时，无需查询成员。
 """
 
 from __future__ import annotations

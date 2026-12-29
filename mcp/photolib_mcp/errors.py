@@ -33,7 +33,7 @@ class NotAuthenticatedError(PhotoLibError):
     def __init__(self, message: str = "") -> None:
         super().__init__(
             message or "尚未登录 PhotoLib。请调用 photolib_login 工具，"
-                       "它会给出一条浏览器链接和一串配对码，由本人在浏览器里批准后即可继续。",
+                       "由本人在浏览器里输入配对码并批准，再调用 photolib_login_status 完成登录。",
             code="NOT_AUTHENTICATED",
             status=401,
         )

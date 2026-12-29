@@ -6,6 +6,6 @@
 
 from .config import Settings, load_settings
 from .server import build_server
+from .updates import __version__
 
 __all__ = ["Settings", "build_server", "load_settings", "__version__"]
-__version__ = "0.1.0"

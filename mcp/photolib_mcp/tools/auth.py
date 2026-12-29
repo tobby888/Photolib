@@ -4,20 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..device_login import await_approval, start_pairing
+from ..device_login import PairingHandle, await_approval, start_pairing
 from ..errors import PhotoLibError
 from ..toolkit import ToolRegistry
-
-#: 单次 `photolib_login` 最多在等待批准上花的时间。配对本身有 10 分钟有效期，
-#: 但一个工具调用不该占住宿主那么久——超时就把链接和配对码交回去，让人批准完
-#: 再调 `photolib_login_status`，配对不会因为这次超时而失效。
-LOGIN_WAIT_SECONDS = 100.0
+from ..updates import check_update
 
 
 def register(registry: ToolRegistry) -> None:
     session = registry.session
-    #: 上一次发起但还没等到批准的配对。超时之后用它继续等，不必重发。
-    pending: dict[str, Any] = {}
+    pending: PairingHandle | None = None
 
     @registry.tool("login", write=True, tags=("auth",))
     async def login() -> dict[str, Any]:
@@ -28,8 +23,9 @@ def register(registry: ToolRegistry) -> None:
         配对码必须由用户本人输入——这是防止别人拿走他身份的那道关卡，不要替他绕过，
         也不要把链接转发给第三方。
 
-        登录成功后凭据保存在本机，后续工具调用无需再次登录；令牌到期会自动续期。
+        批准后调用 photolib_login_status 完成登录，凭据保存在本机，令牌到期自动续期。
         """
+        nonlocal pending
         if session.credentials() is not None:
             who = await _safe_me(registry)
             if who is not None:
@@ -39,56 +35,43 @@ def register(registry: ToolRegistry) -> None:
                     "hint": "本机已有可用的登录凭据。要换个账号请先调用 photolib_logout。",
                 }
 
-        pairing = await start_pairing(session)
-        pending["pairing"] = pairing
-        try:
-            result = await await_approval(session, pairing, timeout=LOGIN_WAIT_SECONDS)
-        except PhotoLibError as exc:
-            if exc.code != "PAIRING_TIMEOUT":
-                raise
-            return {
-                "status": "WAITING_FOR_APPROVAL",
-                "verificationUrl": pairing.verification_url,
-                "userCode": pairing.user_code,
-                "browserOpened": pairing.browser_opened,
-                "expiresInSeconds": pairing.expires_in,
-                "hint": "请让用户在浏览器里打开上面的链接并输入配对码完成批准，"
-                        "然后调用 photolib_login_status 查看结果。",
-            }
-        pending.pop("pairing", None)
+        # 用户只有在工具返回后才能看到配对码。在这里等批准会导致宿主先超时。
+        pending = await start_pairing(session)
         return {
-            "status": "LOGGED_IN",
-            "user": {
-                "username": result.username,
-                "displayName": result.display_name,
-                "id": result.user_id,
-                "permissionGroup": result.permission_group,
-            },
+            "status": "WAITING_FOR_APPROVAL",
+            "verificationUrl": pending.verification_url,
+            "userCode": pending.user_code,
+            "browserOpened": pending.browser_opened,
+            "expiresInSeconds": pending.expires_in,
+            "hint": "请让用户在浏览器里打开上面的链接并输入配对码完成批准，"
+                    "然后调用 photolib_login_status 完成登录。",
         }
 
     @registry.tool("login_status", write=True, tags=("auth",))
     async def login_status() -> dict[str, Any]:
-        """查看登录状态；如果上一次 photolib_login 还在等批准，就继续等一会儿。
+        """查看登录状态，已批准时换取凭据并完成登录。
 
         用户说"我批准好了"之后调这个。它不会重新发起配对，所以之前给出的那串
         配对码仍然有效。
         """
+        nonlocal pending
         if session.credentials() is not None:
             who = await _safe_me(registry)
             if who is not None:
                 return {"status": "LOGGED_IN", "user": who}
 
-        pairing = pending.get("pairing")
+        pairing = pending
         if pairing is None:
             return {
                 "status": "NOT_LOGGED_IN",
                 "hint": "本机没有登录凭据，也没有待批准的配对。请调用 photolib_login。",
             }
         try:
-            result = await await_approval(session, pairing, timeout=LOGIN_WAIT_SECONDS)
+            result = await await_approval(session, pairing, timeout=0)
         except PhotoLibError as exc:
             if exc.code != "PAIRING_TIMEOUT":
-                pending.pop("pairing", None)
+                if pending is pairing:
+                    pending = None
                 raise
             return {
                 "status": "WAITING_FOR_APPROVAL",
@@ -96,7 +79,8 @@ def register(registry: ToolRegistry) -> None:
                 "userCode": pairing.user_code,
                 "hint": "仍未批准。链接和配对码没有变，批准后再调一次本工具即可。",
             }
-        pending.pop("pairing", None)
+        if pending is pairing:
+            pending = None
         return {
             "status": "LOGGED_IN",
             "user": {
@@ -130,6 +114,8 @@ def register(registry: ToolRegistry) -> None:
     @registry.tool("logout", write=True, tags=("auth",))
     async def logout() -> dict[str, Any]:
         """注销本机的登录凭据，并让对应的会话在服务端失效。"""
+        nonlocal pending
+        pending = None
         credentials = session.credentials()
         if credentials is None:
             return {"status": "NOT_LOGGED_IN"}
@@ -144,7 +130,6 @@ def register(registry: ToolRegistry) -> None:
             # 留着一份用不了的令牌只会让下一次调用报一个更含糊的错。
             pass
         session.forget()
-        pending.pop("pairing", None)
         return {"status": "LOGGED_OUT"}
 
     @registry.tool("change_password", write=True, tags=("auth",))
@@ -162,6 +147,16 @@ def register(registry: ToolRegistry) -> None:
             "status": "PASSWORD_CHANGED",
             "hint": "密码已修改，所有登录会话（含本机）都已失效，请重新调用 photolib_login。",
         }
+
+    @registry.tool("check_update", tags=("auth",))
+    async def check_mcp_update(refresh: bool = False) -> dict[str, Any]:
+        """检查 PhotoLib MCP 版本及更新方法，无需登录。refresh=true 跳过 24 小时缓存。不会安装更新。"""
+        return (await check_update(session.settings, refresh=refresh)).as_dict()
+
+    @registry.tool("idp_config", tags=("auth",))
+    async def idp_config() -> dict[str, Any]:
+        """查看站点是否启用统一身份认证、是否仅允许单点登录及账号管理入口。无需登录。"""
+        return await session.request("GET", "/auth/idp/config", authenticated=False)
 
     @registry.tool("metadata_options", tags=("auth",))
     async def metadata_options() -> dict[str, Any]:

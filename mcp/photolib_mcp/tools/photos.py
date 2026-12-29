@@ -2,13 +2,34 @@
 
 from __future__ import annotations
 
+from asyncio import sleep
 from typing import Any, Literal
 
 from ..errors import PhotoLibError
 from ..toolkit import ToolRegistry, compact, page_params
-from ..transfers import download_to_path, inspect_batch, inspect_file, put_to_presigned_url
+from ..transfers import (
+    download_to_path, inspect_batch, inspect_file, inspect_zip, item_tags_payload, put_to_presigned_url,
+)
 
 PhotoStatus = Literal["UPLOADING", "PROCESSING", "AVAILABLE", "ARCHIVED", "DELETED"]
+
+
+def _photographer(contact_id: int | None, public_photo: bool) -> dict[str, Any]:
+    if public_photo:
+        return {"publicPhoto": True}
+    if contact_id is None:
+        raise PhotoLibError("请提供通讯录成员 photographer_contact_id，或选用 public_photo=true",
+                            code="VALIDATION_ERROR")
+    return {"photographerContactId": contact_id}
+
+
+def _batch_metadata(taken_at: str, contact_id: int | None, public_photo: bool,
+                    description: str | None, tags: list[str] | None,
+                    item_tags: dict[int, list[str]] | None = None) -> dict[str, Any]:
+    return compact({
+        **_photographer(contact_id, public_photo), "takenAt": taken_at, "description": description,
+        "tags": tags, "itemTags": item_tags_payload(item_tags),
+    })
 
 
 def register(registry: ToolRegistry) -> None:
@@ -22,44 +43,63 @@ def register(registry: ToolRegistry) -> None:
                           campus_id: int | None = None, status: PhotoStatus | None = None,
                           include_all_statuses: bool = False, favorites_only: bool = False,
                           selectable_only: bool = False,
-                          tags: list[str] | None = None) -> dict[str, Any]:
+                          tags: list[str] | None = None, photographers: list[str] | None = None,
+                          taken_from: str | None = None, taken_to: str | None = None,
+                          adopted: bool | None = None, in_project: bool | None = None,
+                          tag_match: Literal["ALL", "ANY"] = "ALL") -> dict[str, Any]:
         """分页检索图库。
 
         默认只返回可用（AVAILABLE）的图片；要连归档的一起看就把 `include_all_statuses`
         置为 true。看得到哪些图片取决于账号的图库可见范围（仅本人上传 / 授权校区 / 全站）。
+        photographer_name 为姓名模糊匹配，photographers 多选精确匹配，uploaded_by 仅筛上传账号。
+        拍摄日期 YYYY-MM-DD 含首尾。
+        adopted / in_project 分别筛是否被采用、是否已归入选题。标签匹配 ALL 全部、ANY 任一。
         """
         return await session.request("GET", "/photos", params=page_params(
             page, page_size, keyword=keyword, projectId=project_id, requestId=request_id,
             photographerStudentId=photographer_student_id, photographerName=photographer_name,
             uploadedBy=uploaded_by, campusId=campus_id, status=status,
             includeAllStatuses=include_all_statuses, favoritesOnly=favorites_only,
-            selectableOnly=selectable_only, tags=tags))
+            selectableOnly=selectable_only, tags=tags, photographers=photographers,
+            takenFrom=taken_from, takenTo=taken_to, adopted=adopted, inProject=in_project,
+            tagMatch=tag_match))
+
+    @registry.tool("photos_photographers", tags=("photos",))
+    async def photos_photographers(favorites_only: bool = False) -> list[str]:
+        """列出可见图库（或仅收藏夹）的拍摄者姓名，供 photolib_photos_list 的 photographers 多选。"""
+        return await session.request("GET", "/photos/photographers",
+                                     params={"favoritesOnly": favorites_only})
 
     @registry.tool("photos_get", tags=("photos",))
     async def photos_get(photo_id: int) -> dict[str, Any]:
         """单张图片的详情。"""
         return await session.request("GET", f"/photos/{photo_id}")
 
+    @registry.tool("photos_technical_info", tags=("photos",))
+    async def photos_technical_info(photo_id: int) -> dict[str, Any]:
+        """查看图片的拍摄参数、对焦区域、色彩信息、动画帧数和时长。文件未记录的参数可能为空。"""
+        return await session.request("GET", f"/photos/{photo_id}/technical-info")
+
     @registry.tool("photos_upload", write=True, tags=("photos",))
-    async def photos_upload(file_path: str, title: str, photographer_contact_id: int,
-                            taken_at: str, request_id: int | None = None,
+    async def photos_upload(file_path: str, title: str, taken_at: str,
+                            photographer_contact_id: int | None = None, request_id: int | None = None,
                             project_id: int | None = None, description: str | None = None,
-                            tags: list[str] | None = None) -> dict[str, Any]:
-        """上传一张本地图片（JPEG 或 PNG），走完"换票据 → 直传 → 完成"三步。
+                            tags: list[str] | None = None, public_photo: bool = False) -> dict[str, Any]:
+        """上传一张本地 JPEG、PNG（含 APNG）、GIF 或相机 RAW。RAW 由服务端转成 JPEG。
 
         - `photographer_contact_id` 是通讯录里的成员 id，用
-          photolib_directory_members_list 查；拍摄者必须来自通讯录，不能随便填名字。
+          photolib_directory_members_list 查。公共照片设 public_photo=true，不署名、不计被引。
         - `taken_at` 是拍摄时间，ISO 本地时间（`2026-09-01T14:30:00`），**不能晚于现在**。
         - `request_id` / `project_id` 二选一或都不传：挂到需求下、挂到选题相册里，或先进图库。
 
         上传完成后后端会异步压缩并生成预览图，图片会短暂处于 PROCESSING 状态。
         """
-        local = inspect_file(file_path)
+        photographer = _photographer(photographer_contact_id, public_photo)
+        local = inspect_file(file_path, gallery=True)
         ticket = await session.request("POST", "/photos/upload-tickets", json_body=compact({
             "requestId": request_id, "projectId": project_id,
             "fileName": local.name, "contentType": local.content_type, "size": local.size,
-            "sha256": local.sha256, "photographerContactId": photographer_contact_id,
-            "takenAt": taken_at,
+            "sha256": local.sha256, "takenAt": taken_at, **photographer,
         }))
         # 用票据回的 contentType 直传：签名是按它算的，本地再猜一次只会把签名弄错。
         await put_to_presigned_url(session, ticket["uploadUrl"], local, ticket["contentType"])
@@ -67,96 +107,173 @@ def register(registry: ToolRegistry) -> None:
             "POST", f"/photos/{ticket['photoId']}/complete-upload",
             json_body=compact({"title": title, "description": description, "tags": tags}))
 
-    @registry.tool("photos_batch_upload", write=True, tags=("photos",))
-    async def photos_batch_upload(file_paths: list[str], photographer_contact_id: int,
-                                  taken_at: str, request_id: int | None = None,
-                                  project_id: int | None = None,
-                                  description: str | None = None,
-                                  tags: list[str] | None = None) -> dict[str, Any]:
-        """批量上传多张本地图片（一批最多 100 张）。
+    async def prepare_batch(file_paths: list[str] | None, archive_path: str | None,
+                            request_id: int | None, project_id: int | None) -> dict[str, Any]:
+        if (file_paths is None) == (archive_path is None):
+            raise PhotoLibError("请在 file_paths 和 archive_path 中选择一项", code="VALIDATION_ERROR")
+        if archive_path is not None:
+            archive = inspect_zip(archive_path)
+            files = [archive]
+            payload = {"mode": "ZIP", "archiveFileName": archive.name, "archiveSize": archive.size}
+        else:
+            if not file_paths or len(file_paths) > 100:
+                raise PhotoLibError("一批需上传 1 至 100 张图片", code="VALIDATION_ERROR")
+            files = inspect_batch(file_paths, gallery=True)
+            payload = {"mode": "FILES", "files": [
+                {"fileName": f.name, "contentType": f.content_type, "size": f.size, "sha256": f.sha256}
+                for f in files
+            ]}
 
-        每张图的标题默认取文件名，传完后会给整批统一套上同一份拍摄者、拍摄时间和标签；
-        要逐张改标题或标签，用 photolib_photos_batch_item_metadata。
-        """
-        if not file_paths:
-            raise PhotoLibError("至少要给一个文件路径", code="VALIDATION_ERROR")
-        if len(file_paths) > 100:
-            raise PhotoLibError("一批最多 100 张，请分批上传", code="VALIDATION_ERROR")
-
-        locals_ = inspect_batch(file_paths)
         ticket = await session.request("POST", "/photos/batch-upload-tickets", json_body=compact({
-            "mode": "FILES", "requestId": request_id, "projectId": project_id,
-            "files": [{"fileName": item.name, "contentType": item.content_type,
-                       "size": item.size, "sha256": item.sha256} for item in locals_],
+            **payload, "requestId": request_id, "projectId": project_id,
         }))
-        by_name = {item.name: item for item in locals_}
+        by_name = {item.name: item for item in files}
         for entry in ticket["tickets"]:
             local = by_name[entry["fileName"]]
             await put_to_presigned_url(session, entry["uploadUrl"], local, entry["contentType"])
+        return await session.request("POST", f"/photos/batches/{ticket['batchId']}/complete-upload")
 
-        batch_id = ticket["batchId"]
-        await session.request("POST", f"/photos/batches/{batch_id}/complete-upload")
-        await session.request("PUT", f"/photos/batches/{batch_id}/metadata", json_body=compact({
-            "description": description, "photographerContactId": photographer_contact_id,
-            "takenAt": taken_at, "tags": tags,
-        }))
-        return await session.request("GET", f"/photos/batches/{batch_id}")
+    @registry.tool("photos_batch_prepare", write=True, tags=("photos",))
+    async def photos_batch_prepare(file_paths: list[str] | None = None, archive_path: str | None = None,
+                                   request_id: int | None = None,
+                                   project_id: int | None = None) -> dict[str, Any]:
+        """上传 1 至 100 张图片或一个 ZIP，留待逐张确认标签或标题。两种来源选其一。
+
+        取返回的 batch.id，用 photolib_photos_batch_get 查询。等到 WAITING_METADATA，
+        用 photolib_photos_batch_metadata 整批提交，或用 photolib_photos_batch_item_metadata
+        逐张提交。未提交的图片不会入库。
+        """
+        return await prepare_batch(file_paths, archive_path, request_id, project_id)
+
+    @registry.tool("photos_batch_upload", write=True, tags=("photos",))
+    async def photos_batch_upload(file_paths: list[str], taken_at: str,
+                                  photographer_contact_id: int | None = None,
+                                  request_id: int | None = None, project_id: int | None = None,
+                                  description: str | None = None, tags: list[str] | None = None,
+                                  public_photo: bool = False) -> dict[str, Any]:
+        """上传 1 至 100 张图片，按文件名取标题，统一提交拍摄者、时间和标签。
+
+        提供通讯录成员 photographer_contact_id 或选用 public_photo=true。
+        要在入库前逐张整理，请改用 photolib_photos_batch_prepare。
+        """
+        metadata = _batch_metadata(taken_at, photographer_contact_id, public_photo, description, tags)
+        view = await prepare_batch(file_paths, None, request_id, project_id)
+        return await session.request("PUT", f"/photos/batches/{view['batch']['id']}/metadata",
+                                     json_body=metadata)
 
     @registry.tool("photos_upload_zip", write=True, tags=("photos",))
-    async def photos_upload_zip(archive_path: str, photographer_contact_id: int, taken_at: str,
+    async def photos_upload_zip(archive_path: str, taken_at: str,
+                                photographer_contact_id: int | None = None,
                                 request_id: int | None = None, project_id: int | None = None,
-                                description: str | None = None,
-                                tags: list[str] | None = None) -> dict[str, Any]:
-        """上传一个 ZIP 压缩包，由服务端解包成多张图片。
+                                description: str | None = None, tags: list[str] | None = None,
+                                public_photo: bool = False) -> dict[str, Any]:
+        """上传 ZIP，待解包完成后统一提交元数据。提供通讯录成员或选用 public_photo=true。
 
-        包里只能放图片，展开后的张数和总大小都有上限（见 photolib_metadata_options）。
-        解包是异步的，用 photolib_photos_batch_get 看进度和失败原因。
+        若返回 metadataPending=true，按提示继续整理原批次，无需重传。
+        要先按文件夹确认标签，请改用 photolib_photos_batch_prepare。
         """
-        local = inspect_file(archive_path, require_image=False)
-        if local.content_type != "application/zip":
-            raise PhotoLibError(f"这不是一个 ZIP 文件：{local.name}", code="UNSUPPORTED_FILE_TYPE")
-        ticket = await session.request("POST", "/photos/batch-upload-tickets", json_body=compact({
-            "mode": "ZIP", "requestId": request_id, "projectId": project_id,
-            "archiveFileName": local.name, "archiveSize": local.size,
-        }))
-        entry = ticket["tickets"][0]
-        await put_to_presigned_url(session, entry["uploadUrl"], local, entry["contentType"])
-        batch_id = ticket["batchId"]
-        await session.request("POST", f"/photos/batches/{batch_id}/complete-upload")
-        await session.request("PUT", f"/photos/batches/{batch_id}/metadata", json_body=compact({
-            "description": description, "photographerContactId": photographer_contact_id,
-            "takenAt": taken_at, "tags": tags,
-        }))
-        return await session.request("GET", f"/photos/batches/{batch_id}")
+        metadata = _batch_metadata(taken_at, photographer_contact_id, public_photo, description, tags)
+        view = await prepare_batch(None, archive_path, request_id, project_id)
+        path = f"/photos/batches/{view['batch']['id']}"
+        # ZIP complete 只启动异步解包，立刻提交会被拒绝。限制轮询次数，避免长时间占用宿主。
+        for _ in range(15):
+            if view["batch"]["status"] != "PROCESSING":
+                break
+            await sleep(1)
+            view = await session.request("GET", path, params={"compact": True})
+        if view["batch"]["status"] == "WAITING_METADATA":
+            return await session.request("PUT", f"{path}/metadata", json_body=metadata)
+        if view["batch"]["status"] == "PROCESSING":
+            return {**view, "metadataPending": True, "hint": (
+                "仍在解包，元数据尚未提交。用 batch.id 调用 photolib_photos_batch_get，"
+                "到 WAITING_METADATA 后调用 photolib_photos_batch_metadata 提交原拍摄信息和标签。"
+            )}
+        return view
 
     @registry.tool("photos_batch_get", tags=("photos",))
-    async def photos_batch_get(batch_id: str) -> dict[str, Any]:
-        """查一个上传批次的状态与逐条明细（含失败原因）。"""
-        return await session.request("GET", f"/photos/batches/{batch_id}")
+    async def photos_batch_get(batch_id: str, compact: bool = False) -> dict[str, Any]:
+        """查询上传批次。compact=true 适合轮询，只含进度和待整理条目或部分失败明细。"""
+        return await session.request("GET", f"/photos/batches/{batch_id}", params={"compact": compact})
+
+    @registry.tool("photos_batch_metadata", write=True, tags=("photos",))
+    async def photos_batch_metadata(batch_id: str, taken_at: str,
+                                    photographer_contact_id: int | None = None,
+                                    public_photo: bool = False, description: str | None = None,
+                                    tags: list[str] | None = None,
+                                    item_tags: dict[int, list[str]] | None = None) -> dict[str, Any]:
+        """整理 WAITING_METADATA 批次，提供通讯录成员或选用 public_photo=true。
+
+        用批次 items 中的 id 指定逐张完整标签，如 item_tags={"42":["合影"],"43":[]}。
+        列出的条目用自己的标签替换整批 tags，未列出的沿用 tags。可根据 folderPath 确认标签。
+        """
+        metadata = _batch_metadata(taken_at, photographer_contact_id, public_photo,
+                                   description, tags, item_tags)
+        return await session.request("PUT", f"/photos/batches/{batch_id}/metadata", json_body=metadata)
 
     @registry.tool("photos_batch_item_metadata", write=True, tags=("photos",))
-    async def photos_batch_item_metadata(batch_id: str, item_id: int, title: str,
-                                         photographer_contact_id: int, taken_at: str,
+    async def photos_batch_item_metadata(batch_id: str, item_id: int, title: str, taken_at: str,
+                                         photographer_contact_id: int | None = None,
                                          description: str | None = None,
-                                         tags: list[str] | None = None) -> dict[str, Any]:
-        """给批次里的某一条单独设置标题、拍摄者、拍摄时间和标签。"""
+                                         tags: list[str] | None = None,
+                                         public_photo: bool = False) -> dict[str, Any]:
+        """整理一条 WAITING_METADATA 图片。指定通讯录成员，或用 public_photo=true 上传公共照片。"""
         return await session.request(
             "PUT", f"/photos/batches/{batch_id}/items/{item_id}/metadata", json_body=compact({
                 "title": title, "description": description,
-                "photographerContactId": photographer_contact_id,
+                **_photographer(photographer_contact_id, public_photo),
                 "takenAt": taken_at, "tags": tags,
             }))
 
     @registry.tool("photos_update", write=True, tags=("photos",))
-    async def photos_update(photo_id: int, title: str, photographer_contact_id: int,
-                            taken_at: str, version: int, description: str | None = None,
-                            tags: list[str] | None = None) -> dict[str, Any]:
-        """修改一张图片的元数据。这是全量覆盖，没传的字段会被清空，先读一遍再改。"""
+    async def photos_update(photo_id: int, title: str, taken_at: str, version: int,
+                            photographer_contact_id: int | None = None, description: str | None = None,
+                            tags: list[str] | None = None, public_photo: bool = False) -> dict[str, Any]:
+        """全量覆盖图片元数据，先读再改。指定通讯录成员或 public_photo=true（公共照片）。"""
         return await session.request("PUT", f"/photos/{photo_id}", json_body=compact({
             "title": title, "description": description,
-            "photographerContactId": photographer_contact_id,
+            **_photographer(photographer_contact_id, public_photo),
             "takenAt": taken_at, "tags": tags, "version": version,
         }))
+
+    @registry.tool("photos_admin_update", write=True, tags=("photos",))
+    async def photos_admin_update(photo_id: int, title: str, photographer_name: str, taken_at: str,
+                                  version: int, photographer_student_id: str | None = None,
+                                  campus_id: int | None = None, description: str | None = None,
+                                  tags: list[str] | None = None,
+                                  sync_adoptions: bool = True) -> dict[str, Any]:
+        """管理员全量修改图片信息，可直接填写拍摄者姓名与学号。拍摄者变更默认同步被引记录。
+
+        先读取图片再修改，省略校区、学号、说明或标签会清空对应字段。
+        """
+        return await session.request("PUT", f"/photos/{photo_id}/admin-metadata", json_body=compact({
+            "title": title, "description": description, "photographerName": photographer_name,
+            "photographerStudentId": photographer_student_id, "takenAt": taken_at, "campusId": campus_id,
+            "tags": tags, "version": version, "syncAdoptions": sync_adoptions,
+        }))
+
+    @registry.tool("photos_admin_batch_update", write=True, tags=("photos",))
+    async def photos_admin_batch_update(photo_ids: list[int], title: str | None = None,
+                                        description: str | None = None,
+                                        photographer_name: str | None = None,
+                                        photographer_student_id: str | None = None,
+                                        campus_id: int | None = None, clear_campus: bool = False,
+                                        sync_adoptions: bool = True) -> dict[str, Any]:
+        """管理员批量修改 1 至 200 张图片，仅修改指定项。请先确认范围及更改内容。
+
+        description 传空字符串清空说明；clear_campus=true 清空校区。拍摄者按姓名和学号
+        一起替换，只传姓名会清空学号，默认同步被引记录。
+        """
+        if photographer_student_id is not None and photographer_name is None:
+            raise PhotoLibError("修改学号时需同时提供拍摄者姓名", code="VALIDATION_ERROR")
+        if clear_campus and campus_id is not None:
+            raise PhotoLibError("请在设置校区和清空校区中选择一项", code="VALIDATION_ERROR")
+        body = compact({"photoIds": photo_ids, "title": title, "description": description,
+                        "syncAdoptions": sync_adoptions})
+        if photographer_name is not None:
+            body["photographer"] = {"name": photographer_name, "studentId": photographer_student_id}
+        if clear_campus or campus_id is not None:
+            body["campus"] = {"campusId": campus_id}
+        return await session.request("POST", "/photos/batch-metadata", json_body=body)
 
     @registry.tool("photos_batch_tags", write=True, tags=("photos",))
     async def photos_batch_tags(photo_ids: list[int], add_tags: list[str] | None = None,
