@@ -114,16 +114,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $libjpegSource "CMakeLists.txt"))) {
     Expand-TarArchive -Archive $libjpegArchive -Destination $dependencySourceDirectory
 }
 
-$librawCommit = "a8f6488f4403ea3bd8d7ec6b16e904b2e82b89b3"
-$librawArchive = Join-Path $archiveDirectory "LibRaw-$librawCommit.tar.gz"
-$librawSource = Join-Path $dependencySourceDirectory "LibRaw-$librawCommit"
-Get-VerifiedArchive `
-    -Url "https://codeload.github.com/LibRaw/LibRaw/tar.gz/$librawCommit" `
-    -Path $librawArchive `
-    -Sha256 "7e01918f571d3a8275015825eeb01fa6c6db4b948475f165d6e8de35ace60c85"
-if (-not (Test-Path -LiteralPath (Join-Path $librawSource "libraw/libraw.h"))) {
-    Expand-TarArchive -Archive $librawArchive -Destination $dependencySourceDirectory
-}
+& cmake "-DCACHE_DIR=$archiveDirectory" "-DSOURCE_DIR=$dependencySourceDirectory" `
+    -P (Join-Path $sourceDirectory "rawlab/tiles.cmake")
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $stbCommit = "31c1ad37456438565541f4919958214b6e762fb4"
 $stbArchive = Join-Path $archiveDirectory "stb-$stbCommit.tar.gz"
@@ -181,7 +174,6 @@ $linuxResourceDirectory = Join-Path $OutputDirectory "native/linux-x86_64"
 $windowsLicenseDirectory = Join-Path $OutputDirectory "native/licenses/sharp-libvips/windows-x64"
 $linuxLicenseDirectory = Join-Path $OutputDirectory "native/licenses/sharp-libvips/linux-x64"
 $libjpegLicenseDirectory = Join-Path $OutputDirectory "native/licenses/libjpeg-turbo"
-$librawLicenseDirectory = Join-Path $OutputDirectory "native/licenses/libraw"
 $stbLicenseDirectory = Join-Path $OutputDirectory "native/licenses/stb"
 $commonLicenseDirectory = Join-Path $OutputDirectory "native/licenses/common"
 New-Item -ItemType Directory -Force -Path $windowsResourceDirectory | Out-Null
@@ -189,10 +181,6 @@ New-Item -ItemType Directory -Force -Path $linuxResourceDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $windowsLicenseDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $linuxLicenseDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $libjpegLicenseDirectory | Out-Null
-New-Item -ItemType Directory -Force -Path $librawLicenseDirectory | Out-Null
-foreach ($license in @("COPYRIGHT", "LICENSE.CDDL", "LICENSE.LGPL")) {
-    Copy-Item -Force -LiteralPath (Join-Path $librawSource $license) -Destination $librawLicenseDirectory
-}
 New-Item -ItemType Directory -Force -Path $stbLicenseDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $commonLicenseDirectory | Out-Null
 Copy-Item -Force -LiteralPath $vipsWindowsDll `
@@ -272,7 +260,7 @@ function Invoke-NativeBuild {
         "-DCMAKE_RANLIB=$zigRanlibCmd" `
         "-DPL_LIBJPEG_SOURCE=$libjpegSource" `
         "-DPL_LIBJPEG_BUILD=$libjpegBuildDirectory" `
-        "-DPL_LIBRAW_SOURCE=$librawSource" `
+        "-DPL_JXL_SOURCE=$dependencySourceDirectory/libjxl-0.11.2" `
         "-DPL_STB_SOURCE=$stbSource" `
         "-DPL_VIPS_LINK_LIBRARY=$VipsLinkLibrary" `
         "-DPL_BUILD_HOST_TESTS=$($RunHostTests.ToString().ToUpperInvariant())" `
@@ -280,7 +268,8 @@ function Invoke-NativeBuild {
         "-DPL_NATIVE_OUTPUT=$nativeOutput"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    & cmake --build $wrapperBuildDirectory --target photolib-native
+    $jobs = if ($env:CMAKE_BUILD_PARALLEL_LEVEL) { $env:CMAKE_BUILD_PARALLEL_LEVEL } else { 4 }
+    & cmake --build $wrapperBuildDirectory --parallel $jobs --target photolib-native
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 

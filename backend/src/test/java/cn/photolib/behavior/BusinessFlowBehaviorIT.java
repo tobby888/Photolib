@@ -159,7 +159,7 @@ class BusinessFlowBehaviorIT {
 
     @Test
     @Order(3)
-    void uploadedPhotosAreValidatedAndProcessedByTheNativeImageLibrary() {
+    void uploadedPhotosAreValidatedAndProcessedByTheNativeImageLibrary() throws IOException {
         byte[] jpeg = ExifFixture.withFocus(SampleImages.jpeg(IMAGE_WIDTH, IMAGE_HEIGHT, 42),
                 IMAGE_WIDTH, IMAGE_HEIGHT, 1);
         jpegSha256 = SampleImages.sha256(jpeg);
@@ -200,6 +200,23 @@ class BusinessFlowBehaviorIT {
         Api.Response original = api.fetch(download.path("downloadUrl").asString());
         assertThat(original.status()).isEqualTo(200);
         assertThat(SampleImages.sha256(original.body())).as("原图下载后 SHA-256 不变").isEqualTo(jpegSha256);
+
+        // 无内嵌预览的 96×64 Bayer DNG，方向 6。即使小于压缩阈值，也必须显影后交付。
+        long rawPhotoId;
+        try (var raw = getClass().getResourceAsStream("/camera/portrait.dng")) {
+            assertThat(raw).isNotNull();
+            rawPhotoId = uploadAndProcess("竖版.dng", "image/x-camera-raw", raw.readAllBytes(), "IT竖版", List.of("IT"));
+        }
+        JsonNode rawDownload = api.post("/photos/" + rawPhotoId + "/download-url", campusToken, null);
+        Api.Response developed = api.fetch(rawDownload.path("downloadUrl").asString());
+        assertThat(developed.status()).isEqualTo(200);
+        assertThat(SampleImages.sniff(developed.body())).isEqualTo("image/jpeg");
+        assertThat(developed.body()).as("RawLab 每行 4 个 MCU 重启")
+                .containsSequence((byte) 0xff, (byte) 0xdd, (byte) 0, (byte) 4, (byte) 0, (byte) 4);
+        BufferedImage portrait = SampleImages.decode(developed.body());
+        assertThat(portrait).isNotNull();
+        assertThat(portrait.getWidth()).isEqualTo(64);
+        assertThat(portrait.getHeight()).isEqualTo(96);
 
         String takenAt = LocalDateTime.now(SHANGHAI).minusDays(1).withNano(0).format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
         assertThat(api.status("POST", "/photos/upload-tickets", campusToken, body("requestId", requestId,

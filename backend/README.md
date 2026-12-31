@@ -4,6 +4,8 @@ PhotoLib 后端基于 Spring Boot 4、Spring Security、MyBatis-Plus、Flyway �
 
 ## 本地启动
 
+在 `backend/` 运行 Maven Wrapper 前，请安装 JDK 21、rustup 和[原生图片组件所需的构建工具](native/README.md#构建)。启动、测试和打包都会在 `generate-resources` 阶段构建 RawLab V165。首次构建需要联网获取原生依赖和缺少的 Rust 目标。
+
 1. 创建 MySQL 数据库：
 
    ```sql
@@ -39,7 +41,7 @@ PhotoLib 后端基于 Spring Boot 4、Spring Security、MyBatis-Plus、Flyway �
 - 图片需求发布、多负责人接受、提交、完成和取消
 - 工时填报、提交、确认和退回
 
-- OSS 私有桶预签名上传/下载、JPG/PNG 同格式压缩与原图定时清理
+- OSS 私有桶预签名上传/下载、JPG/PNG 同格式压缩、RAW 显影为 JPEG 与原图定时清理
 - 单图、最多 100 张文件批次及 1.5 GB ZIP 上传
 - 图片采用、排行、成员工时统计
 - XLSX 统计导出及最多 200 张图片 ZIP 导出

@@ -6,6 +6,10 @@ if [ "$#" -ne 2 ]; then
     exit 2
 fi
 
+if ! command -v zig >/dev/null 2>&1 && [ -x "$HOME/.local/zig/zig" ]; then
+    export PATH="$HOME/.local/zig:$PATH"
+fi
+
 SOURCE_DIRECTORY=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 OUTPUT_DIRECTORY=$1
 BUILD_DIRECTORY=$2
@@ -113,16 +117,8 @@ if [ ! -f "$LIBJPEG_SOURCE/CMakeLists.txt" ]; then
     tar -xzf "$LIBJPEG_ARCHIVE" -C "$DEPENDENCY_SOURCE_DIRECTORY"
 fi
 
-LIBRAW_COMMIT=a8f6488f4403ea3bd8d7ec6b16e904b2e82b89b3
-LIBRAW_ARCHIVE="$ARCHIVE_DIRECTORY/LibRaw-$LIBRAW_COMMIT.tar.gz"
-LIBRAW_SOURCE="$DEPENDENCY_SOURCE_DIRECTORY/LibRaw-$LIBRAW_COMMIT"
-get_verified_archive \
-    "https://codeload.github.com/LibRaw/LibRaw/tar.gz/$LIBRAW_COMMIT" \
-    "$LIBRAW_ARCHIVE" \
-    7e01918f571d3a8275015825eeb01fa6c6db4b948475f165d6e8de35ace60c85
-if [ ! -f "$LIBRAW_SOURCE/libraw/libraw.h" ]; then
-    tar -xzf "$LIBRAW_ARCHIVE" -C "$DEPENDENCY_SOURCE_DIRECTORY"
-fi
+cmake -DCACHE_DIR="$ARCHIVE_DIRECTORY" -DSOURCE_DIR="$DEPENDENCY_SOURCE_DIRECTORY" \
+    -P "$SOURCE_DIRECTORY/rawlab/tiles.cmake"
 
 STB_COMMIT=31c1ad37456438565541f4919958214b6e762fb4
 STB_ARCHIVE="$ARCHIVE_DIRECTORY/stb-$STB_COMMIT.tar.gz"
@@ -206,7 +202,6 @@ mkdir -p \
     "$OUTPUT_DIRECTORY/native/licenses/sharp-libvips/windows-x64" \
     "$OUTPUT_DIRECTORY/native/licenses/sharp-libvips/linux-x64" \
     "$OUTPUT_DIRECTORY/native/licenses/libjpeg-turbo" \
-    "$OUTPUT_DIRECTORY/native/licenses/libraw" \
     "$OUTPUT_DIRECTORY/native/licenses/stb" \
     "$OUTPUT_DIRECTORY/native/licenses/common"
 cp -f "$VIPS_WINDOWS_DLL" \
@@ -223,9 +218,6 @@ cp -f "$LIBJPEG_SOURCE/LICENSE.md" \
     "$OUTPUT_DIRECTORY/native/licenses/libjpeg-turbo/LICENSE.md"
 cp -f "$LIBJPEG_SOURCE/README.ijg" \
     "$OUTPUT_DIRECTORY/native/licenses/libjpeg-turbo/README.ijg"
-for license in COPYRIGHT LICENSE.CDDL LICENSE.LGPL; do
-    cp -f "$LIBRAW_SOURCE/$license" "$OUTPUT_DIRECTORY/native/licenses/libraw/$license"
-done
 cp -f "$STB_SOURCE/LICENSE" \
     "$OUTPUT_DIRECTORY/native/licenses/stb/LICENSE"
 cp -f "$GPL_LICENSE" \
@@ -274,8 +266,16 @@ build_target() {
         -DWITH_TURBOJPEG=ON
     cmake --build "$libjpeg_build_directory" --target turbojpeg-static
 
+    wrapper_cc="zig cc -target $zig_target"
+    wrapper_cxx="zig c++ -target $zig_target"
+    if [ "$system_name" = Darwin ]; then
+        # The Apple SDK supplies Accelerate and dispatch.
+        wrapper_build_directory="$target_build_directory/wrapper-appleclang"
+        wrapper_cc=cc
+        wrapper_cxx=c++
+    fi
     # shellcheck disable=SC2086
-    CC="zig cc -target $zig_target" CXX="zig c++ -target $zig_target" cmake $ARCHIVER_ARGS \
+    CC="$wrapper_cc" CXX="$wrapper_cxx" cmake $ARCHIVER_ARGS \
         -S "$SOURCE_DIRECTORY" \
         -B "$wrapper_build_directory" \
         -G Ninja \
@@ -285,13 +285,13 @@ build_target() {
         -DPL_LIBRARY_RPATH="$library_rpath" \
         -DPL_LIBJPEG_SOURCE="$LIBJPEG_SOURCE" \
         -DPL_LIBJPEG_BUILD="$libjpeg_build_directory" \
-        -DPL_LIBRAW_SOURCE="$LIBRAW_SOURCE" \
+        -DPL_JXL_SOURCE="$DEPENDENCY_SOURCE_DIRECTORY/libjxl-0.11.2" \
         -DPL_STB_SOURCE="$STB_SOURCE" \
         -DPL_VIPS_LINK_LIBRARY="$vips_link_library" \
         -DPL_BUILD_HOST_TESTS="$run_host_tests" \
         -DPL_ZIG_TARGET="$zig_target" \
         -DPL_NATIVE_OUTPUT="$native_output"
-    cmake --build "$wrapper_build_directory" --target photolib-native
+    cmake --build "$wrapper_build_directory" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}" --target photolib-native
 }
 
 # 宿主测试只能在与目标同平台的主机上执行（Linux 主机跑不了 Mach-O，macOS 主机跑不了 ELF）。

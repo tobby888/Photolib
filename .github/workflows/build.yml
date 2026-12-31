@@ -89,7 +89,7 @@ jobs:
     name: 打包 JAR
     if: github.event_name != 'workflow_dispatch' || !inputs.mcp_only
     runs-on: ubuntu-latest
-    # 原生组件要现编译 libjpeg-turbo + zig 包装层（Windows/Linux 两个目标），
+    # 两个目标都要编译 RawLab、libjxl 和 libjpeg-turbo，
     # 再加上前端构建、后端测试和对 JAR 的行为测试，冷缓存时耗时较长。
     timeout-minutes: 75
     # 行为测试把打好的制品当黑盒进程启动，需要一个真实的 MySQL 8（每次运行建一个临时库，跑完删掉）。
@@ -176,6 +176,17 @@ jobs:
           fi
           echo "$HOME/.local/zig" >> "$GITHUB_PATH"
 
+      - name: 准备 RawLab 交叉编译目标
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu --target x86_64-unknown-linux-gnu
+          rustup run stable rustc --version
+
+      - name: 缓存原生组件源码包
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/photolib/native-archives
+          key: native-archives-${{ hashFiles('backend/native/build-native.sh', 'backend/native/rawlab/tiles.cmake') }}
+
       - name: 校验工具链
         run: |
           zig version
@@ -197,6 +208,8 @@ jobs:
           jar=$(ls backend/target/photolib-backend-*.jar)
           echo "jar: $jar"
           for entry in \
+            BOOT-INF/classes/native/licenses/jxl/LICENSE \
+            BOOT-INF/classes/native/licenses/libraw/COPYRIGHT \
             BOOT-INF/classes/static/index.html \
             BOOT-INF/classes/native/linux-x86_64/libphotolib-image.so \
             BOOT-INF/classes/native/windows-x86_64/photolib-image.dll; do
@@ -225,6 +238,24 @@ jobs:
           path: backend/target/photolib-backend-*.jar
           if-no-files-found: error
           retention-days: 14
+
+  windows-image:
+    name: 验证 JAR 中的 Windows 图片库
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: photolib-backend-jar
+          path: dist-jar
+      - name: 校验本地构建脚本并加载 DLL 显影 DNG、压缩 JPEG
+        shell: powershell
+        run: |
+          $null = [scriptblock]::Create((Get-Content -Raw backend/native/build-native.ps1))
+          $jar = (Get-Item dist-jar/photolib-backend-*.jar).FullName
+          python .github/scripts/check-image-library.py "$jar"
 
   package-native:
     name: 构建原生二进制
@@ -326,6 +357,17 @@ jobs:
           fi
           echo "$HOME/.local/zig" >> "$GITHUB_PATH"
 
+      - name: 准备 RawLab 交叉编译目标
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu --target x86_64-unknown-linux-gnu
+          rustup run stable rustc --version
+
+      - name: 缓存原生组件源码包
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/photolib/native-archives
+          key: native-archives-${{ hashFiles('backend/native/build-native.sh', 'backend/native/rawlab/tiles.cmake') }}
+
       - name: 校验工具链
         run: |
           native-image --version
@@ -334,7 +376,7 @@ jobs:
           ninja --version
           nasm -v
 
-      # 后端单测已由并行的 package job 全量执行；先在宿主机完成前端、原生图片库（Zig）与 Spring AOT 打包。
+      # 后端单测已由并行的 package job 全量执行；先在宿主机完成前端、原生图片库（Rust、Zig、C/C++）与 Spring AOT 打包。
       - name: 构建前端、原生图片库与 Spring AOT 元数据
         working-directory: backend
         run: ./mvnw --batch-mode --no-transfer-progress -Pnative -DskipTests clean package
@@ -432,10 +474,10 @@ jobs:
 
   release:
     name: 发布 Release
-    # 三个 job 都要过：package 保证 JAR 与全量后端测试通过，package-native 保证原生构建通过，
+    # 等待 JAR、Windows DLL 加载、原生构建和前端检查全部通过。
     # frontend 覆盖 lint 与前端单测（Maven 只构建前端、不跑这两项）。
     # 非 tag 的推送里这个 job 不会执行。
-    needs: [frontend, package, package-native]
+    needs: [frontend, package, package-native, windows-image]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -488,7 +530,7 @@ jobs:
     # 只有 master 上的推送（或在 master 上手动触发）才部署；PR 和 v* tag 不部署。
     # 直接使用 package 和 package-native 上传的产物：先推送并激活 JAR 包，再推送并归档原生包，
     # 管理员随后可在 Deplyt 控制台在 JAR 部署与原生部署之间随时切换。
-    needs: [frontend, package, package-native]
+    needs: [frontend, package, package-native, windows-image]
     if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
     runs-on: ${{ vars.PHOTOLIB_DEPLOY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 75  # 等待中转机完成 JAR 部署重启与原生包归档

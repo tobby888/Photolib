@@ -1,0 +1,63 @@
+--- a/src/jdphuff.c
++++ b/src/jdphuff.c
+@@ -29,0 +30 @@
++#include "nonzeros.h"
+@@ -545,0 +547 @@
++    uint64_t nz = nonzeros(*block) & (UINT64_MAX << k) & (UINT64_MAX >> (63 - Se));
+@@ -576,18 +578,15 @@
+-        do {
+-          thiscoef = *block + jpeg_natural_order[k];
+-          if (*thiscoef != 0) {
+-            CHECK_BIT_BUFFER(br_state, 1, goto undoit);
+-            if (GET_BITS(1)) {
+-              if ((*thiscoef & p1) == 0) { /* do nothing if already set it */
+-                if (*thiscoef >= 0)
+-                  *thiscoef += (JCOEF)p1;
+-                else
+-                  *thiscoef += (JCOEF)m1;
+-              }
+-            }
+-          } else {
+-            if (--r < 0)
+-              break;            /* reached target zero coefficient */
+-          }
+-          k++;
+-        } while (k <= Se);
++        while (nz) {
++          int next = __builtin_ctzll(nz);
++          if (next - k > r) break;
++          r -= next - k;
++          k = next + 1;
++          nz &= nz - 1;
++          thiscoef = *block + jpeg_natural_order[next];
++          CHECK_BIT_BUFFER(br_state, 1, goto undoit);
++          int correction = GET_BITS(1);
++          int coeff = *thiscoef;
++          int delta = coeff < 0 ? m1 : p1;
++          *thiscoef = (JCOEF)(coeff + ((coeff & p1) ? 0 : correction * delta));
++        }
++        k += r;
++        if (k > Se) k = Se + 1;
+@@ -610,13 +609,9 @@
+-      for (; k <= Se; k++) {
+-        thiscoef = *block + jpeg_natural_order[k];
+-        if (*thiscoef != 0) {
+-          CHECK_BIT_BUFFER(br_state, 1, goto undoit);
+-          if (GET_BITS(1)) {
+-            if ((*thiscoef & p1) == 0) { /* do nothing if already changed it */
+-              if (*thiscoef >= 0)
+-                *thiscoef += (JCOEF)p1;
+-              else
+-                *thiscoef += (JCOEF)m1;
+-            }
+-          }
+-        }
++      while (nz) {
++        int next = __builtin_ctzll(nz);
++        nz &= nz - 1;
++        thiscoef = *block + jpeg_natural_order[next];
++        CHECK_BIT_BUFFER(br_state, 1, goto undoit);
++        int correction = GET_BITS(1);
++        int coeff = *thiscoef;
++        int delta = coeff < 0 ? m1 : p1;
++        *thiscoef = (JCOEF)(coeff + ((coeff & p1) ? 0 : correction * delta));

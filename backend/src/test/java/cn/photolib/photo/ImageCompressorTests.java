@@ -50,7 +50,7 @@ class ImageCompressorTests {
     }
 
     @Test
-    void compressesJpegBelowTarget() throws Exception {
+    void compressesJpegBelowTargetWithOneRestartIntervalPerMcuRow() throws Exception {
         BufferedImage image = noisyImage(1000, 1000);
         Path source = writeSource(encode(image, "jpg"), ".jpg");
 
@@ -58,12 +58,29 @@ class ImageCompressorTests {
 
         assertThat(result.size()).isLessThanOrEqualTo(80_000);
         assertThat(result.contentType()).isEqualTo("image/jpeg");
+        BufferedImage decoded = ImageIO.read(result.path().toFile());
+        assertThat(decoded.getWidth()).isEqualTo(result.width());
+        assertThat(decoded.getHeight()).isEqualTo(result.height());
+
+        // RawLab 以 4:2:0 的 16×16 MCU 为单位分行编码。拼接后每行的 RST 序号必须连续。
+        byte[] bytes = Files.readAllBytes(result.path());
+        int interval = (result.width() + 15) / 16;
+        assertThat(bytes).containsSequence((byte) 0xff, (byte) 0xdd, (byte) 0, (byte) 4,
+                (byte) (interval >>> 8), (byte) interval);
+        int restarts = 0;
+        for (int i = 1; i < bytes.length; i++) {
+            int marker = bytes[i] & 0xff;
+            if (bytes[i - 1] == (byte) 0xff && marker >= 0xd0 && marker <= 0xd7) {
+                assertThat(marker).isEqualTo(0xd0 + restarts % 8);
+                restarts++;
+            }
+        }
+        assertThat(restarts).isEqualTo((result.height() - 1) / 16);
     }
 
     @Test
-    void jpegRowEncodingFallbackAndHuffmanPassKeepThePreviousFileBytes() throws Exception {
-        // 固定的三色 19×259 渐进式 JPEG，跨过两次 128 行检查点，宽高均不是 MCU 的倍数。
-        // 直接进原生层，绕过小图免压缩。三个摘要用改造前的 21555a5 生成。
+    void nativeJpegCompressionPreservesProgressiveBytesWithinBudget() throws Exception {
+        // 直接调用原生层，绕过 Java 的小图免压缩。固定的三色 19×259 渐进式 JPEG。
         byte[] jpeg = java.util.Base64.getDecoder().decode(
                 "/9j/4AAQSkZJRgABAgAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcp"
                 + "LDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy"
@@ -78,19 +95,20 @@ class ImageCompressorTests {
         var processor = NativeImageProcessor.instance();
         Path output = temporaryDirectory.resolve("结果.jpg");
 
-        // 最高质量正好 890 字节，再压低目标就需要回退到质量搜索。
-        processor.compress(source, output, "image/jpeg", 890);
-        assertThat(PhotoProcessingService.sha256(output))
-                .isEqualTo("60fc79260d2a891be1e28546b8317005b5a63c097f9145423d3374994bfab0b6");
-        processor.compress(source, output, "image/jpeg", 830);
-        assertThat(PhotoProcessingService.sha256(output))
-                .isEqualTo("cc9284833da39d997f372eee1df876c0b40df7ca4379eae471ce10bcd1ad5313");
+        for (long target : new long[]{890, jpeg.length}) {
+            var result = processor.compress(source, output, "image/jpeg", target);
+            assertThat(result.width()).isEqualTo(19);
+            assertThat(result.height()).isEqualTo(259);
+            assertThat(result.length()).isEqualTo(jpeg.length);
+            assertThat(Files.readAllBytes(output)).containsExactly(jpeg);
+        }
 
-        // 方向 6 经过 libvips 旋转和独立的霍夫曼表优化。
-        Path rotated = writeSource(injectExifOrientation(jpeg, 6), ".jpg");
-        processor.compress(rotated, output, "image/jpeg", 890);
-        assertThat(PhotoProcessingService.sha256(output))
-                .isEqualTo("2f81f9f7c1bc35b369d9b13d1bc9d7c59a84978a4df1eac6efdca6154edb1e35");
+        byte[] oriented = injectExifOrientation(jpeg, 6);
+        Path rotated = writeSource(oriented, ".jpg");
+        var result = processor.compress(rotated, output, "image/jpeg", 890);
+        assertThat(result.width()).isEqualTo(259);
+        assertThat(result.height()).isEqualTo(19);
+        assertThat(Files.readAllBytes(output)).containsExactly(oriented);
     }
 
     @Test
@@ -105,6 +123,32 @@ class ImageCompressorTests {
         assertThat(result.size()).isLessThanOrEqualTo(target);
         assertThat(result.width()).isEqualTo(1200);
         assertThat(result.height()).isEqualTo(800);
+        BufferedImage before = ImageIO.read(source.toFile());
+        BufferedImage after = ImageIO.read(result.path().toFile());
+        assertThat(after.getRGB(0, 0, 1200, 800, null, 0, 1200))
+                .isEqualTo(before.getRGB(0, 0, 1200, 800, null, 0, 1200));
+    }
+
+    @Test
+    void handlesJpegWhenTheColourProfileAloneExceedsTheBudget() throws Exception {
+        byte[] jpeg = encode(new BufferedImage(120, 80, BufferedImage.TYPE_INT_RGB), "jpg");
+        byte[] profile = java.awt.color.ICC_Profile.getInstance(java.awt.color.ColorSpace.CS_sRGB).getData();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.writeShort(0xffd8);
+        out.writeShort(0xffe2);
+        out.writeShort(profile.length + 16);
+        out.writeBytes("ICC_PROFILE\0");
+        out.writeShort(0x0101);
+        out.write(profile);
+        out.write(jpeg, 2, jpeg.length - 2);
+
+        Path source = writeSource(injectExifOrientation(bytes.toByteArray(), 6), ".jpg");
+        var result = compress(source, "image/jpeg", profile.length);
+        assertThat(result.size()).isLessThanOrEqualTo(profile.length);
+        BufferedImage image = ImageIO.read(result.path().toFile());
+        assertThat(image.getWidth()).isEqualTo(80);
+        assertThat(image.getHeight()).isEqualTo(120);
     }
 
     @Test
@@ -433,6 +477,7 @@ class ImageCompressorTests {
                 .contains("Independent JPEG Group", "Redistribution and use");
         assertThat(resourceText("/native/licenses/libjpeg-turbo/README.ijg"))
                 .contains("Independent JPEG Group's JPEG software");
+        assertThat(resourceText("/native/licenses/jxl/LICENSE")).contains("JPEG XL Project Authors");
         assertThat(resourceText("/native/licenses/libraw/COPYRIGHT")).contains("LibRaw LLC");
         assertThat(resourceText("/native/licenses/libraw/LICENSE.CDDL")).contains("CDDL");
         assertThat(resourceText("/native/licenses/stb/LICENSE"))

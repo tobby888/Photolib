@@ -57,7 +57,7 @@ public final class ImageSignature {
         return declaredContentType != null && declaredContentType.equals(detect(path));
     }
 
-    /** 这里只筛掉伪造扩展名的文件。TIFF 族容器还必须由 LibRaw 成功识别并解码传感器数据。 */
+    /** 这里只筛掉伪造扩展名的文件。TIFF 族容器还必须由 RawLab 成功识别并解码传感器数据。 */
     private static boolean cameraContainer(byte[] header) {
         if (header.length < 16) return false;
         String bytes = new String(header, StandardCharsets.ISO_8859_1);
