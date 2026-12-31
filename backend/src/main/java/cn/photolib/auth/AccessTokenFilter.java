@@ -30,6 +30,11 @@ public class AccessTokenFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
+        // ECI 使用本次实例专有的凭据，由 SecurityConfig 校验，不查询用户会话。
+        if (applicationPath(request).startsWith("/api/v1/internal/eci/")) {
+            chain.doFilter(request, response);
+            return;
+        }
         // 仅在此路径信任 FTP 服务传来的 IdP 主体。普通 Bearer 和服务凭据不能互换。
         if (applicationPath(request).startsWith("/api/v1/ftp/")) {
             if (ftp != null && ftp.accepts(request.getHeader("X-PhotoLib-FTP-Token"))) {

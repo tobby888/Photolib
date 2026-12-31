@@ -52,8 +52,7 @@ class PhotoProcessingAsyncConfigTests {
                 thread.complete(Thread.currentThread().getName());
                 return false;
             });
-            var dispatcher = new ZipUploadDispatcher(executor, batches, mock(NativeImageTaskPool.class),
-                    mock(PhotoProcessingService.class));
+            var dispatcher = new ZipUploadDispatcher(executor, batches);
             dispatcher.archiveReady(new BatchProcessingService.ZipProcessRequested("first"));
             assertThat(thread.get(5, TimeUnit.SECONDS)).startsWith("batch-processing-");
         } finally {

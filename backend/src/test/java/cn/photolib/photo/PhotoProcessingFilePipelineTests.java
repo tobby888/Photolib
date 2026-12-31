@@ -102,7 +102,7 @@ class PhotoProcessingFilePipelineTests {
                 storage.put(key, input, size, "image/jpeg");
             }
             Files.delete(source);
-            assertThat(photoMapper.enqueueFtpPhoto(PHOTO_ID)).isOne();
+            assertThat(photoMapper.enqueuePhoto(PHOTO_ID, false)).isOne();
 
             // 在测试事务里手动推进执行器，避免后台线程读不到未提交的待办。
             var queue = new PrioritizedTaskQueue(2);
@@ -112,26 +112,25 @@ class PhotoProcessingFilePipelineTests {
                 return null;
             }).when(executor).execute(any(Runnable.class));
             var tasks = new NativeImageTaskPool(executor, compressor);
-            var dispatcher = new FtpUploadDispatcher(tasks, processing);
-            var ready = new PhotoProcessingService.FtpPhotosReady();
-            dispatcher.photosReady(ready);
+            var dispatcher = new PhotoUploadDispatcher(tasks, processing, new PhotoProcessingProperties(1, "test"));
+            dispatcher.photosReady();
             assertThat(queue).isEmpty();
-            assertThat(photoMapper.nextFtpPhoto()).isEqualTo(PHOTO_ID);
+            assertThat(photoMapper.nextPhoto()).isEqualTo(PHOTO_ID);
 
             // 重启后没有新的上传事件也会继续。高峰期只向图片池排一个批量任务。
-            dispatcher = new FtpUploadDispatcher(tasks, processing);
+            dispatcher = new PhotoUploadDispatcher(tasks, processing, new PhotoProcessingProperties(1, "test"));
             dispatcher.resume();
             assertThat(queue).hasSize(1);
-            for (int i = 0; i < 10_000; i++) dispatcher.photosReady(ready);
+            for (int i = 0; i < 10_000; i++) dispatcher.photosReady();
             assertThat(queue).hasSize(1);
-            assertThat(photoMapper.nextFtpPhoto()).isEqualTo(PHOTO_ID);
+            assertThat(photoMapper.nextPhoto()).isEqualTo(PHOTO_ID);
             assertThat(processing.isInFlight(PHOTO_ID)).isFalse();
             var interactive = new PrioritizedTaskQueue.Task(ProcessingPriority.INTERACTIVE, () -> {});
             queue.add(interactive);
             assertThat(queue.remove()).isSameAs(interactive);
 
             queue.remove().run();
-            assertThat(photoMapper.nextFtpPhoto()).isNull();
+            assertThat(photoMapper.nextPhoto()).isNull();
             assertThat(photoMapper.selectById(PHOTO_ID).getStatus()).isEqualTo(PhotoStatus.AVAILABLE);
             assertThat(processing.isInFlight(PHOTO_ID)).isFalse();
             assertJpeg(PHOTO_KEY);
@@ -230,8 +229,8 @@ class PhotoProcessingFilePipelineTests {
             batchItemMapper.enqueueZipPhotos(List.of(PHOTO_ID));
             jdbc.sql("UPDATE photo SET deleted=1 WHERE id=:id").param("id", PHOTO_ID).update();
 
-            assertThat(processing.processNextZipPhoto(compressor)).isTrue();
-            assertThat(processing.processNextZipPhoto(compressor)).isFalse();
+            assertThat(processing.processNextPhoto(compressor)).isTrue();
+            assertThat(processing.processNextPhoto(compressor)).isFalse();
             var item = batchItemMapper.findForProcessing(PHOTO_ID);
             assertThat(item.getStatus().name()).isEqualTo("FAILED");
             assertThat(item.getTempLocalPath()).isNull();

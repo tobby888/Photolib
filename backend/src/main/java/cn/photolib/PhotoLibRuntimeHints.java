@@ -3,6 +3,9 @@ package cn.photolib;
 import cn.photolib.photo.PhotoTechnicalInfo;
 import com.aliyuncs.AcsError;
 import com.aliyuncs.dm.model.v20151123.SingleSendMailResponse;
+import com.aliyuncs.eci.model.v20180808.CreateContainerGroupResponse;
+import com.aliyuncs.eci.model.v20180808.DeleteContainerGroupResponse;
+import com.aliyuncs.eci.model.v20180808.DescribeContainerGroupsResponse;
 import com.aliyuncs.http.clients.ApacheHttpClient;
 import com.aliyuncs.http.clients.CompatibleUrlConnClient;
 import org.openxmlformats.schemas.drawingml.x2006.picture.CTPicture;
@@ -112,10 +115,13 @@ final class PhotoLibRuntimeHints implements RuntimeHintsRegistrar {
                 .registerPattern("project.properties")
                 .registerPattern("regions.txt");
 
-        hints.reflection().registerType(SingleSendMailResponse.class,
-                MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS,
-                MemberCategory.INVOKE_PUBLIC_METHODS,
-                MemberCategory.ACCESS_DECLARED_FIELDS);
+        for (Class<?> response : List.of(SingleSendMailResponse.class, CreateContainerGroupResponse.class,
+                DeleteContainerGroupResponse.class, DescribeContainerGroupsResponse.class)) {
+            hints.reflection().registerType(response,
+                    MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS,
+                    MemberCategory.INVOKE_PUBLIC_METHODS,
+                    MemberCategory.ACCESS_DECLARED_FIELDS);
+        }
         // DefaultAcsClient 解析非 2xx 错误响应时通过 AcsError.class.newInstance() 与 Gson 反射构造错误对象；
         // HttpClientFactory.buildClient() 则通过 Class.forName + 反射构造 HTTP 客户端实现。
         hints.reflection().registerType(AcsError.class,

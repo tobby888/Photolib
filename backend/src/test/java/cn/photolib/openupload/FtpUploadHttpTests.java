@@ -114,12 +114,12 @@ class FtpUploadHttpTests {
                 assertThat(queued(id)).isOne();
             }
             // 原回包丢失后，重试也可能到达已经领取、尚未处理完成的窗口。
-            jdbc.sql("DELETE FROM photo_ftp_queue WHERE photo_id=:id").param("id", id).update();
+            jdbc.sql("DELETE FROM photo_processing_queue WHERE photo_id=:id").param("id", id).update();
             mvc.perform(signed(post(photo + "/complete"), "401")).andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.status").value("PROCESSING"));
             assertThat(queued(id)).isZero();
-            assertThat(events.stream(PhotoProcessingService.FtpPhotosReady.class)).hasSize(1);
-            assertThat(events.stream(PhotoProcessingService.PhotoProcessRequested.class)).isEmpty();
+            assertThat(events.stream(PhotoProcessingService.PhotoProcessRequested.class))
+                    .containsExactly(new PhotoProcessingService.PhotoProcessRequested(id, cn.photolib.photo.ProcessingPriority.BATCH));
             mvc.perform(signed(get(photo), "401")).andExpect(jsonPath("$.data.status").value("PROCESSING"));
             assertThat(jdbc.sql("SELECT COUNT(*) FROM audit_log WHERE resource_type='FTP' AND operator_id=91151")
                     .query(Long.class).single()).isGreaterThan(0L);
@@ -129,7 +129,7 @@ class FtpUploadHttpTests {
     }
 
     private int queued(long photoId) {
-        return jdbc.sql("SELECT COUNT(*) FROM photo_ftp_queue WHERE photo_id=:id")
+        return jdbc.sql("SELECT COUNT(*) FROM photo_processing_queue WHERE photo_id=:id")
                 .param("id", photoId).query(Integer.class).single();
     }
 

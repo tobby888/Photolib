@@ -73,6 +73,8 @@ class BusinessFlowBehaviorIT {
     @Order(1)
     void adminCreatesCampusesAndAccountsThatMustChangeTheirInitialPassword() {
         adminToken = app.adminToken();
+        assertThat(api.status("POST", "/internal/eci/claim", adminToken, null))
+                .as("用户令牌不能领取 ECI 任务").isEqualTo(401);
 
         JsonNode campusA = api.post("/campuses", adminToken, body("code", "IT-A", "name", "行为测试校区A"));
         JsonNode campusB = api.post("/campuses", adminToken, body("code", "IT-B", "name", "行为测试校区B"));

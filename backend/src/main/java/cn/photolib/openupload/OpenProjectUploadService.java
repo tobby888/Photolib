@@ -12,6 +12,7 @@ import cn.photolib.photo.PhotoFilterCache;
 import cn.photolib.photo.PhotoProcessingService;
 import cn.photolib.photo.PhotoService;
 import cn.photolib.photo.PhotoTags;
+import cn.photolib.photo.ProcessingPriority;
 import cn.photolib.photo.PublicPhoto;
 import cn.photolib.photo.batch.BatchStatus;
 import cn.photolib.photo.batch.BatchUploadService;
@@ -399,15 +400,8 @@ public class OpenProjectUploadService {
         if (updated != 1) {
             throw new BusinessException(ErrorCode.RESOURCE_STATE_CONFLICT, "这张图片已经提交过了");
         }
-        if (photo.hasCameraSource()) {
-            // 与 PROCESSING 同事务提交。通知只负责唤醒，主站重启后仍能按编号从对象存储拉取原件。
-            if (photoMapper.enqueueFtpPhoto(photoId) != 1) {
-                throw new IllegalStateException("相机照片入队失败");
-            }
-            events.publishEvent(new PhotoProcessingService.FtpPhotosReady());
-        } else {
-            events.publishEvent(new PhotoProcessingService.PhotoProcessRequested(photoId));
-        }
+        events.publishEvent(new PhotoProcessingService.PhotoProcessRequested(photoId,
+                photo.hasCameraSource() ? ProcessingPriority.BATCH : ProcessingPriority.INTERACTIVE));
         return new UploadedPhoto(photo.getId(), photo.getTitle(), PhotoStatus.PROCESSING, null);
     }
 

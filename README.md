@@ -79,7 +79,7 @@ native/linux-x86_64/libvips-cpp.so.8.18.3
 
 `PHOTO_PROCESSING_THREADS` 的取值范围是 1～32，默认 1。每个线程都可能持有一张高像素图片的原生像素缓冲，提高线程数前应先评估内存峰值并使用真实相机图片压测。
 
-**多人上传 ZIP** 时，图库、分享链接和开放项目共用一个串行解包线程，压图队列由数据库保存（Flyway V94）。解包和压图可同时进行，ZIP 调度器一次只向原生处理池提交一张图片，单张上传仍可优先处理。2 核 2 GiB 且 MySQL 同机时建议保留默认线程数，将 `PHOTO_PROCESSING_TEMPORARY_DIRECTORY` 指向重启后仍存在的磁盘目录，避免内存盘。标签确认前请保持上传页面打开。详见[并发压测、恢复行为和部署注意事项](docs/ZIP_UPLOAD_BENCHMARK.md)。
+**多人上传 ZIP** 时，图库、分享链接和开放项目共用一个串行解包线程，压图使用[统一图片队列](#活动连拍与统一图片队列)（Flyway V97）。解包和压图可同时进行，单张上传仍可优先处理。2 核 2 GiB 且 MySQL 同机时建议保留默认线程数，将 `PHOTO_PROCESSING_TEMPORARY_DIRECTORY` 指向重启后仍存在的磁盘目录，避免内存盘。标签确认前请保持上传页面打开。详见[并发压测、恢复行为和部署注意事项](docs/ZIP_UPLOAD_BENCHMARK.md)。
 
 在 Linux x86-64 上，图库 ZIP 解包每累计写完至少 64 MiB 图片建立一个检查点。从第二个检查点起，若系统 `MemAvailable` 低于 200 MiB，程序会向内核提示可回收较早写完的临时文件缓存。下一次检查仍然偏低时再提示一次。实际回收由内核决定，文件仍保留到后续处理。读不到内存指标或系统不支持时继续原有流式解包，上传限额和图片处理线程数不变。
 
@@ -516,13 +516,59 @@ OSS 模式使用图片处理持久化生成 AVIF 预览。缩放边界为长边 
 
 独立服务 `photolib_ftp` 使用 PhotolibIdp 登录，接收相机显式 FTPS 上传。主站默认禁用其[专用接口](API.md#24-相机直传)。启用时用 `openssl rand -hex 32` 生成独立密钥，在两端设置相同的 `PHOTOLIB_FTP_TOKEN`。只有受信任的 FTP 服务应能访问此路径。配置主站用户同步及 `PROJECT_OPEN_UPLOAD`，确保摄影师已在 IdP 登记学号，且相应应用有权读取。主站不接收或存储相机密码。Caddy、证书授权、FTP 数据库与防火墙配置见 `photolib_ftp/README.md`。
 
-### 活动连拍与入库队列
+### 活动连拍与统一图片队列
 
-相机收到 FTP 成功应答时，FTP 服务已同步本地暂存并提交 `ftp_upload` 消息。FTP 消费者向主站申请上传票据，将原件直接 PUT 到 OSS，保存照片编号后调用 `complete`。主站检查选题、身份和存储对象，在同一事务中将照片置为 `PROCESSING` 并把编号写入 `photo_ftp_queue`。两边各用自己的 MySQL，不需要新增消息中间件，队列不存图片字节或签名链接。
+FTP 消费者向主站申请上传票据，将原件直接 PUT 到 OSS，保存照片编号后调用 `complete`。主站在同一事务中将照片置为 `PROCESSING` 并把编号写入 `photo_processing_queue`。网页、分享链接、开放项目、FTP 和 ZIP 共用这张表。单张互动上传优先，同一优先级按入队顺序领取。原片留在对象存储或 ZIP 工作目录。
 
-主站启动时由 Flyway 执行 `V96__ftp_photo_queue.sql`。事务提交后、应用启动时和每 30 秒唤醒一次消费者。无论积压多少张，相机队列一次最多向图片处理池提交一个后台任务。处理线程就绪后才领取编号，从 OSS 拉取原件、校验和生成成品及预览。网页单张上传和编辑可优先执行。未领取的待办在重启后继续消费，已领取后中断的任务沿用卡单恢复机制。主站维持单实例部署。
+主站仍按单实例部署。升级前停止旧进程并备份数据库，保留处理工作目录。Flyway V97 将原有 ZIP 和 FTP 待办合并后移除旧表。回退旧版时须同时恢复匹配的数据库结构和待办。事务提交后、应用启动时和每 30 秒唤醒本地消费者。每个原生处理线程就绪后才取一张，重启前未领取的照片仍在队列中，领取后中断的照片由卡单恢复任务接手。
 
-在主站库执行 `SELECT COUNT(*) FROM photo_ftp_queue` 可查看尚未领取的照片数。FTP 侧在主站确认入库后才清除暂存，摄影师可在上传记录查看最终状态。
+### 阿里云 ECI 应急处理
+
+默认 `ECI_ENABLED=false`，主站独立处理全部上传。启用后主站每 5 秒统计未领取且仍在处理中的 RAW 和 JPEG。PNG、GIF、编辑、预览重建和招募附件不计入。可用以下 SQL 核对积压。
+
+```sql
+SELECT COUNT(*) FROM photo_processing_queue q JOIN photo p ON p.id = q.photo_id
+WHERE p.deleted = 0 AND p.status = 'PROCESSING'
+  AND p.content_type IN ('image/jpeg', 'image/x-camera-raw');
+```
+
+| 待领取数 | 动作 | 新建实例规格 | Go 并发数 |
+| --- | --- | --- | --- |
+| 0～2 | 停止领取，等待在途处理结束后释放 | — | — |
+| 3～10 | 维持原状态 | — | — |
+| 11～30 | 尚无实例时申请一台 | 2 vCPU / 4 GiB | 1 |
+| 31～100 | 尚无实例时申请一台 | 4 vCPU / 8 GiB | 2 |
+| 101 及以上 | 尚无实例时申请一台 | 8 vCPU / 16 GiB | 4 |
+
+规格在申请时决定。主站和 ECI 竞争领取同一队列，本地处理始终继续。主站为每张图片分配 5 分钟租约，流式发送已校验原片。工作进程失败、回传文件无效或租约到期时改由本地处理，迟到或重复回传返回 409。主站负责成品校验、存储、预览、元数据和批次提交。实例超过 5 分钟未联系主站会被回收，单次运行上限 1 小时。云调用失败后 30 秒重试。
+
+#### 上线顺序
+
+1. 在 [Deplyt](https://github.com/tobby888/Deplyt) 配置私有 OSS 写入权限、独立的 `ECI_DEPLOY_TOKEN` 和 HTTPS 反向代理路径 `POST /v1/deploy/photolib-eci`。在 [PhotolibECI](https://github.com/tobby888/PhotolibECI) 配置同名 Actions Secret 及变量 `PHOTOLIB_DEPLOY_URL`。合并 PR 或直接推送到 `main` 时发布一次 Linux amd64 程序及运行库，OSS 对象为 `deplyt/photolib/eci/photolib-eci-linux-amd64.tar.gz`。
+2. 通过新版 Deplyt 发布主站 JAR。它会将 JAR 中的 `libvips-cpp.so.8.18.3` 和 `libphotolib-image.so` 分别上传到 `deplyt/photolib/eci/native/<该文件的 SHA-256>/<文件名>`。确认三个私有对象都带有 `x-oss-meta-sha256`。手动安装的 JAR 也应先经 Deplyt 归档，保证库与主站版本一致。
+3. 主站、ECI 和制品 Bucket 须在同一地域。主站需能访问 ECI VPC 接入点和 OSS 内网。ECI 需能访问同地域内网镜像、OSS 和主站，无需公网 IP 或入站端口。主站内网端口仅对工作实例的安全组开放，公网反向代理应阻断 `/api/v1/internal/eci/` 及其子路径。主站只接受携带当前实例令牌的内网直连请求。
+4. 首次使用 ECI 时完成服务关联角色授权。按 [环境变量模板](backend/.env.example) 填写下表并在 JAR 进程启用 `ECI_ENABLED=true`。无需创建 ACR 仓库、构建镜像或填写镜像地址。
+
+| 变量 | 要求 |
+| --- | --- |
+| `ECI_REGION_ID`、`ECI_VSWITCH_ID`、`ECI_SECURITY_GROUP_ID` | 目标地域及同一 VPC 内的交换机、安全组 |
+| `ECI_DEPLOYMENT_ID` | 每个部署独占，2～64 位小写字母、数字或中间短横线。启动时主站会清理同一 `photolib-eci-deployment` 标签的旧实例 |
+| `ECI_MAIN_URL` | 私网 IPv4 的 HTTP 地址，含端口，如 `http://10.0.0.10:8080` |
+| `ECI_BUCKET` | Deplyt 写入的私有制品 Bucket |
+| `ECI_ACCESS_KEY_ID`、`ECI_ACCESS_KEY_SECRET` | 主站专用 RAM 凭据，授予 `eci:CreateContainerGroup`、`eci:DescribeContainerGroups`、`eci:DeleteContainerGroup` 和制品桶内 `deplyt/photolib/eci/*` 的 `oss:GetObject` |
+
+主站在申请实例前检查三个 OSS 对象的摘要，并用运行中 JAR 的库文件计算对应的对象键。制品缺失或不匹配时继续本地处理，30 秒后重试。实例使用阿里云提供的[内网基础镜像](https://help.aliyun.com/zh/e-hpc/e-hpc-next/use-cases/e-hpc-cromwell-instant-gatk-best-practices) `registry-vpc.<地域>.aliyuncs.com/eci_open/centos:7`。各地域的[公共镜像](https://help.aliyun.com/zh/eci/user-guide/image/)供应可能不同。[CentOS 7 已结束维护](https://www.centos.org/centos-linux-eol/)，仅使用其非特权用户运行下载、校验和解包工具，业务进程使用随包提供的 Ubuntu 22.04 加载器、glibc 和 C++ 运行库。
+
+[CreateContainerGroup](https://help.aliyun.com/zh/eci/developer-reference/api-eci-2018-08-08-createcontainergroup/) 没有 ECS 的 UserData 字段。主站通过只读 ConfigFileVolume 下发 Base64 编码的 `user-data.sh`，以容器 Command 和 Arg 执行。脚本用有效期 10 分钟的 OSS 内网 HTTPS 签名地址下载运行包和两份图片库，逐一验证 SHA-256 后解包启动。工作进程无需长期云凭据，图片和结果仍直接走主站内网 HTTP。
+
+#### 本地联调
+
+在 [PhotolibECI](https://github.com/tobby888/PhotolibECI) 仓库用 `CGO_ENABLED=1 go build -o /tmp/photolib-eci .` 构建对应平台的工作进程。在本机私网网卡上运行以下命令，将 IP 换为自己的地址。测试使用临时目录、H2 和模拟云客户端，实际启动 Spring 和 Go，经 HTTP 传输合成 DNG 和 JPEG。
+
+```sh
+cd backend
+./mvnw -Dtest=EciPhotoHttpTests -Dphotolib.test-worker=/tmp/photolib-eci -Dphotolib.test-ip=10.0.0.10 test
+```
 
 ## 成员招募与公开报名页
 

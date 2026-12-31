@@ -120,7 +120,7 @@ class BatchUploadServiceTests {
         assertThat(service.progress(id, manager).items()).isEmpty();
         assertThat(service.get(id, manager).items()).hasSize(2);
         assertThat(jdbc.sql("""
-                SELECT COUNT(*) FROM photo_zip_queue q JOIN photo_upload_item i ON i.photo_id=q.photo_id
+                SELECT COUNT(*) FROM photo_processing_queue q JOIN photo_upload_item i ON i.photo_id=q.photo_id
                 WHERE i.batch_id=:id
                 """).param("id", id).query(Integer.class).single()).isOne();
         jdbc.sql("UPDATE photo_upload_item SET status='SUCCEEDED' WHERE batch_id=:id AND status='PROCESSING'")

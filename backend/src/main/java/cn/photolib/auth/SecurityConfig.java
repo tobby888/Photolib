@@ -1,12 +1,15 @@
 package cn.photolib.auth;
 
+import cn.photolib.photo.EciSession;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -21,7 +24,7 @@ public class SecurityConfig {
     private final AccessTokenFilter accessTokenFilter;
 
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectProvider<EciSession> eci) throws Exception {
         return http
                 .csrf(csrf -> csrf.disable())
                 .cors(cors -> {})
@@ -32,6 +35,10 @@ public class SecurityConfig {
                                         && "application/pdf".equals(response.getContentType()) ? "SAMEORIGIN" : "DENY")))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/api/v1/internal/eci/**").access((authentication, context) -> {
+                            EciSession session = eci.getIfAvailable();
+                            return new AuthorizationDecision(session != null && session.accepts(context.getRequest()));
+                        })
                         .requestMatchers("/api/v1/ftp/**").hasAuthority(FtpIngestAuthentication.AUTHORITY)
                         // 前端路由的 permitAll 只表示"匿名也能拿到 index.html"，
                         // 页面里的数据依旧要过 /api/v1/** 的鉴权。清单要和

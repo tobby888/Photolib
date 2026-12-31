@@ -27,7 +27,6 @@ import java.util.HexFormat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -41,7 +40,7 @@ class FtpUploadQueueIntegrationTests {
     @Autowired ObjectStorageService storage;
     @Autowired JdbcClient jdbc;
     @Autowired TransactionTemplate transactions;
-    @MockitoSpyBean FtpUploadDispatcher dispatcher;
+    @MockitoSpyBean PhotoUploadDispatcher dispatcher;
 
     @DynamicPropertySource
     static void directories(DynamicPropertyRegistry properties) {
@@ -81,14 +80,14 @@ class FtpUploadQueueIntegrationTests {
         assertThat(queued()).isZero();
         assertThat(jdbc.sql("SELECT COUNT(*) FROM photo WHERE status='UPLOADING'")
                 .query(Integer.class).single()).isEqualTo(ids.size());
-        verify(dispatcher, never()).photosReady(any());
+        verify(dispatcher, never()).photosReady();
 
         transactions.executeWithoutResult(tx -> {
             ids.forEach(id -> service.completeCameraUpload(user, id));
             assertThat(queued()).isEqualTo(ids.size());
-            verify(dispatcher, never()).photosReady(any());
+            verify(dispatcher, never()).photosReady();
         });
-        verify(dispatcher, times(ids.size())).photosReady(any());
+        verify(dispatcher, times(ids.size())).photosReady();
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
                 assertThat(jdbc.sql("SELECT id FROM photo WHERE status='AVAILABLE' AND thumbnail_object_key IS NOT NULL")
                         .query(Long.class).list()).containsExactlyInAnyOrderElementsOf(ids));
@@ -96,6 +95,6 @@ class FtpUploadQueueIntegrationTests {
     }
 
     private int queued() {
-        return jdbc.sql("SELECT COUNT(*) FROM photo_ftp_queue").query(Integer.class).single();
+        return jdbc.sql("SELECT COUNT(*) FROM photo_processing_queue").query(Integer.class).single();
     }
 }

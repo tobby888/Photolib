@@ -23,6 +23,7 @@
         <lombok.version>1.18.42</lombok.version>
         <aliyun-oss.version>3.18.3</aliyun-oss.version>
         <aliyun-dm.version>3.3.2</aliyun-dm.version>
+        <aliyun-eci.version>1.5.7</aliyun-eci.version>
         <poi.version>5.4.1</poi.version>
         <jsoup.version>1.23.2</jsoup.version>
         <jna.version>5.18.1</jna.version>
@@ -113,6 +114,11 @@
             <groupId>com.aliyun</groupId>
             <artifactId>aliyun-java-sdk-dm</artifactId>
             <version>${aliyun-dm.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.aliyun</groupId>
+            <artifactId>aliyun-java-sdk-eci</artifactId>
+            <version>${aliyun-eci.version}</version>
         </dependency>
         <!-- 两步验证里的安全密钥 / 通行密钥（WebAuthn）的服务端校验。 -->
         <dependency>

@@ -64,14 +64,14 @@ class StalledProcessingRecoveryJobTests {
     void zipPhotosWaitingInTheDatabaseNeverConsumeARecoveryAttempt() {
         insertPhoto(88_610L, "PROCESSING", 0, minutesAgo(180));
         insertBatchItem(88_610L);
-        jdbc.sql("INSERT INTO photo_zip_queue (photo_id) VALUES (88610)").update();
+        jdbc.sql("INSERT INTO photo_processing_queue (photo_id) VALUES (88610)").update();
         var result = job(1).recover();
         assertThat(result.failed()).isZero();
         assertThat(result.resubmitted()).isZero();
         assertThat(row(88_610L).recoveries()).isZero();
         verify(processing, never()).submit(anyLong());
         // A restart after claim still falls under the bounded recovery policy.
-        jdbc.sql("DELETE FROM photo_zip_queue WHERE photo_id=88610").update();
+        jdbc.sql("DELETE FROM photo_processing_queue WHERE photo_id=88610").update();
         assertThat(job(1).recover().resubmitted()).isOne();
         verify(processing).submit(88_610L);
     }
@@ -79,7 +79,7 @@ class StalledProcessingRecoveryJobTests {
     @Test
     void ftpBacklogCannotBeFailedOrResubmittedUntilClaimed() {
         insertPhoto(88_620L, "PROCESSING", 0, minutesAgo(180));
-        jdbc.sql("INSERT INTO photo_ftp_queue (photo_id) VALUES (88620)").update();
+        jdbc.sql("INSERT INTO photo_processing_queue (photo_id) VALUES (88620)").update();
         assertThat(job(0).recover().failed()).isZero();
         assertThat(job(1).recover().resubmitted()).isZero();
         assertThat(row(88_620L).version()).isOne();
@@ -87,7 +87,7 @@ class StalledProcessingRecoveryJobTests {
         verify(processing, never()).submit(anyLong());
 
         // 消费者领走以后若进程退出，下一次启动仍按原有的重试次数上限接手。
-        jdbc.sql("DELETE FROM photo_ftp_queue WHERE photo_id=88620").update();
+        jdbc.sql("DELETE FROM photo_processing_queue WHERE photo_id=88620").update();
         assertThat(job(1).recover().resubmitted()).isOne();
         verify(processing).submit(88_620L);
     }
