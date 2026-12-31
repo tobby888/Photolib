@@ -55,16 +55,16 @@
 | 后端 | Java 21、Spring Boot 4、Spring Security、MyBatis-Plus |
 | 数据 | MySQL 8、Flyway |
 | 文件与通知 | 阿里云 OSS、本地磁盘存储、阿里云 DirectMail |
-| 图片处理 | Zig、LibRaw、libjpeg-turbo、stb、libvips、JNA |
+| 图片处理 | PhotoLib RawLab V165（Rust、Zig、C）、libjpeg-turbo、libjxl、stb、libvips、JNA |
 | 导出与任务 | Apache POI、异步导出、异步 ZIP 处理 |
 
 所有 REST API 使用 `/api/v1` 前缀。前端采用 Hash Router，既可由 Vite 独立运行，也可打包进 Spring Boot Fat JAR 后从服务根路径访问。
 
 ### 原生图片处理
 
-成品图压缩、缩略图生成和后台预览图重建使用 `backend/native/` 的 Zig 原生组件。新上传走 `photoProcessingExecutor`，全库预览维护走独立的 `previewRegenerationExecutor`。小于或等于成品目标体积的普通 JPEG、PNG 保留原始字节和 EXIF，宽高会按 EXIF 方向换算。普通 JPEG 使用 libjpeg-turbo，优先尝试逐行编解码，超出目标体积时再走质量和尺寸搜索。普通 PNG 通过固定版本的 stb 从文件解码，保留透明通道。
+成品图压缩、缩略图生成和后台预览图重建使用 `backend/native/` 的原生组件。新上传走 `photoProcessingExecutor`，全库预览维护走独立的 `previewRegenerationExecutor`。小于或等于成品目标体积的普通 JPEG、PNG 保留原始字节和 EXIF，宽高会按 EXIF 方向换算。普通灰度和三通道 JPEG 由 RawLab V165 使用 libjpeg-turbo 压缩，重编码时按 EXIF 校正方向，并根据实际编码长度选择质量和尺寸。CMYK 和 YCCK 仍由原有流程处理。普通 PNG 通过固定版本的 stb 从文件解码，保留透明通道。
 
-需要重新编码时，达到 100 MP、任一边达到 30,000 像素、按实际通道数估算的像素缓冲超过 128 MiB，或 EXIF Orientation 不为 1 的图片改走 libvips 8.18.3，按需缩小并校正方向。JPEG 使用 4:2:0，在释放解码器后单独优化霍夫曼表。PNG 使用无损 compression 9。所有本地缩略图也走 libvips。原生层仍限制输入 100 MiB、输出 256 MiB、10 亿像素及单边 100,000 像素，关闭 libvips 缓存，并串行执行 libvips 操作。超出流式处理阈值的隔行 PNG 会被拒绝。大幅渐进式 JPEG 需要整幅图的 DCT 系数，估算时考虑色度抽样，系数超过 384 MiB 时提示改用基线 JPEG。该限制只覆盖系数缓冲，运行时还要为其他内存留出空间。
+JPEG 和 PNG 需要重新编码时，若达到 100 MP、任一边达到 30,000 像素或预计解码缓冲超过 128 MiB（JPEG 按每像素 3 字节计算），则由 libvips 8.18.3 按需缩小并校正方向。需要校正方向的 CMYK、YCCK 和 PNG 也走 libvips。libvips 输出 JPEG 时使用 4:2:0，在释放解码器后单独优化霍夫曼表。PNG 使用无损 compression 9。所有本地缩略图也走 libvips。原生层仍限制输入 100 MiB、输出 256 MiB、10 亿像素及单边 100,000 像素，关闭 libvips 缓存，并串行执行 libvips 操作。超出流式处理阈值的隔行 PNG 会被拒绝。大幅渐进式 JPEG 需要整幅图的 DCT 系数，估算时考虑色度抽样，系数超过 384 MiB 时提示改用基线 JPEG。该限制只覆盖系数缓冲，运行时还要为其他内存留出空间。
 
 构建阶段会生成并打包以下 x86-64 组件：
 
@@ -75,7 +75,7 @@ native/linux-x86_64/libphotolib-image.so
 native/linux-x86_64/libvips-cpp.so.8.18.3
 ```
 
-应用启动后按系统和架构加载对应组件。当前仅支持 Windows x86-64 和 Linux x86-64；Linux 运行环境需要 glibc 2.28+、`libstdc++.so.6`（至少提供 `GLIBCXX_3.4.22`）与 `libgcc_s.so.1`。首次原生构建需要联网下载并校验锁定版本的 LibRaw、libjpeg-turbo、stb 与 libvips 依赖包，后续可复用本地缓存；GPL/LGPL/MPL 许可正文改为随仓库分发在 `backend/native/licenses/`，构建时只按 SHA-256 校验、不再联网取回（gnu.org、mozilla.org 在部分构建网络上不可达，会让原生构建卡在连接超时）。Windows/Linux 发布流水线应分别在目标系统实际加载组件并运行图片处理测试，不能只检查另一平台资源是否存在。
+应用启动后按系统和架构加载对应组件。在 Apple Silicon 上构建时还会打包本机的 `native/darwin-aarch64/` 组件。Linux 运行环境需要 glibc 2.28+、`libstdc++.so.6`（至少提供 `GLIBCXX_3.4.22`）与 `libgcc_s.so.1`。首次原生构建需联网下载并校验锁定版本的 libjpeg-turbo、libjxl、stb、libvips 及相关依赖，后续可复用本地缓存。GPL、LGPL 和 MPL 许可正文随仓库分发在 `backend/native/licenses/`，构建时仅在本地校验 SHA-256。Windows/Linux 发布流水线应分别在目标系统实际加载组件并运行图片处理测试，不能只检查另一平台资源是否存在。
 
 `PHOTO_PROCESSING_THREADS` 的取值范围是 1～32，默认 1。每个线程都可能持有一张高像素图片的原生像素缓冲，提高线程数前应先评估内存峰值并使用真实相机图片压测。
 
@@ -92,7 +92,7 @@ native/linux-x86_64/libvips-cpp.so.8.18.3
 - Node.js 20+
 - Java 21
 - MySQL 8
-- Zig 0.16.x、CMake 3.24+、Ninja、NASM（构建后端或运行后端测试时需要）
+- 构建后端或运行后端测试需要 Zig 0.16.0、rustup（Rust stable）、CMake 3.24+、Ninja、NASM、curl 和 tar。macOS 还需要 Xcode 命令行工具和 patch。Maven 构建时自动补装缺少的 Rust 目标，详见[原生组件构建](backend/native/README.md#构建)。
 
 ### 1. 创建数据库
 
@@ -162,7 +162,7 @@ Linux 使用 `./mvnw clean package`。Maven 会自动安装隔离的 Node.js/npm
 backend/target/photolib-backend-0.1.0-SNAPSHOT.jar
 ```
 
-该 JAR 已包含后端、React 前端、分析 Worker、wasm-vips 加载器和全部 4 个 WASM 模块，以及两套服务端原生图片组件。在配置好数据库、存储和应用环境变量后，运行 `java -jar photolib-backend-0.1.0-SNAPSHOT.jar` 即可同时提供网页和 API。部署服务器不需要 Node.js、Maven、Zig、WASM CDN 或独立的前端服务。除 Java 21 外，Linux 仍须提供上文列出的 glibc、`libstdc++` 与 `libgcc_s` 运行库。
+该 JAR 已包含后端、React 前端、分析 Worker、wasm-vips 加载器和全部 4 个 WASM 模块，以及两套服务端原生图片组件。在配置好数据库、存储和应用环境变量后，运行 `java -jar photolib-backend-0.1.0-SNAPSHOT.jar` 即可同时提供网页和 API。部署服务器不需要 Node.js、Maven、Rust、Zig、WASM CDN 或独立的前端服务。除 Java 21 外，Linux 仍须提供上文列出的 glibc、`libstdc++` 与 `libgcc_s` 运行库。
 
 ### 图片详情的分析与部署验证
 
@@ -179,9 +179,10 @@ backend/target/photolib-backend-0.1.0-SNAPSHOT.jar
 `.github/workflows/build.yml` 在推送 `master`、推送 `v*` tag、提交 PR 或手动触发（workflow_dispatch）时运行：
 
 - **前端检查**：`npm ci` + `npm run lint` + `npm run build`，再切到 Node 22 跑 `npm test`（前端单测用 `--experimental-strip-types` 直接执行 `.ts`，Node 20 不支持该开关）。
-- **打包 JAR**：安装 JDK 21 与原生工具链（Zig、Ninja、NASM，CMake 由 runner 自带），执行 `./mvnw clean verify -Dphotolib.it.target=jar`。该命令同时跑后端测试（H2 内存库，不连 MySQL/OSS）、构建 React 前端并编译 Windows/Linux 两套原生图片组件，打包后再用 `java -jar` 启动 JAR 跑[行为测试](#原生镜像测试)（连 job 里的 MySQL 8 服务容器）；随后校验 JAR 内确实含有前端资源和两套原生库，最后把 JAR、Surefire / Failsafe 报告作为 workflow artifact 上传。
+- **打包 JAR**：安装 JDK 21 与原生工具链（Rust stable、Zig、Ninja、NASM，CMake 由 runner 自带），执行 `./mvnw clean verify -Dphotolib.it.target=jar`。该命令同时跑后端测试（H2 内存库，不连 MySQL/OSS）、构建 React 前端并编译 Windows/Linux 两套原生图片组件，打包后再用 `java -jar` 启动 JAR 跑[行为测试](#原生镜像测试)（连 job 里的 MySQL 8 服务容器）；随后校验 JAR 内确实含有前端资源和两套原生库，最后把 JAR、Surefire / Failsafe 报告作为 workflow artifact 上传。
+- **验证 Windows 图片库** 在 Windows runner 上加载打包 JAR 中的 libvips 和 PhotoLib DLL，使用竖版 DNG 验证显影、方向和 JPEG 重编码。
 - **构建原生二进制**：用 GraalVM 25 在宿主机完成前端、原生图片库与 Spring AOT，再在 AlmaLinux 8（glibc 2.28）容器内链接 `photolib` 可执行文件，校验伴随动态库与 glibc 版本后，在宿主机上启动这个可执行文件、跑与 JAR **完全相同**的行为测试，通过后才上传原生发布包。
-- **发布 Release**：只在推送 `v*` tag 时执行，且要等前两个任务都通过——附件一定来自跑通测试和产物校验的那次构建。
+- **发布 Release**：只在推送 `v*` tag 时执行，且要等前端、JAR、Windows 图片库和原生二进制检查全部通过。
   它直接取上一步的 workflow artifact（不重新构建），把附件按 tag 改名为 `photolib-backend-<tag>.jar` 后，
   用 `gh release create --generate-notes` 发布。带连字符的 tag（如 `v1.2.0-rc.1`）按预发布处理。
 
@@ -511,7 +512,7 @@ OSS 模式使用图片处理持久化生成 AVIF 预览。缩放边界为长边 
 
 ## 相机直传与 RAW 入库
 
-单图、需求交付、开放项目、上传链接、批量文件和 ZIP 均可上传相机 RAW。网页只规范化 MIME 并传输原始字节。主站校验原件后，通过 LibRaw 解码，在首次 JPEG 编码时使用 libjpeg-turbo 按目标体积压缩。缩略图和后续预览使用成品，查重仍按原始文件计算。原件按临时对象清理策略回收，摄影师应另存需要长期保留的 RAW。解码器、机型和像素限制见 [原生组件说明](backend/native/README.md)。
+单图、需求交付、开放项目、上传链接、批量文件和 ZIP 均可上传相机 RAW。网页只规范化 MIME 并传输原始字节。主站校验原件后，由 RawLab V165 解包和显影，再按目标体积编码为 JPEG。缩略图和后续预览使用成品，查重仍按原始文件计算。原件按临时对象清理策略回收，摄影师应另存需要长期保留的 RAW。解码器、机型和像素限制见 [原生组件说明](backend/native/README.md)。
 
 独立服务 `photolib_ftp` 使用 PhotolibIdp 登录，接收相机显式 FTPS 上传。主站默认禁用其[专用接口](API.md#24-相机直传)。启用时用 `openssl rand -hex 32` 生成独立密钥，在两端设置相同的 `PHOTOLIB_FTP_TOKEN`。只有受信任的 FTP 服务应能访问此路径。配置主站用户同步及 `PROJECT_OPEN_UPLOAD`，确保摄影师已在 IdP 登记学号，且相应应用有权读取。主站不接收或存储相机密码。Caddy、证书授权、FTP 数据库与防火墙配置见 `photolib_ftp/README.md`。
 
@@ -719,7 +720,7 @@ pytest -q
 PhotoLib/
 ├── src/                       # React 前端
 ├── backend/
-│   ├── native/                # Zig + LibRaw/libjpeg-turbo/stb/libvips 图片组件
+│   ├── native/                # RawLab、libjpeg-turbo、libjxl、stb、libvips 图片组件
 │   └── src/
 │       ├── main/java/         # Spring Boot 业务代码
 │       ├── main/resources/    # 配置与 Flyway 迁移

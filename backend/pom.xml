@@ -173,6 +173,8 @@
                 <targetPath>native</targetPath>
                 <includes>
                     <include>THIRD_PARTY_NOTICES.txt</include>
+                    <include>licenses/jxl/**</include>
+                    <include>licenses/libraw/**</include>
                 </includes>
             </resource>
         </resources>

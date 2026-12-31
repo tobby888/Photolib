@@ -14,8 +14,14 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
+#include "stb_image_resize2.h"
+/* STBIR_MOVE_2 (stb_image_resize2.h:3699) reads a pair of float
+ * coefficients as a word, sometimes only four-byte aligned. */
+typedef stbir_uint64 pl_stbir_word __attribute__((aligned(1), may_alias));
+#define stbir_uint64 pl_stbir_word
 #define STB_IMAGE_RESIZE_IMPLEMENTATION
 #include "stb_image_resize2.h"
+#undef stbir_uint64
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"

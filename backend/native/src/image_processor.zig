@@ -1,11 +1,10 @@
 const std = @import("std");
+const rawlab = @import("rawlab");
 
 const c = @cImport({
     @cInclude("stdlib.h");
     @cInclude("string.h");
     @cInclude("turbojpeg.h");
-    @cInclude("jpeg_stream.h");
-    @cInclude("raw_bridge.h");
     @cInclude("stb_bridge.h");
     @cInclude("vips_bridge.h");
 });
@@ -33,8 +32,6 @@ const NativeError = error{
     UnsupportedFormat,
     InvalidDimensions,
     DecodeFailed,
-    RawDecodeFailed,
-    RawTooLarge,
     EncodeFailed,
     ResizeFailed,
     OutOfMemory,
@@ -50,12 +47,7 @@ pub const PlDimensions = extern struct {
     error_message: [256]u8,
 };
 
-pub const PlFileResult = extern struct {
-    length: u64,
-    width: i32,
-    height: i32,
-    error_message: [256]u8,
-};
+pub const PlFileResult = rawlab.Result;
 
 pub const PlNormalizeResult = extern struct {
     width: i32,
@@ -138,9 +130,7 @@ export fn photolib_process_file(input_path: ?[*:0]const u8, output_path: ?[*:0]c
         c.pl_lock_large_image();
         defer c.pl_unlock_large_image();
         defer c.pl_trim_native_heap();
-        const processed = developRaw(source_path, target_bytes) catch |err|
-            return fail(&out.error_message, err);
-        return saveProcessed(processed, destination_path, out);
+        return rawlab.rawFile(source_path, destination_path, target_bytes, out);
     }
     if (!supportedFormat(format)) return fail(&out.error_message, NativeError.UnsupportedFormat);
     if (!supportedOutputFormat(output_format)) return fail(&out.error_message, NativeError.UnsupportedFormat);
@@ -169,25 +159,19 @@ export fn photolib_process_file(input_path: ?[*:0]const u8, output_path: ?[*:0]c
         .height = dimensions_result.height,
         .channels = dimensions_result.channels,
     };
-    if (requiresVips(dimensions, format, output_format, orientation)) {
+    // RawLab applies EXIF orientation itself. Keep CMYK, previews and
+    // images above the existing memory thresholds on their original paths.
+    const jpeg = operation == OP_COMPRESS and format == FORMAT_JPEG and
+        (dimensions.channels == 1 or dimensions.channels == 3);
+    if (requiresVips(dimensions, format, output_format, if (jpeg) 1 else orientation)) {
         return vipsProcess(source_path, destination_path, format, output_format, operation, target_bytes, max_dimension, quality, out);
     }
 
     defer c.pl_trim_native_heap();
-    if (operation == OP_COMPRESS and format == FORMAT_JPEG and dimensions.channels == 3) {
-        const status = c.pl_jpeg_try_full_size(source_path, destination_path, dimensions.width,
-            dimensions.height, JPEG_MAX_QUALITY, @min(target_bytes, MAX_OUTPUT_BYTES), &out.length);
-        switch (status) {
-            c.PL_JPEG_OK => {
-                out.width = dimensions.width;
-                out.height = dimensions.height;
-                return 0;
-            },
-            c.PL_JPEG_RETRY => c.pl_trim_native_heap(),
-            c.PL_JPEG_OUT_OF_MEMORY => return fail(&out.error_message, NativeError.OutOfMemory),
-            c.PL_JPEG_READ_FAILED => return fail(&out.error_message, NativeError.ReadFailed),
-            else => return fail(&out.error_message, NativeError.WriteFailed),
-        }
+    if (jpeg) {
+        const status = rawlab.pl_jpeg_file(source_path, destination_path, @min(target_bytes, MAX_OUTPUT_BYTES), out);
+        if (status != rawlab.profile_too_large) return status;
+        return vipsProcess(source_path, destination_path, format, output_format, operation, target_bytes, max_dimension, quality, out);
     }
 
     const processed = process(source_path, format, operation, target_bytes, max_dimension, quality, dimensions) catch |err|
@@ -253,8 +237,7 @@ fn supportedOutputFormat(format: i32) bool {
 fn requiresVips(dimensions: Dimensions, format: i32, output_format: i32, orientation: i32) bool {
     // Anything the legacy encoders cannot write has to go to libvips. That is
     // every preview now: turbojpeg and stb only emit JPEG and PNG, and previews
-    // are WebP. The finished object (OP_COMPRESS) keeps the split below, so its
-    // bytes stay exactly what they were.
+    // are WebP.
     if (output_format != format) return true;
 
     const pixels = @as(u64, @intCast(dimensions.width)) *
@@ -332,28 +315,6 @@ fn readFile(path: [*:0]const u8) NativeError!FileSource {
         return NativeError.InvalidInput;
     }
     return .{ .data = data, .length = length };
-}
-
-fn developRaw(path: [*:0]const u8, target_bytes: u64) NativeError!Processed {
-    var rgb: [*c]u8 = null;
-    var width: c_int = 0;
-    var height: c_int = 0;
-    {
-        const source = try readFile(path);
-        defer source.deinit();
-        switch (c.pl_raw_decode(source.data, source.length, LEGACY_MAX_DIMENSION, LEGACY_MAX_PIXELS, &rgb, &width, &height)) {
-            c.PL_RAW_OK => {},
-            c.PL_RAW_TOO_LARGE => return NativeError.RawTooLarge,
-            c.PL_RAW_OUT_OF_MEMORY => return NativeError.OutOfMemory,
-            else => return NativeError.RawDecodeFailed,
-        }
-    }
-    // Reuse the JPEG quality search directly on the developed RGB. There
-    // is no intermediate JPEG to decode and re-compress.
-    var pixels = Pixels{ .data = rgb, .width = width, .height = height, .channels = 3 };
-    defer pixels.deinit();
-    const encoded = try compressJpeg(&pixels, target_bytes);
-    return .{ .encoded = encoded, .width = pixels.width, .height = pixels.height };
 }
 
 fn process(path: [*:0]const u8, format: i32, operation: i32, target_bytes: u64, max_dimension: i32, quality: f64, dimensions: Dimensions) NativeError!Processed {
@@ -778,8 +739,6 @@ fn fail(buffer: *[256]u8, err: NativeError) i32 {
         NativeError.UnsupportedFormat => "不支持的图片格式",
         NativeError.InvalidDimensions => "图片像素尺寸超过安全上限",
         NativeError.DecodeFailed => "原生图片解码失败",
-        NativeError.RawDecodeFailed => "RAW 图片解码失败",
-        NativeError.RawTooLarge => "RAW 图片像素尺寸超过安全上限",
         NativeError.EncodeFailed => "原生图片编码失败",
         NativeError.ResizeFailed => "原生图片缩放失败",
         NativeError.OutOfMemory => "原生图片内存分配失败",
