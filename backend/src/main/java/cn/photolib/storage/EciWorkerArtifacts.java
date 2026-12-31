@@ -5,13 +5,20 @@ import com.aliyun.oss.OSS;
 import com.aliyun.oss.OSSClientBuilder;
 import com.aliyun.oss.common.auth.DefaultCredentialProvider;
 import com.aliyun.oss.common.comm.SignVersion;
+import org.springframework.core.io.ClassPathResource;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.Date;
+import java.util.HexFormat;
 
 /** 单独签发 Deplyt 私有制品的内网下载地址，避免使用图库对浏览器开放的签名端点。 */
 public class EciWorkerArtifacts implements AutoCloseable {
-    private static final String KEY = "deplyt/photolib/eci/photolib-eci-linux-amd64";
+    private static final String PREFIX = "deplyt/photolib/eci/";
     private final OSS oss;
     private final String bucket;
 
@@ -38,12 +45,31 @@ public class EciWorkerArtifacts implements AutoCloseable {
                 .build();
     }
 
-    public Download sign() {
-        String sha256 = oss.getObjectMetadata(bucket, KEY).getUserMetadata().get("sha256");
-        if (sha256 == null || !sha256.matches("[0-9a-f]{64}")) {
-            throw new IllegalStateException("ECI 制品缺少有效的 SHA-256 元数据");
+    public record Downloads(Download worker, Download vips, Download processor) {}
+
+    public Downloads sign() throws IOException, NoSuchAlgorithmException {
+        return new Downloads(sign(PREFIX + "photolib-eci-linux-amd64.tar.gz", null),
+                library("libvips-cpp.so.8.18.3"), library("libphotolib-image.so"));
+    }
+
+    // Deplyt 从已校验的 JAR 提取库。回滚时仍使用本 JAR 对应的内容，避免混用不同版本。
+    private Download library(String name) throws IOException, NoSuchAlgorithmException {
+        MessageDigest hash = MessageDigest.getInstance("SHA-256");
+        var resource = new ClassPathResource("native/linux-x86_64/" + name);
+        try (var input = new DigestInputStream(resource.getInputStream(), hash)) {
+            input.transferTo(OutputStream.nullOutputStream());
         }
-        return new Download(oss.generatePresignedUrl(bucket, KEY, Date.from(Instant.now().plusSeconds(600)))
+        String digest = HexFormat.of().formatHex(hash.digest());
+        return sign(PREFIX + "native/" + digest + "/" + name, digest);
+    }
+
+    private Download sign(String key, String expected) {
+        // 如果 Deplyt 尚未发布完依赖，在申请计费实例之前退出，本地队列继续运行。
+        String sha256 = oss.getObjectMetadata(bucket, key).getUserMetadata().get("sha256");
+        if (sha256 == null || !sha256.matches("[0-9a-f]{64}") || expected != null && !expected.equals(sha256)) {
+            throw new IllegalStateException("ECI 制品的 SHA-256 元数据缺失或不匹配");
+        }
+        return new Download(oss.generatePresignedUrl(bucket, key, Date.from(Instant.now().plusSeconds(600)))
                 .toExternalForm(), sha256);
     }
 

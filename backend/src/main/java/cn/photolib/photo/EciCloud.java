@@ -18,23 +18,16 @@ import com.aliyuncs.profile.DefaultProfile;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.security.DigestInputStream;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.HexFormat;
 import java.util.List;
 
 @Component
 @EnableConfigurationProperties(EciProperties.class)
 class EciCloud {
-    static final String VIPS_RESOURCE = "/native/linux-x86_64/libvips-cpp.so.8.18.3";
-    static final String PROCESSOR_RESOURCE = "/native/linux-x86_64/libphotolib-image.so";
     private static final String OWNER_TAG = "photolib-eci-deployment";
     private final EciProperties properties;
     private final IAcsClient client;
@@ -59,27 +52,28 @@ class EciCloud {
     }
 
     String create(String clientToken, String token, int workers) throws Exception {
-        EciWorkerArtifacts.Download download = artifacts.sign();
-        String url = download.url();
-        // ECI 每个环境变量值最多 256 字符，V4 签名 URL 分两段传递，脚本不拼接外部输入。
-        if (!url.startsWith("https://" + properties.bucket() + ".oss-" + properties.regionId()
-                + "-internal.aliyuncs.com/") || url.length() > 512) {
-            throw new IllegalArgumentException("ECI 制品内网签名地址无效");
-        }
+        var downloads = artifacts.sign();
+        var vars = new ArrayList<Container.EnvironmentVar>();
+        vars.add(env("PHOTOLIB_URL", properties.mainUrl()));
+        vars.add(env("PHOTOLIB_TOKEN", token));
+        vars.add(env("PHOTOLIB_WORKERS", String.valueOf(workers)));
+        addUrl(vars, "WORKER", downloads.worker().url());
+        addUrl(vars, "VIPS", downloads.vips().url());
+        addUrl(vars, "PROCESSOR", downloads.processor().url());
+
         Container container = new Container();
         container.setName("photolib-eci");
-        container.setImage(properties.image());
+        container.setImage("registry-vpc." + properties.regionId() + ".aliyuncs.com/eci_open/centos:7");
+        var security = new Container.SecurityContext();
+        security.setRunAsUser(65534L);
+        container.setSecurityContext(security);
         container.setEnvironmentVarHide(true);
-        container.setEnvironmentVars(List.of(
-                env("PHOTOLIB_URL", properties.mainUrl()), env("PHOTOLIB_TOKEN", token),
-                env("PHOTOLIB_WORKERS", String.valueOf(workers)),
-                env("OSS_FIRST", url.substring(0, url.length() / 2)),
-                env("OSS_LAST", url.substring(url.length() / 2))));
+        container.setEnvironmentVars(vars);
 
         // ECI 没有 ECS 的 UserData 参数，通过只读配置卷注入同等的 Base64 启动脚本。
         var script = new Volume.ConfigFileVolumeConfigFileToPath();
         script.setPath("user-data.sh");
-        script.setContent(Base64.getEncoder().encodeToString(userData(download.sha256()).getBytes(StandardCharsets.UTF_8)));
+        script.setContent(Base64.getEncoder().encodeToString(userData(downloads).getBytes(StandardCharsets.UTF_8)));
         Volume volume = new Volume();
         volume.setName("bootstrap");
         volume.setType("ConfigFileVolume");
@@ -171,37 +165,41 @@ class EciCloud {
         return env;
     }
 
-    private static String userData(String sha256) throws Exception {
+    private void addUrl(List<Container.EnvironmentVar> vars, String key, String url) {
+        // ECI 每个环境变量值最多 256 字符，签名地址只通过隐藏的变量传递。
+        if (!url.startsWith("https://" + properties.bucket() + ".oss-" + properties.regionId()
+                + "-internal.aliyuncs.com/") || url.length() > 512) {
+            throw new IllegalArgumentException("ECI 制品内网签名地址无效");
+        }
+        vars.add(env(key + "_FIRST", url.substring(0, url.length() / 2)));
+        vars.add(env(key + "_LAST", url.substring(url.length() / 2)));
+    }
+
+    // 官方基础镜像只负责下载、校验和解包。用随程序发布的加载器和运行库执行，避开旧系统的 glibc。
+    private static String userData(EciWorkerArtifacts.Downloads downloads) {
         return """
                 set -eu
                 umask 077
                 work=$(mktemp -d)
                 cd "$work"
+                # 镜像内的 curl 7.29 需要 HOME，容器的非特权 UID 没有 passwd 记录。
+                export HOME="$work"
                 fetch() {
-                    curl -q -fsS --noproxy '*' --connect-timeout 5 --max-time 90 --retry 2 "$@"
+                    curl -q -fsS --noproxy '*' --connect-timeout 5 --max-time 90 --retry 2 -o "$1" "$2"
                 }
-                fetch -o photolib-eci "$OSS_FIRST$OSS_LAST"
-                unset OSS_FIRST OSS_LAST
-                native="$PHOTOLIB_URL/api/v1/internal/eci/native"
-                auth="Authorization: Bearer $PHOTOLIB_TOKEN"
-                fetch -H "$auth" -o libvips-cpp.so.8.18.3 "$native/vips"
-                fetch -H "$auth" -o libphotolib-image.so "$native/processor"
+                fetch worker.tar.gz "$WORKER_FIRST$WORKER_LAST"
+                fetch libvips-cpp.so.8.18.3 "$VIPS_FIRST$VIPS_LAST"
+                fetch libphotolib-image.so "$PROCESSOR_FIRST$PROCESSOR_LAST"
+                unset WORKER_FIRST WORKER_LAST VIPS_FIRST VIPS_LAST PROCESSOR_FIRST PROCESSOR_LAST
                 sha256sum -c - <<'CHECKSUMS'
-                %s  photolib-eci
+                %s  worker.tar.gz
                 %s  libvips-cpp.so.8.18.3
                 %s  libphotolib-image.so
                 CHECKSUMS
-                chmod 700 photolib-eci
-                exec ./photolib-eci
-                """.formatted(sha256, sha256(VIPS_RESOURCE), sha256(PROCESSOR_RESOURCE));
-    }
-
-    private static String sha256(String resource) throws Exception {
-        MessageDigest hash = MessageDigest.getInstance("SHA-256");
-        try (var input = new DigestInputStream(new ClassPathResource(resource).getInputStream(), hash)) {
-            input.transferTo(OutputStream.nullOutputStream());
-        }
-        return HexFormat.of().formatHex(hash.digest());
+                tar -xzf worker.tar.gz
+                chmod 700 ld-linux-x86-64.so.2 photolib-eci
+                exec ./ld-linux-x86-64.so.2 --library-path . ./photolib-eci
+                """.formatted(downloads.worker().sha256(), downloads.vips().sha256(), downloads.processor().sha256());
     }
 
     @PreDestroy

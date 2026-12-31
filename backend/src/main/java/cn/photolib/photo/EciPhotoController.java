@@ -30,24 +30,6 @@ class EciPhotoController {
 
     private record Lease(PhotoProcessingService.RemotePhoto photo, Instant expires) {}
 
-    @GetMapping("/native/{library}")
-    void library(@PathVariable String library, HttpServletResponse response) throws IOException {
-        String resource = switch (library) {
-            case "vips" -> EciCloud.VIPS_RESOURCE;
-            case "processor" -> EciCloud.PROCESSOR_RESOURCE;
-            default -> null;
-        };
-        if (resource == null) {
-            response.setStatus(404);
-            return;
-        }
-        response.setContentType("application/octet-stream");
-        try (var stream = EciPhotoController.class.getResourceAsStream(resource)) {
-            if (stream == null) throw new IOException("缺少 Linux 原生图片组件");
-            stream.transferTo(response.getOutputStream());
-        }
-    }
-
     @PostMapping("/claim")
     @AuditSkip("内网工作进程轮询，上传、完成或失败由主站处理流程记录")
     void claim(HttpServletResponse response) throws IOException {

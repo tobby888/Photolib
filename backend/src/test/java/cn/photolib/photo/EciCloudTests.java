@@ -21,6 +21,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import java.util.Base64;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -28,10 +29,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class EciCloudTests {
-    private static final String IMAGE = "registry-vpc.cn-hangzhou.aliyuncs.com/test/ubuntu:22.04";
     private static final String URL = "https://test-bucket.oss-cn-hangzhou-internal.aliyuncs.com/worker?"
             + "x-oss-signature=" + "a".repeat(250);
     private final IAcsClient client = mock(IAcsClient.class);
@@ -39,7 +40,7 @@ class EciCloudTests {
     private final EciCloud cloud = new EciCloud(config("http://10.0.0.1:8080"), client, artifacts);
 
     private static EciProperties config(String url) {
-        return new EciProperties(true, "cn-hangzhou", "vsw-test", "sg-test", "test-prod", IMAGE,
+        return new EciProperties(true, "cn-hangzhou", "vsw-test", "sg-test", "test-prod",
                 url, "test-bucket", "test-id", "test-secret");
     }
 
@@ -49,7 +50,7 @@ class EciCloudTests {
         context.run(ctx -> assertThat(ctx.getBean(EciCloud.class).enabled()).isFalse());
         context.withPropertyValues("photolib.eci.enabled=true", "photolib.eci.region-id=cn-hangzhou",
                 "photolib.eci.v-switch-id=vsw-test", "photolib.eci.security-group-id=sg-test",
-                "photolib.eci.deployment-id=test-prod", "photolib.eci.image=" + IMAGE,
+                "photolib.eci.deployment-id=test-prod",
                 "photolib.eci.main-url=http://10.0.0.1:8080", "photolib.eci.bucket=test-bucket",
                 "photolib.eci.access-key-id=test-id", "photolib.eci.access-key-secret=test-secret")
                 .run(ctx -> assertThat(ctx).hasSingleBean(EciCloud.class).getBean(EciProperties.class)
@@ -70,7 +71,10 @@ class EciCloudTests {
         var response = new CreateContainerGroupResponse();
         response.setContainerGroupId("eci-test");
         when(client.getAcsResponse(any(CreateContainerGroupRequest.class))).thenReturn(response);
-        when(artifacts.sign()).thenReturn(new EciWorkerArtifacts.Download(URL, "f".repeat(64)));
+        when(artifacts.sign()).thenReturn(new EciWorkerArtifacts.Downloads(
+                new EciWorkerArtifacts.Download(URL, "f".repeat(64)),
+                new EciWorkerArtifacts.Download(URL.replace("worker", "vips"), "a".repeat(64)),
+                new EciWorkerArtifacts.Download(URL.replace("worker", "processor"), "b".repeat(64))));
         assertThat(cloud.create("client-id", "test-token", workers)).isEqualTo("eci-test");
         var captor = ArgumentCaptor.forClass(CreateContainerGroupRequest.class);
         verify(client).getAcsResponse(captor.capture());
@@ -83,8 +87,14 @@ class EciCloudTests {
         assertThat(request.getClientToken()).isEqualTo("client-id");
         assertThat(request.getTags().getFirst().getValue()).isEqualTo("test-prod");
         var container = request.getContainers().getFirst();
+        assertThat(container.getImage()).isEqualTo("registry-vpc.cn-hangzhou.aliyuncs.com/eci_open/centos:7");
+        assertThat(container.getSecurityContext().getRunAsUser()).isEqualTo(65534L);
         assertThat(container.getEnvironmentVarHide()).isTrue();
-        assertThat(container.getEnvironmentVars()).allMatch(env -> env.getValue().length() <= 256);
+        var env = container.getEnvironmentVars().stream().collect(Collectors.toMap(v -> v.getKey(), v -> v.getValue()));
+        assertThat(env.get("WORKER_FIRST") + env.get("WORKER_LAST")).isEqualTo(URL);
+        assertThat(env.get("VIPS_FIRST") + env.get("VIPS_LAST")).isEqualTo(URL.replace("worker", "vips"));
+        assertThat(env.get("PROCESSOR_FIRST") + env.get("PROCESSOR_LAST")).isEqualTo(URL.replace("worker", "processor"));
+        assertThat(container.getEnvironmentVars()).allMatch(v -> v.getValue().length() <= 256);
         assertThat(container.getCommands()).containsExactly("/bin/sh");
         assertThat(container.getArgs()).containsExactly("/bootstrap/user-data.sh");
 
@@ -99,9 +109,23 @@ class EciCloudTests {
         assertThat(new String(signed.getHttpContent(), UTF_8)).contains("test-token", "x-oss-signature");
         String data = request.getSysBodyParameters().get("Volume.1.ConfigFileVolume.ConfigFileToPath.1.Content");
         assertThat(new String(Base64.getDecoder().decode(data), UTF_8))
-                .containsSubsequence("fetch -o photolib-eci", "libvips-cpp", "libphotolib-image",
-                        "sha256sum -c", "f".repeat(64), "exec ./photolib-eci")
-                .doesNotContain("test-token", "x-oss-signature", "test-secret");
+                .containsSubsequence("export HOME=\"$work\"", "fetch worker.tar.gz", "$WORKER_FIRST$WORKER_LAST", "$VIPS_FIRST$VIPS_LAST",
+                        "$PROCESSOR_FIRST$PROCESSOR_LAST", "unset WORKER_FIRST", "sha256sum -c",
+                        "f".repeat(64) + "  worker.tar.gz", "a".repeat(64) + "  libvips-cpp.so.8.18.3",
+                        "b".repeat(64) + "  libphotolib-image.so", "tar -xzf worker.tar.gz",
+                        "exec ./ld-linux-x86-64.so.2 --library-path . ./photolib-eci")
+                .doesNotContain("test-token", "x-oss-signature", "test-secret", "PHOTOLIB_URL", "PHOTOLIB_TOKEN");
+    }
+
+    @Test
+    void neverCreatesBillableGroupForMissingOrPublicArtifacts() throws Exception {
+        var valid = new EciWorkerArtifacts.Download(URL, "a".repeat(64));
+        var invalid = new EciWorkerArtifacts.Download(URL.replace("-internal", ""), "b".repeat(64));
+        when(artifacts.sign()).thenThrow(new IllegalStateException())
+                .thenReturn(new EciWorkerArtifacts.Downloads(valid, valid, invalid));
+        assertThatThrownBy(() -> cloud.create("id", "token", 1)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> cloud.create("id", "token", 1)).isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(client);
     }
 
     @Test

@@ -544,20 +544,22 @@ WHERE p.deleted = 0 AND p.status = 'PROCESSING'
 
 #### 上线顺序
 
-1. 在 [Deplyt](https://github.com/tobby888/Deplyt) 配置私有 OSS 写入权限、独立的 `ECI_DEPLOY_TOKEN` 和 HTTPS 反向代理路径 `POST /v1/deploy/photolib-eci`。在 [PhotolibECI](https://github.com/tobby888/PhotolibECI) 配置同名 Actions Secret 及变量 `PHOTOLIB_DEPLOY_URL`。合并 PR 或直接推送到 `main` 都由一次 push 触发构建发布。先确认私有对象 `deplyt/photolib/eci/photolib-eci-linux-amd64` 已存在并带有 `x-oss-meta-sha256`。
-2. 让主站、ECI、制品 Bucket 和 ACR 镜像位于同一地域。主站需能访问 ECI VPC 接入点和 OSS 内网。ECI 无需公网 IP 或入站端口。仅允许工作实例的安全组访问主站内网端口，公网反向代理应阻断 `/api/v1/internal/eci/*` 及其子路径。主站只接受携带当前实例令牌的内网直连请求。
-3. 按 [环境变量模板](backend/.env.example) 填写下表并在 JAR 进程启用 `ECI_ENABLED=true`。首次使用 ECI 需先完成服务关联角色授权。
+1. 在 [Deplyt](https://github.com/tobby888/Deplyt) 配置私有 OSS 写入权限、独立的 `ECI_DEPLOY_TOKEN` 和 HTTPS 反向代理路径 `POST /v1/deploy/photolib-eci`。在 [PhotolibECI](https://github.com/tobby888/PhotolibECI) 配置同名 Actions Secret 及变量 `PHOTOLIB_DEPLOY_URL`。合并 PR 或直接推送到 `main` 时发布一次 Linux amd64 程序及运行库，OSS 对象为 `deplyt/photolib/eci/photolib-eci-linux-amd64.tar.gz`。
+2. 通过新版 Deplyt 发布主站 JAR。它会将 JAR 中的 `libvips-cpp.so.8.18.3` 和 `libphotolib-image.so` 分别上传到 `deplyt/photolib/eci/native/<该文件的 SHA-256>/<文件名>`。确认三个私有对象都带有 `x-oss-meta-sha256`。手动安装的 JAR 也应先经 Deplyt 归档，保证库与主站版本一致。
+3. 主站、ECI 和制品 Bucket 须在同一地域。主站需能访问 ECI VPC 接入点和 OSS 内网。ECI 需能访问同地域内网镜像、OSS 和主站，无需公网 IP 或入站端口。主站内网端口仅对工作实例的安全组开放，公网反向代理应阻断 `/api/v1/internal/eci/` 及其子路径。主站只接受携带当前实例令牌的内网直连请求。
+4. 首次使用 ECI 时完成服务关联角色授权。按 [环境变量模板](backend/.env.example) 填写下表并在 JAR 进程启用 `ECI_ENABLED=true`。无需创建 ACR 仓库、构建镜像或填写镜像地址。
 
 | 变量 | 要求 |
 | --- | --- |
 | `ECI_REGION_ID`、`ECI_VSWITCH_ID`、`ECI_SECURITY_GROUP_ID` | 目标地域及同一 VPC 内的交换机、安全组 |
 | `ECI_DEPLOYMENT_ID` | 每个部署独占，2～64 位小写字母、数字或中间短横线。启动时主站会清理同一 `photolib-eci-deployment` 标签的旧实例 |
 | `ECI_MAIN_URL` | 私网 IPv4 的 HTTP 地址，含端口，如 `http://10.0.0.10:8080` |
-| `ECI_IMAGE` | ECI 可从同地域 ACR 内网免密拉取的 Linux amd64 镜像。需 glibc 2.35+、libstdc++、libgcc、CA 证书、sh、curl、mktemp、sha256sum 和允许执行的临时目录 |
 | `ECI_BUCKET` | Deplyt 写入的私有制品 Bucket |
-| `ECI_ACCESS_KEY_ID`、`ECI_ACCESS_KEY_SECRET` | 主站专用 RAM 凭据，仅授予所需的 `eci:CreateContainerGroup`、`eci:DescribeContainerGroups`、`eci:DeleteContainerGroup` 和上述制品的 `oss:GetObject` |
+| `ECI_ACCESS_KEY_ID`、`ECI_ACCESS_KEY_SECRET` | 主站专用 RAM 凭据，授予 `eci:CreateContainerGroup`、`eci:DescribeContainerGroups`、`eci:DeleteContainerGroup` 和制品桶内 `deplyt/photolib/eci/*` 的 `oss:GetObject` |
 
-[CreateContainerGroup](https://help.aliyun.com/zh/eci/developer-reference/api-eci-2018-08-08-createcontainergroup/) 没有 ECS 的 UserData 字段。主站通过只读 ConfigFileVolume 下发 Base64 编码的 `user-data.sh`，以容器 Command 和 Arg 执行。脚本用有效期 10 分钟的 OSS 内网签名地址下载可执行文件，从主站内部接口下载 JAR 内同版 libvips 和 RawLab 图片组件，逐一验证 SHA-256 后启动。工作进程无需长期云凭据。
+主站在申请实例前检查三个 OSS 对象的摘要，并用运行中 JAR 的库文件计算对应的对象键。制品缺失或不匹配时继续本地处理，30 秒后重试。实例使用阿里云提供的[内网基础镜像](https://help.aliyun.com/zh/e-hpc/e-hpc-next/use-cases/e-hpc-cromwell-instant-gatk-best-practices) `registry-vpc.<地域>.aliyuncs.com/eci_open/centos:7`。各地域的[公共镜像](https://help.aliyun.com/zh/eci/user-guide/image/)供应可能不同。[CentOS 7 已结束维护](https://www.centos.org/centos-linux-eol/)，仅使用其非特权用户运行下载、校验和解包工具，业务进程使用随包提供的 Ubuntu 22.04 加载器、glibc 和 C++ 运行库。
+
+[CreateContainerGroup](https://help.aliyun.com/zh/eci/developer-reference/api-eci-2018-08-08-createcontainergroup/) 没有 ECS 的 UserData 字段。主站通过只读 ConfigFileVolume 下发 Base64 编码的 `user-data.sh`，以容器 Command 和 Arg 执行。脚本用有效期 10 分钟的 OSS 内网 HTTPS 签名地址下载运行包和两份图片库，逐一验证 SHA-256 后解包启动。工作进程无需长期云凭据，图片和结果仍直接走主站内网 HTTP。
 
 #### 本地联调
 

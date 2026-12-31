@@ -45,7 +45,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "server.address=${photolib.test-ip:127.0.0.1}", "photolib.eci.enabled=true",
         "photolib.eci.region-id=cn-hangzhou", "photolib.eci.v-switch-id=vsw-test",
         "photolib.eci.security-group-id=sg-test", "photolib.eci.deployment-id=photolib-test",
-        "photolib.eci.image=registry-vpc.cn-hangzhou.aliyuncs.com/test/base:1",
         "photolib.eci.main-url=http://10.0.0.1:8080", "photolib.eci.bucket=test-bucket",
         "photolib.eci.access-key-id=test", "photolib.eci.access-key-secret=test"
 })
@@ -113,7 +112,7 @@ class EciPhotoHttpTests {
         mvc.perform(post(API + "/claim").header("Authorization", "Bearer wrong")
                 .with(req -> { req.setRemoteAddr("10.0.0.9"); return req; })).andExpect(status().isUnauthorized());
         mvc.perform(get(API + "/native/processor").header("Authorization", "Bearer test-session")
-                .with(req -> { req.setRemoteAddr("10.0.0.9"); return req; })).andExpect(status().isOk());
+                .with(req -> { req.setRemoteAddr("10.0.0.9"); return req; })).andExpect(status().isNotFound());
         mvc.perform(worker("/claim")).andExpect(status().isNoContent());
     }
 

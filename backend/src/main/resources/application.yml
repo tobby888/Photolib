@@ -120,7 +120,6 @@ photolib:
     v-switch-id: ${ECI_VSWITCH_ID:}
     security-group-id: ${ECI_SECURITY_GROUP_ID:}
     deployment-id: ${ECI_DEPLOYMENT_ID:}
-    image: ${ECI_IMAGE:}
     main-url: ${ECI_MAIN_URL:}
     bucket: ${ECI_BUCKET:}
     access-key-id: ${ECI_ACCESS_KEY_ID:}
