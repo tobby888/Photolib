@@ -45,6 +45,9 @@ import cn.photolib.user.mapper.UserMapper;
 import cn.photolib.worklog.model.WorklogSource;
 import com.aliyuncs.AcsError;
 import com.aliyuncs.dm.model.v20151123.SingleSendMailResponse;
+import com.aliyuncs.eci.model.v20180808.CreateContainerGroupResponse;
+import com.aliyuncs.eci.model.v20180808.DeleteContainerGroupResponse;
+import com.aliyuncs.eci.model.v20180808.DescribeContainerGroupsResponse;
 import com.aliyuncs.http.clients.ApacheHttpClient;
 import com.aliyuncs.http.clients.CompatibleUrlConnClient;
 import com.baomidou.mybatisplus.core.handlers.CompositeEnumTypeHandler;
@@ -132,6 +135,9 @@ class NativeRuntimeHintsTests {
 
         assertThat(RuntimeHintsPredicates.reflection().onType(CTPicture[].class)).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(SingleSendMailResponse.class)).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection().onType(CreateContainerGroupResponse.class)).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection().onType(DeleteContainerGroupResponse.class)).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection().onType(DescribeContainerGroupsResponse.class)).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(AcsError.class)).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(ApacheHttpClient.class)
                 .withMemberCategory(MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS)).accepts(hints);

@@ -158,9 +158,8 @@ class OpenProjectUploadTests {
         Long id = handIn(member, "a", List.of());
         assertThat(events.stream(PhotoProcessingService.PhotoProcessRequested.class))
                 .containsExactly(new PhotoProcessingService.PhotoProcessRequested(id));
-        assertThat(events.stream(PhotoProcessingService.FtpPhotosReady.class)).isEmpty();
-        assertThat(jdbc.sql("SELECT COUNT(*) FROM photo_ftp_queue WHERE photo_id=:id")
-                .param("id", id).query(Integer.class).single()).isZero();
+        assertThat(jdbc.sql("SELECT interactive FROM photo_processing_queue WHERE photo_id=:id")
+                .param("id", id).query(Integer.class).single()).isOne();
     }
 
     // ------------------------------------------------------------------ 权限

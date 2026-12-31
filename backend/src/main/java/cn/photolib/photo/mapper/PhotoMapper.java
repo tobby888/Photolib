@@ -13,14 +13,26 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 public interface PhotoMapper extends BaseMapper<PhotoEntity> {
-    @Insert("INSERT INTO photo_ftp_queue (photo_id) VALUES (#{id})")
-    int enqueueFtpPhoto(@Param("id") Long id);
+    @Insert("INSERT INTO photo_processing_queue (photo_id, interactive) VALUES (#{id}, #{interactive})")
+    int enqueuePhoto(@Param("id") Long id, @Param("interactive") boolean interactive);
 
-    @Select("SELECT photo_id FROM photo_ftp_queue ORDER BY photo_id LIMIT 1")
-    Long nextFtpPhoto();
+    @Select("SELECT photo_id FROM photo_processing_queue ORDER BY interactive DESC, sequence_id LIMIT 1")
+    Long nextPhoto();
 
-    @Delete("DELETE FROM photo_ftp_queue WHERE photo_id = #{id}")
-    int claimFtpPhoto(@Param("id") Long id);
+    String ECI_PENDING = """
+            FROM photo_processing_queue q JOIN photo p ON p.id = q.photo_id
+            WHERE p.deleted = 0 AND p.status = 'PROCESSING'
+              AND p.content_type IN ('image/jpeg', 'image/x-camera-raw')
+            """;
+
+    @Select("SELECT COUNT(*) " + ECI_PENDING)
+    int countEciPhotos();
+
+    @Select("SELECT q.photo_id " + ECI_PENDING + " ORDER BY q.interactive DESC, q.sequence_id LIMIT 1")
+    Long nextEciPhoto();
+
+    @Delete("DELETE FROM photo_processing_queue WHERE photo_id = #{id}")
+    int claimPhoto(@Param("id") Long id);
 
     // 该列不映射到 PhotoEntity，图库列表不会为每一行读取 JSON。
     @Select("SELECT technical_json FROM photo WHERE id=#{id} AND deleted=0 AND object_key=#{key}")

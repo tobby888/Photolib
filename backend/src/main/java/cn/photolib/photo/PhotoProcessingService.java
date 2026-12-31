@@ -19,10 +19,9 @@ import cn.photolib.user.model.UserEntity;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.transaction.event.TransactionPhase;
-import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.util.StringUtils;
 
 import java.io.InputStream;
@@ -39,7 +38,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.ToIntFunction;
 
 @Service
 @RequiredArgsConstructor
@@ -81,66 +79,83 @@ public class PhotoProcessingService {
         this.statisticsCache = statisticsCache;
     }
 
-    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    /** 同步监听，待办与 PROCESSING 同事务提交。提交后才由调度器唤醒处理线程。 */
+    @EventListener
     public void onRequested(PhotoProcessRequested event) {
-        submit(event.photoId(), event.priority()).exceptionally(exception -> {
-            log.error("提交的图片处理任务异常结束: photoId={}", event.photoId(), exception);
-            return null;
-        });
+        photoMapper.enqueuePhoto(event.photoId(), event.priority() == ProcessingPriority.INTERACTIVE);
     }
 
-    /**
-     * 本进程提交了、还没跑完的照片（排队中或正在处理）。
-     *
-     * <p>{@link StalledProcessingRecoveryJob} 靠它区分"真的卡住了"和"只是在排队"：处理池的
-     * 队列能放 1000 个任务，活动当天积压超过任何固定阈值都很正常，单看 {@code updated_at}
-     * 会把排着队的照片再提交一遍。JVM 重启后这个集合是空的，于是留在 {@code PROCESSING} 的
-     * 行（排除仍在 ZIP 和 FTP 队列中的）都成了恢复对象。前提是单实例部署（README）；多实例时
-     * 别的实例的在途任务不在这里，只剩时间阈值一道保护。</p>
-     */
+    // 单实例部署。领取后若进程中断，未完成的 PROCESSING 行由卡单恢复任务接手。
     private final Set<Long> inFlight = ConcurrentHashMap.newKeySet();
 
-    boolean processNextZipPhoto(ImageCompressor compressor) {
-        PhotoUploadItemEntity item = batchItemMapper.nextZipPhoto();
-        if (item == null) return false;
-        return processQueuedPhoto(item.getPhotoId(), compressor, item.getId() == null ? null : item,
-                batchItemMapper::claimZipPhoto);
-    }
-
-    boolean processNextFtpPhoto(ImageCompressor compressor) {
-        Long photoId = photoMapper.nextFtpPhoto();
-        return photoId != null && processQueuedPhoto(photoId, compressor, null, photoMapper::claimFtpPhoto);
-    }
-
-    /** 工作线程就绪才领取。只有删除队列行成功者可处理原件，领取后崩溃由卡单恢复任务接手。 */
-    private boolean processQueuedPhoto(Long photoId, ImageCompressor compressor, PhotoUploadItemEntity item,
-                                       ToIntFunction<Long> claim) {
-        // 先登记再删除队列行，卡单恢复任务始终能在两处之一看到它。
-        if (!inFlight.add(photoId)) return false;
+    /** 只串行化领取，不在锁内做文件 I/O。先登记再删除，恢复任务总能在一处看到它。 */
+    private synchronized Long claim(boolean remote) {
+        Long id = remote ? photoMapper.nextEciPhoto() : photoMapper.nextPhoto();
+        if (id == null || !inFlight.add(id)) return null;
         try {
-            if (claim.applyAsInt(photoId) == 1) {
-                process(photoId, compressor, item);
-            }
+            if (photoMapper.claimPhoto(id) == 1) return id;
+        } catch (RuntimeException ex) {
+            inFlight.remove(id);
+            throw ex;
+        }
+        inFlight.remove(id);
+        return null;
+    }
+
+    boolean processNextPhoto(ImageCompressor compressor) {
+        Long id = claim(false);
+        if (id == null) return false;
+        try {
+            process(id, compressor, null, null);
             return true;
         } finally {
-            inFlight.remove(photoId);
+            inFlight.remove(id);
         }
     }
 
-    /** 不知道来源时（恢复任务重提交）：属于某个批次就按批量排队，否则按单张。 */
-    CompletableFuture<Void> submit(Long photoId) {
-        return submit(photoId, batchItemMapper.findForProcessing(photoId) == null
-                ? ProcessingPriority.INTERACTIVE : ProcessingPriority.BATCH);
+    record RemotePhoto(long id, String type, Path directory, Path source) {}
+
+    RemotePhoto claimRemote() {
+        Long id = claim(true);
+        if (id == null) return null;
+        Path directory = null;
+        try {
+            PhotoEntity photo = photoMapper.selectById(id);
+            if (photo != null && photo.getStatus() == PhotoStatus.PROCESSING) {
+                directory = workspace.createTaskDirectory(id);
+                Path source = verifiedSource(photo, batchItemMapper.findForProcessing(id), directory);
+                return new RemotePhoto(id, photo.getContentType(), directory, source);
+            }
+        } catch (Exception ex) {
+            log.warn("ECI 原片准备失败，转回本地处理: photoId={}", id, ex);
+        }
+        cleanupTaskDirectory(directory);
+        submitClaimed(id, ProcessingPriority.BATCH, null, null);
+        return null;
     }
 
-    CompletableFuture<Void> submit(Long photoId, ProcessingPriority priority) {
-        inFlight.add(photoId);
+    CompletableFuture<Void> finishRemote(RemotePhoto photo, Path jpeg) {
+        return submitClaimed(photo.id(), ProcessingPriority.BATCH, photo, jpeg);
+    }
+
+    /** 恢复任务与已领取的远程任务都不再入库排队，避免反复交给故障实例。 */
+    CompletableFuture<Void> submit(Long photoId) {
+        ProcessingPriority priority = batchItemMapper.findForProcessing(photoId) == null
+                ? ProcessingPriority.INTERACTIVE : ProcessingPriority.BATCH;
+        if (!inFlight.add(photoId)) return CompletableFuture.completedFuture(null);
+        return submitClaimed(photoId, priority, null, null);
+    }
+
+    private CompletableFuture<Void> submitClaimed(Long id, ProcessingPriority priority, RemotePhoto remote, Path jpeg) {
         CompletableFuture<Void> task = nativeTasks.submit(compressor -> {
-            process(photoId, compressor, batchItemMapper.findForProcessing(photoId));
+            process(id, compressor, remote, jpeg);
             return null;
         }, priority);
-        // 被执行器拒绝（队列满）时 future 立刻以异常结束，同样要放掉，让恢复任务之后接手。
-        return task.whenComplete((ignored, failure) -> inFlight.remove(photoId));
+        return task.whenComplete((ignored, failure) -> {
+            if (remote != null) cleanupTaskDirectory(remote.directory());
+            inFlight.remove(id);
+            if (failure != null) log.error("提交的图片处理任务异常结束: photoId={}", id, failure);
+        });
     }
 
     /** 这张照片是否已经在本进程的处理池里（排队或正在跑）。 */
@@ -148,7 +163,47 @@ public class PhotoProcessingService {
         return inFlight.contains(photoId);
     }
 
-    private void process(Long photoId, ImageCompressor compressor, PhotoUploadItemEntity batchItem) {
+    private Path verifiedSource(PhotoEntity photo, PhotoUploadItemEntity item, Path directory) throws Exception {
+        Path source;
+        String downloadedHash = null;
+        if (item != null && item.getTempLocalPath() != null) {
+            source = workspace.resolveStoredPath(item.getTempLocalPath());
+        } else {
+            source = workspace.taskFile(directory, "source" + ImageUploadPolicy.extension(photo.getContentType()));
+            downloadedHash = downloadOriginal(photo, source);
+        }
+        long size = Files.size(source);
+        if (size <= 0 || size > properties.imageMaxBytes()) throw new IllegalArgumentException("图片超过 100 MiB");
+        validateMagic(source, photo.getContentType());
+        if (!"0".repeat(64).equals(photo.getSha256())) {
+            String actual = downloadedHash == null ? sha256(source) : downloadedHash;
+            if (!actual.equalsIgnoreCase(photo.getSha256())) throw new IllegalArgumentException("图片 SHA-256 校验失败");
+        }
+        return source;
+    }
+
+    private ImageCompressor.FileResult prepareUpload(ImageCompressor compressor, Path source, Path processed,
+                                                      String type, AnimatedImages.Info animation, Path jpeg) throws Exception {
+        long target = properties.imageTargetBytes();
+        if (jpeg != null) {
+            try {
+                validateMagic(jpeg, "image/jpeg");
+                long size = Files.size(jpeg);
+                if (size > target) throw new IllegalArgumentException("成品超限");
+                if ("image/jpeg".equals(type) && Files.size(source) <= target && Files.mismatch(source, jpeg) != -1) {
+                    throw new IllegalArgumentException("无需压缩的 JPEG 内容发生变化");
+                }
+                var dimensions = compressor.validateStructure(jpeg, "image/jpeg");
+                return new ImageCompressor.FileResult(jpeg, size, dimensions.width(), dimensions.height(), "image/jpeg");
+            } catch (Exception invalid) {
+                log.warn("ECI 成品校验失败，使用原片重新处理", invalid);
+            }
+        }
+        return compressor.prepareUpload(source, processed, type, target, animation);
+    }
+
+    private void process(Long photoId, ImageCompressor compressor, RemotePhoto remote, Path jpeg) {
+        PhotoUploadItemEntity batchItem = batchItemMapper.findForProcessing(photoId);
         PhotoEntity photo = photoMapper.selectById(photoId);
         if (photo == null) {
             finishDeletedItem(batchItem);
@@ -160,28 +215,11 @@ public class PhotoProcessingService {
         OssThumbnailJobs.Pending pending = null;
         Error fatal = null;
         try {
-            taskDirectory = workspace.createTaskDirectory(photoId);
-            Path source;
-            String downloadedHash = null;
-            if (batchItem != null && batchItem.getTempLocalPath() != null) {
-                batchSource = workspace.resolveStoredPath(batchItem.getTempLocalPath());
-                source = batchSource;
-            } else {
-                source = workspace.taskFile(taskDirectory, "source" + ImageUploadPolicy.extension(photo.getContentType()));
-                downloadedHash = downloadOriginal(photo, source);
-            }
+            taskDirectory = remote == null ? workspace.createTaskDirectory(photoId) : remote.directory();
+            Path source = remote == null ? verifiedSource(photo, batchItem, taskDirectory) : remote.source();
             long sourceSize = Files.size(source);
-            if (sourceSize <= 0 || sourceSize > properties.imageMaxBytes()) {
-                throw new IllegalArgumentException("图片超过 100 MiB");
-            }
-            validateMagic(source, photo.getContentType());
-            if (!"0".repeat(64).equals(photo.getSha256())) {
-                String actualHash = downloadedHash == null ? sha256(source) : downloadedHash;
-                if (!actualHash.equalsIgnoreCase(photo.getSha256())) {
-                    throw new IllegalArgumentException("图片 SHA-256 校验失败");
-                }
-            }
-            if (batchSource != null) {
+            if (batchItem != null && batchItem.getTempLocalPath() != null) {
+                batchSource = source;
                 upload(photo.getOriginalObjectKey(), source, sourceSize, photo.getContentType());
             }
 
@@ -201,8 +239,8 @@ public class PhotoProcessingService {
                         photo.getOriginalObjectKey(), photo.getContentType(), sourceSize), cloudPermit);
             }
             // 两种来源都是任务独占的本地文件。无需重编码时直接上传这份经校验的内容。
-            ImageCompressor.FileResult result = compressor.prepareUpload(source, processedPath,
-                    photo.getContentType(), properties.imageTargetBytes(), animation);
+            ImageCompressor.FileResult result = prepareUpload(compressor, source, processedPath,
+                    photo.getContentType(), animation, jpeg);
             if (!animation.keepAsIs() && result.size() > properties.imageTargetBytes()) {
                 throw new IllegalArgumentException("图片无法在保留最低可用尺寸的同时压缩至 10 MiB");
             }
@@ -272,7 +310,7 @@ public class PhotoProcessingService {
             if (pending != null) pending.discard();
             // 事务没能提交时原片是恢复任务唯一可靠的输入，不能随任务目录一起删。
             if (photo.getStatus() != PhotoStatus.PROCESSING) cleanupBatchSource(batchItem);
-            cleanupTaskDirectory(taskDirectory);
+            if (remote == null) cleanupTaskDirectory(taskDirectory);
         }
         if (fatal != null) throw fatal;
     }
@@ -548,8 +586,6 @@ public class PhotoProcessingService {
     }
 
     public record ZipPhotosReady() {}
-
-    public record FtpPhotosReady() {}
 
     /** @param priority 在处理池里的排队优先级，见 {@link ProcessingPriority} */
     public record PhotoProcessRequested(Long photoId, ProcessingPriority priority) {
