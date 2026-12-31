@@ -60,7 +60,9 @@ target_include_directories(photolib_vips_bridge PRIVATE
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(PL_SYSTEM_LIBRARIES -lpthread -ldl -lrt -lutil)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-    set(PL_SYSTEM_LIBRARIES -lws2_32 -lntdll -luserenv -ldbghelp)
+    # Rust std uses WaitOnAddress and WakeByAddress{Single,All}. Zig links
+    # the static archive directly, so it needs the Windows sync import library.
+    set(PL_SYSTEM_LIBRARIES -lws2_32 -lntdll -luserenv -ldbghelp -lapi-ms-win-core-synch-l1-2-0)
 else()
     execute_process(COMMAND xcrun --show-sdk-path OUTPUT_VARIABLE sdk OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
     set(PL_SYSTEM_LIBRARIES -F "${sdk}/System/Library/Frameworks" -framework Accelerate)
