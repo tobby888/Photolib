@@ -390,6 +390,7 @@ public class OpenProjectUploadService {
         photo.setTitle(trimmedOrNull(command.title(), 200));
         photo.setDescription(trimmedOrNull(command.description(), 500));
         photo.setTagsJson(PhotoTags.toJson(tags));
+        photo.setSize(info.size());
         photo.setStatus(PhotoStatus.PROCESSING);
         photo.setFailureReason(null);
         photo.setProcessingRecoveries(0);

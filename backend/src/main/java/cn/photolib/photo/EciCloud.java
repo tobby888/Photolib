@@ -28,6 +28,7 @@ import java.util.List;
 @Component
 @EnableConfigurationProperties(EciProperties.class)
 class EciCloud {
+    static final int LIFETIME_SECONDS = 3600;
     private static final String OWNER_TAG = "photolib-eci-deployment";
     private final EciProperties properties;
     private final IAcsClient client;
@@ -51,8 +52,20 @@ class EciCloud {
         return properties.enabled();
     }
 
-    String create(String clientToken, String token, int workers) throws Exception {
+    EciWorkerArtifacts.Downloads prepare() throws Exception {
         var downloads = artifacts.sign();
+        // 在记录申请保护期之前完成所有制品检查。ECI 每个环境变量最多 256 字符。
+        String prefix = "https://" + properties.bucket() + ".oss-" + properties.regionId() + "-internal.aliyuncs.com/";
+        for (var file : List.of(downloads.worker(), downloads.vips(), downloads.processor())) {
+            if (!file.url().startsWith(prefix) || file.url().length() > 512) {
+                throw new IllegalArgumentException("ECI 制品内网签名地址无效");
+            }
+        }
+        return downloads;
+    }
+
+    String create(String clientToken, String token, int workers, EciWorkerArtifacts.Downloads downloads)
+            throws ClientException {
         var vars = new ArrayList<Container.EnvironmentVar>();
         vars.add(env("PHOTOLIB_URL", properties.mainUrl()));
         vars.add(env("PHOTOLIB_TOKEN", token));
@@ -103,7 +116,7 @@ class EciCloud {
         request.setCpu(2f * workers);
         request.setMemory(4f * workers);
         request.setRestartPolicy("Never");
-        request.setActiveDeadlineSeconds(3600);
+        request.setActiveDeadlineSeconds(LIFETIME_SECONDS);
         var tag = new CreateContainerGroupRequest.Tag();
         tag.setKey(OWNER_TAG);
         tag.setValue(properties.deploymentId());
@@ -113,18 +126,31 @@ class EciCloud {
         return send(request).getContainerGroupId();
     }
 
-    void delete(String id) throws ClientException {
+    void delete(String id, boolean force) throws ClientException {
         var request = new DeleteContainerGroupRequest();
         request.setContainerGroupId(id);
+        // SDK 1.5.7 未提供 Force 的 setter。
+        if (force) request.putQueryParameter("Force", true);
         try {
             send(request);
         } catch (ClientException failure) {
-            // 例如上次请求超时，但实例已删除。仍在本部署列表中则交由调度器重试。
-            if (list().stream().anyMatch(instance -> instance.id().equals(id))) throw failure;
+            // 标签列表中消失不等于已删除。仅针对曾经确认归属的 ID 验证重试结果。
+            var lookup = new DescribeContainerGroupsRequest();
+            lookup.setContainerGroupIds("[\"" + id + "\"]");
+            // RAM 权限不足时查询也可能返回空列表，只有明确的终态可视为已停止计费。
+            if (send(lookup).getContainerGroups().stream().noneMatch(group ->
+                    id.equals(group.getContainerGroupId()) && terminal(group.getStatus()))) throw failure;
         }
     }
 
-    record Instance(String id, String status) {}
+    private static boolean terminal(String status) {
+        return "Succeeded".equals(status) || "Failed".equals(status) || "Expired".equals(status)
+                || "ScheduleFailed".equals(status);
+    }
+
+    record Instance(String id, String status) {
+        boolean stopped() { return terminal(status); }
+    }
 
     List<Instance> list() throws ClientException {
         var tag = new DescribeContainerGroupsRequest.Tag();
@@ -165,12 +191,7 @@ class EciCloud {
         return env;
     }
 
-    private void addUrl(List<Container.EnvironmentVar> vars, String key, String url) {
-        // ECI 每个环境变量值最多 256 字符，签名地址只通过隐藏的变量传递。
-        if (!url.startsWith("https://" + properties.bucket() + ".oss-" + properties.regionId()
-                + "-internal.aliyuncs.com/") || url.length() > 512) {
-            throw new IllegalArgumentException("ECI 制品内网签名地址无效");
-        }
+    private static void addUrl(List<Container.EnvironmentVar> vars, String key, String url) {
         vars.add(env(key + "_FIRST", url.substring(0, url.length() / 2)));
         vars.add(env(key + "_LAST", url.substring(url.length() / 2)));
     }

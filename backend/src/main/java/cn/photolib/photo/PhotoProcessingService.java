@@ -90,7 +90,7 @@ public class PhotoProcessingService {
 
     /** 只串行化领取，不在锁内做文件 I/O。先登记再删除，恢复任务总能在一处看到它。 */
     private synchronized Long claim(boolean remote) {
-        Long id = remote ? photoMapper.nextEciPhoto() : photoMapper.nextPhoto();
+        Long id = remote ? photoMapper.nextEciPhoto(properties.imageTargetBytes()) : photoMapper.nextPhoto();
         if (id == null || !inFlight.add(id)) return null;
         try {
             if (photoMapper.claimPhoto(id) == 1) return id;
@@ -114,6 +114,7 @@ public class PhotoProcessingService {
     }
 
     record RemotePhoto(long id, String type, Path directory, Path source) {}
+    record RemoteResult(Path jpeg, Runnable validated) {}
 
     RemotePhoto claimRemote() {
         Long id = claim(true);
@@ -124,7 +125,13 @@ public class PhotoProcessingService {
             if (photo != null && photo.getStatus() == PhotoStatus.PROCESSING) {
                 directory = workspace.createTaskDirectory(id);
                 Path source = verifiedSource(photo, batchItemMapper.findForProcessing(id), directory);
-                return new RemotePhoto(id, photo.getContentType(), directory, source);
+                RemotePhoto job = new RemotePhoto(id, photo.getContentType(), directory, source);
+                // 老队列可能使用了票据申报大小，已校验的小 JPEG 直接复用原片在本地完成。
+                if ("image/jpeg".equals(job.type()) && Files.size(source) <= properties.imageTargetBytes()) {
+                    finishRemote(job, null);
+                    return null;
+                }
+                return job;
             }
         } catch (Exception ex) {
             log.warn("ECI 原片准备失败，转回本地处理: photoId={}", id, ex);
@@ -134,8 +141,8 @@ public class PhotoProcessingService {
         return null;
     }
 
-    CompletableFuture<Void> finishRemote(RemotePhoto photo, Path jpeg) {
-        return submitClaimed(photo.id(), ProcessingPriority.BATCH, photo, jpeg);
+    CompletableFuture<Void> finishRemote(RemotePhoto photo, RemoteResult result) {
+        return submitClaimed(photo.id(), ProcessingPriority.BATCH, photo, result);
     }
 
     /** 恢复任务与已领取的远程任务都不再入库排队，避免反复交给故障实例。 */
@@ -146,9 +153,9 @@ public class PhotoProcessingService {
         return submitClaimed(photoId, priority, null, null);
     }
 
-    private CompletableFuture<Void> submitClaimed(Long id, ProcessingPriority priority, RemotePhoto remote, Path jpeg) {
+    private CompletableFuture<Void> submitClaimed(Long id, ProcessingPriority priority, RemotePhoto remote, RemoteResult received) {
         CompletableFuture<Void> task = nativeTasks.submit(compressor -> {
-            process(id, compressor, remote, jpeg);
+            process(id, compressor, remote, received);
             return null;
         }, priority);
         return task.whenComplete((ignored, failure) -> {
@@ -183,17 +190,16 @@ public class PhotoProcessingService {
     }
 
     private ImageCompressor.FileResult prepareUpload(ImageCompressor compressor, Path source, Path processed,
-                                                      String type, AnimatedImages.Info animation, Path jpeg) throws Exception {
+                                                      String type, AnimatedImages.Info animation, RemoteResult received) throws Exception {
         long target = properties.imageTargetBytes();
-        if (jpeg != null) {
+        if (received != null) {
+            Path jpeg = received.jpeg();
             try {
                 validateMagic(jpeg, "image/jpeg");
                 long size = Files.size(jpeg);
                 if (size > target) throw new IllegalArgumentException("成品超限");
-                if ("image/jpeg".equals(type) && Files.size(source) <= target && Files.mismatch(source, jpeg) != -1) {
-                    throw new IllegalArgumentException("无需压缩的 JPEG 内容发生变化");
-                }
                 var dimensions = compressor.validateStructure(jpeg, "image/jpeg");
+                received.validated().run();
                 return new ImageCompressor.FileResult(jpeg, size, dimensions.width(), dimensions.height(), "image/jpeg");
             } catch (Exception invalid) {
                 log.warn("ECI 成品校验失败，使用原片重新处理", invalid);
@@ -202,7 +208,7 @@ public class PhotoProcessingService {
         return compressor.prepareUpload(source, processed, type, target, animation);
     }
 
-    private void process(Long photoId, ImageCompressor compressor, RemotePhoto remote, Path jpeg) {
+    private void process(Long photoId, ImageCompressor compressor, RemotePhoto remote, RemoteResult received) {
         PhotoUploadItemEntity batchItem = batchItemMapper.findForProcessing(photoId);
         PhotoEntity photo = photoMapper.selectById(photoId);
         if (photo == null) {
@@ -240,7 +246,7 @@ public class PhotoProcessingService {
             }
             // 两种来源都是任务独占的本地文件。无需重编码时直接上传这份经校验的内容。
             ImageCompressor.FileResult result = prepareUpload(compressor, source, processedPath,
-                    photo.getContentType(), animation, jpeg);
+                    photo.getContentType(), animation, received);
             if (!animation.keepAsIs() && result.size() > properties.imageTargetBytes()) {
                 throw new IllegalArgumentException("图片无法在保留最低可用尺寸的同时压缩至 10 MiB");
             }

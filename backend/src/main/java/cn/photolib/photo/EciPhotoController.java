@@ -28,12 +28,13 @@ class EciPhotoController {
     private final Clock clock;
     private final Map<UUID, Lease> leases = new ConcurrentHashMap<>();
 
-    private record Lease(PhotoProcessingService.RemotePhoto photo, Instant expires) {}
+    private record Lease(long owner, PhotoProcessingService.RemotePhoto photo, Instant expires) {}
 
     @PostMapping("/claim")
     @AuditSkip("内网工作进程轮询，上传、完成或失败由主站处理流程记录")
-    void claim(HttpServletResponse response) throws IOException {
-        if (!session.reserve()) {
+    void claim(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        long owner = session.reserve(request);
+        if (owner == 0) {
             response.setStatus(204);
             return;
         }
@@ -45,11 +46,21 @@ class EciPhotoController {
                 return;
             }
         } finally {
-            if (photo == null) session.release();
+            if (photo == null) session.release(owner);
         }
         UUID id = UUID.randomUUID();
-        Lease lease = new Lease(photo, clock.instant().plusSeconds(300));
-        leases.put(id, lease);
+        Lease lease = new Lease(owner, photo, clock.instant().plusSeconds(300));
+        // 准备原片时可能已缩容。登记与撤销互斥，避免撤销后再挂上旧租约。
+        boolean dispatched;
+        synchronized (session) {
+            dispatched = session.dispatch(owner);
+            if (dispatched) leases.put(id, lease);
+        }
+        if (!dispatched) {
+            submitLocal(lease, null);
+            response.setStatus(204);
+            return;
+        }
         try {
             response.setHeader("X-Job-Id", id.toString());
             response.setHeader("X-Target-Bytes", Long.toString(storage.imageTargetBytes()));
@@ -66,7 +77,7 @@ class EciPhotoController {
     @AuditSkip("ECI 返回临时成品，由主站统一校验、落库并记录失败")
     void result(@PathVariable UUID id, HttpServletRequest request, HttpServletResponse response) throws IOException {
         Lease lease = leases.get(id);
-        if (lease == null) {
+        if (lease == null || !session.owns(request, lease.owner())) {
             response.setStatus(409);
             return;
         }
@@ -98,9 +109,9 @@ class EciPhotoController {
 
     @PostMapping("/jobs/{id}/fail")
     @AuditSkip("ECI 放弃租约，主站使用已校验的原片继续本地处理")
-    void fail(@PathVariable UUID id, HttpServletResponse response) {
+    void fail(@PathVariable UUID id, HttpServletRequest request, HttpServletResponse response) {
         Lease lease = leases.get(id);
-        response.setStatus(lease != null && finish(id, lease, null) ? 204 : 409);
+        response.setStatus(lease != null && session.owns(request, lease.owner()) && finish(id, lease, null) ? 204 : 409);
     }
 
     @Scheduled(fixedDelay = 5000)
@@ -110,12 +121,26 @@ class EciPhotoController {
         });
     }
 
-    // 回传、超时、主动放弃三者只有一个能提交。直到本地流水线完成才放回名额，限制暂存磁盘用量。
+    void abandon() {
+        leases.forEach((id, lease) -> {
+            if (!session.current(lease.owner())) finish(id, lease, null);
+        });
+    }
+
+    // 回传、超时、放弃和强制回收只有一个能提交。云端租约在此结束，本地流水线可继续运行。
     private boolean finish(UUID id, Lease lease, Path jpeg) {
         if (!leases.remove(id, lease)) return false;
         boolean expired = !clock.instant().isBefore(lease.expires());
-        processing.finishRemote(lease.photo(), expired ? null : jpeg)
-                .whenComplete((ignored, error) -> session.release());
-        return !expired;
+        boolean accepted = session.finish(lease.owner()) && !expired;
+        submitLocal(lease, accepted ? jpeg : null);
+        return accepted;
+    }
+
+    private void submitLocal(Lease lease, Path jpeg) {
+        // 只有通过格式和图像结构校验的回传才能续期。无效成品即使退回本地成功也不算云端产出。
+        var result = jpeg == null ? null : new PhotoProcessingService.RemoteResult(jpeg,
+                () -> session.validated(lease.owner()));
+        processing.finishRemote(lease.photo(), result)
+                .whenComplete((ignored, error) -> session.release(lease.owner()));
     }
 }

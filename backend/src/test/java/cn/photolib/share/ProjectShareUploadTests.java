@@ -86,11 +86,12 @@ class ProjectShareUploadTests {
     }
 
     /** 模拟浏览器已经把字节 PUT 到预签名地址上了。 */
-    private void putOriginal(Long photoId) {
+    private int putOriginal(Long photoId) {
         String originalKey = jdbc.sql("SELECT original_object_key FROM photo WHERE id=:id")
                 .param("id", photoId).query(String.class).single();
         byte[] bytes = "non-empty-original".getBytes(StandardCharsets.UTF_8);
         storage.put(originalKey, new ByteArrayInputStream(bytes), bytes.length, "image/jpeg");
+        return bytes.length;
     }
 
     // ------------------------------------------------------------------ 主流程
@@ -101,12 +102,14 @@ class ProjectShareUploadTests {
         ProjectShareService.GuestContext context = guest(created);
 
         ProjectShareUploadService.UploadTicket ticket = uploadService.createTicket(context, file("a"));
-        putOriginal(ticket.photoId());
+        int uploadedBytes = putOriginal(ticket.photoId());
         ProjectShareUploadService.UploadedPhoto uploaded = uploadService.complete(context,
                 ticket.photoId(), new ProjectShareUploadService.CompleteCommand("入场式", null));
 
         assertThat(ticket.uploadUrl()).isNotBlank();
         assertThat(uploaded.status()).isEqualTo(PhotoStatus.PROCESSING);
+        assertThat(jdbc.sql("SELECT size FROM photo WHERE id=:id")
+                .param("id", ticket.photoId()).query(Long.class).single()).isEqualTo(uploadedBytes);
         // 图片进的是同一张 photo_project：站内打开选题就能看到，不存在第二份相册。
         assertThat(jdbc.sql("SELECT COUNT(*) FROM photo_project WHERE photo_id=:photo AND project_id=:project")
                 .param("photo", ticket.photoId()).param("project", event.getId())

@@ -73,6 +73,7 @@ class BusinessFlowBehaviorIT {
     @Order(1)
     void adminCreatesCampusesAndAccountsThatMustChangeTheirInitialPassword() {
         adminToken = app.adminToken();
+        assertThat(api.get("/admin/eci", adminToken).path("state").asString()).isEqualTo("DISABLED");
         assertThat(api.status("POST", "/internal/eci/claim", adminToken, null))
                 .as("用户令牌不能领取 ECI 任务").isEqualTo(401);
 

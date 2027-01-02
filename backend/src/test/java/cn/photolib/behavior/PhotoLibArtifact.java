@@ -178,6 +178,7 @@ final class PhotoLibArtifact implements AutoCloseable {
         env.put("DB_USERNAME", dbUsername);
         env.put("DB_PASSWORD", dbPassword);
         // 按生产方式启动（不开 local profile），只把对象存储换成本地磁盘。
+        env.put("ECI_ENABLED", "false");
         env.put("STORAGE_MODE", "local");
         env.put("LOCAL_STORAGE_DIRECTORY", runDirectory.resolve("object-storage").toString());
         env.put("LOCAL_STORAGE_PUBLIC_BASE_URL", api.origin() + "/api/v1/local-storage/objects");

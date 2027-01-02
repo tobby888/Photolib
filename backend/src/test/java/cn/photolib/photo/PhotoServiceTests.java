@@ -234,6 +234,8 @@ class PhotoServiceTests {
                 new PhotoService.CompleteUpload("标题", "描述", java.util.List.of("tag")), adminUser);
 
         assertThat(view.status()).isEqualTo(PhotoStatus.PROCESSING);
+        assertThat(jdbc.sql("SELECT size FROM photo WHERE id=:id")
+                .param("id", ticket.photoId()).query(Long.class).single()).isEqualTo(bytes.length);
         String status = jdbc.sql("SELECT status FROM photo WHERE id=:id")
                 .param("id", ticket.photoId()).query(String.class).single();
         assertThat(status).isEqualTo("PROCESSING");
