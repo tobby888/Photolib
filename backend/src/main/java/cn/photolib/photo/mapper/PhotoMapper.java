@@ -22,14 +22,15 @@ public interface PhotoMapper extends BaseMapper<PhotoEntity> {
     String ECI_PENDING = """
             FROM photo_processing_queue q JOIN photo p ON p.id = q.photo_id
             WHERE p.deleted = 0 AND p.status = 'PROCESSING'
-              AND p.content_type IN ('image/jpeg', 'image/x-camera-raw')
+              AND (p.content_type = 'image/x-camera-raw'
+                   OR (p.content_type = 'image/jpeg' AND p.size > #{targetBytes}))
             """;
 
     @Select("SELECT COUNT(*) " + ECI_PENDING)
-    int countEciPhotos();
+    int countEciPhotos(@Param("targetBytes") long targetBytes);
 
     @Select("SELECT q.photo_id " + ECI_PENDING + " ORDER BY q.interactive DESC, q.sequence_id LIMIT 1")
-    Long nextEciPhoto();
+    Long nextEciPhoto(@Param("targetBytes") long targetBytes);
 
     @Delete("DELETE FROM photo_processing_queue WHERE photo_id = #{id}")
     int claimPhoto(@Param("id") Long id);

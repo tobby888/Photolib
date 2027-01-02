@@ -75,11 +75,13 @@ class EciCloudTests {
                 new EciWorkerArtifacts.Download(URL, "f".repeat(64)),
                 new EciWorkerArtifacts.Download(URL.replace("worker", "vips"), "a".repeat(64)),
                 new EciWorkerArtifacts.Download(URL.replace("worker", "processor"), "b".repeat(64))));
-        assertThat(cloud.create("client-id", "test-token", workers)).isEqualTo("eci-test");
+        assertThat(cloud.create("client-id", "test-token", workers, cloud.prepare())).isEqualTo("eci-test");
         var captor = ArgumentCaptor.forClass(CreateContainerGroupRequest.class);
         verify(client).getAcsResponse(captor.capture());
         var request = captor.getValue();
         assertThat(request.getAutoCreateEip()).isFalse();
+        assertThat(request.getRestartPolicy()).isEqualTo("Never");
+        assertThat(request.getActiveDeadlineSeconds()).isEqualTo(3600);
         assertThat(request.getSecurityGroupId()).isEqualTo("sg-test");
         assertThat(request.getVSwitchId()).isEqualTo("vsw-test");
         assertThat(request.getCpu()).isEqualTo(2f * workers);
@@ -123,8 +125,8 @@ class EciCloudTests {
         var invalid = new EciWorkerArtifacts.Download(URL.replace("-internal", ""), "b".repeat(64));
         when(artifacts.sign()).thenThrow(new IllegalStateException())
                 .thenReturn(new EciWorkerArtifacts.Downloads(valid, valid, invalid));
-        assertThatThrownBy(() -> cloud.create("id", "token", 1)).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> cloud.create("id", "token", 1)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> cloud.create("id", "token", 1, cloud.prepare())).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> cloud.create("id", "token", 1, cloud.prepare())).isInstanceOf(IllegalArgumentException.class);
         verifyNoInteractions(client);
     }
 
@@ -137,12 +139,32 @@ class EciCloudTests {
     }
 
     @Test
-    void failedDeleteOnlySucceedsIfInstanceAlreadyDisappeared() throws Exception {
+    void failedDeleteRequiresExplicitTerminalStateForThisInstance() throws Exception {
         when(client.getAcsResponse(any(DeleteContainerGroupRequest.class))).thenThrow(new ClientException("failed"));
+        var empty = new DescribeContainerGroupsResponse();
+        empty.setContainerGroups(List.of());
+        var stopped = page("test-prod");
+        stopped.getContainerGroups().getFirst().setStatus("Failed");
         when(client.getAcsResponse(any(DescribeContainerGroupsRequest.class)))
-                .thenReturn(page("test-prod"), page("other-deployment"));
-        assertThatThrownBy(() -> cloud.delete("eci-test-prod")).isInstanceOf(ClientException.class);
-        cloud.delete("eci-test-prod");
+                .thenReturn(empty, page("other-deployment"), stopped);
+        assertThatThrownBy(() -> cloud.delete("eci-test-prod", false)).isInstanceOf(ClientException.class);
+        assertThatThrownBy(() -> cloud.delete("eci-test-prod", false)).isInstanceOf(ClientException.class);
+        cloud.delete("eci-test-prod", false);
+    }
+
+    @Test
+    void forceDeleteVerifiesTheKnownIdEvenIfTheLabelDisappeared() throws Exception {
+        var running = page("test-prod");
+        running.getContainerGroups().getFirst().setTags(List.of());
+        when(client.getAcsResponse(any(DeleteContainerGroupRequest.class))).thenThrow(new ClientException("failed"));
+        when(client.getAcsResponse(any(DescribeContainerGroupsRequest.class))).thenReturn(running);
+        assertThatThrownBy(() -> cloud.delete("eci-test-prod", true)).isInstanceOf(ClientException.class);
+        var deletion = ArgumentCaptor.forClass(DeleteContainerGroupRequest.class);
+        verify(client).getAcsResponse(deletion.capture());
+        assertThat(deletion.getValue().getSysQueryParameters()).containsEntry("Force", "true");
+        var lookup = ArgumentCaptor.forClass(DescribeContainerGroupsRequest.class);
+        verify(client).getAcsResponse(lookup.capture());
+        assertThat(lookup.getValue().getContainerGroupIds()).isEqualTo("[\"eci-test-prod\"]");
     }
 
     private static DescribeContainerGroupsResponse page(String deployment) {

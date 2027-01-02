@@ -1,5 +1,5 @@
 import {
-  AuditOutlined, BgColorsOutlined, CloudUploadOutlined, DashboardOutlined, DatabaseOutlined, EnvironmentOutlined,
+  AuditOutlined, BgColorsOutlined, CloudServerOutlined, CloudUploadOutlined, DashboardOutlined, DatabaseOutlined, EnvironmentOutlined,
   FileSearchOutlined, FileTextOutlined, IdcardOutlined, LayoutOutlined, LineChartOutlined, MailOutlined, SafetyCertificateOutlined, SafetyOutlined, TeamOutlined,
 } from '@ant-design/icons'
 import type { ReactNode } from 'react'
@@ -22,5 +22,6 @@ export const ADMIN_SECTION_ICONS: Record<string, ReactNode> = {
   // 性能分析同样只对系统管理员开放，没有权限项。
   performance: <LineChartOutlined />,
   'upload-limits': <CloudUploadOutlined />,
+  eci: <CloudServerOutlined />,
   'oss-consistency': <FileSearchOutlined />,
 }

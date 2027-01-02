@@ -24,10 +24,12 @@ import org.springframework.web.context.WebApplicationContext;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferByte;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -42,6 +44,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:eci;MODE=MySQL;DATABASE_TO_LOWER=TRUE",
+        "photolib.storage.image-target-bytes=" + EciPhotoHttpTests.TARGET_BYTES,
         "server.address=${photolib.test-ip:127.0.0.1}", "photolib.eci.enabled=true",
         "photolib.eci.region-id=cn-hangzhou", "photolib.eci.v-switch-id=vsw-test",
         "photolib.eci.security-group-id=sg-test", "photolib.eci.deployment-id=photolib-test",
@@ -50,6 +53,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 @DirtiesContext
 class EciPhotoHttpTests {
+    static final int TARGET_BYTES = 64 * 1024;
     private static final String API = "/api/v1/internal/eci";
     @TempDir static Path directory;
     @Autowired WebApplicationContext context;
@@ -64,6 +68,7 @@ class EciPhotoHttpTests {
     @LocalServerPort int port;
     MockMvc mvc;
     byte[] jpeg;
+    byte[] largeJpeg;
 
     @DynamicPropertySource
     static void directories(DynamicPropertyRegistry properties) {
@@ -83,6 +88,11 @@ class EciPhotoHttpTests {
         var bytes = new ByteArrayOutputStream();
         ImageIO.write(new BufferedImage(120, 80, BufferedImage.TYPE_INT_RGB), "jpg", bytes);
         jpeg = bytes.toByteArray();
+        var image = new BufferedImage(384, 384, BufferedImage.TYPE_BYTE_GRAY);
+        new Random(1).nextBytes(((DataBufferByte) image.getRaster().getDataBuffer()).getData());
+        bytes.reset();
+        ImageIO.write(image, "jpg", bytes);
+        largeJpeg = bytes.toByteArray();
         session.start("test-session", 2);
     }
 
@@ -117,31 +127,53 @@ class EciPhotoHttpTests {
     }
 
     @Test
+    void smallAndExactTargetJpegsStayInTheLocalQueue() throws Exception {
+        for (long id = 95400; id < 95411; id++) enqueue(id, "image/jpeg", jpeg, true);
+        enqueue(95411, "image/jpeg", new byte[TARGET_BYTES], false);
+        assertThat(photos.countEciPhotos(TARGET_BYTES)).isZero();
+        assertThat(photos.nextEciPhoto(TARGET_BYTES)).isNull();
+        mvc.perform(worker("/claim")).andExpect(status().isNoContent());
+        assertThat(photos.nextPhoto()).isEqualTo(95400L);
+        assertThat(photos.countEciPhotos(TARGET_BYTES - 1)).isOne();
+        assertThat(photos.nextEciPhoto(TARGET_BYTES - 1)).isEqualTo(95411L);
+    }
+
+    @Test
+    void actualSmallJpegStaysLocalEvenIfQueuedSizeIsStale() throws Exception {
+        enqueue(95412, "image/jpeg", jpeg, false);
+        jdbc.sql("UPDATE photo SET size=:size WHERE id=95412").param("size", TARGET_BYTES + 1).update();
+        mvc.perform(worker("/claim")).andExpect(status().isNoContent());
+        available(95412);
+        assertThat(read("photos/eci/95412.jpg")).isEqualTo(jpeg);
+    }
+
+    @Test
     void oneQueueIncludesOnlyEligibleBacklogAndRejectsLateResults() throws Exception {
-        enqueue(95310, "image/png", new byte[1], false);
+        enqueue(95310, "image/png", new byte[TARGET_BYTES + 1], false);
         enqueue(95311, ImageUploadPolicy.RAW, raw(), false);
-        enqueue(95312, "image/jpeg", jpeg, true);
-        assertThat(photos.countEciPhotos()).isEqualTo(2);
+        enqueue(95312, "image/jpeg", largeJpeg, true);
+        assertThat(photos.countEciPhotos(TARGET_BYTES)).isEqualTo(2);
         assertThat(photos.nextPhoto()).isEqualTo(95312L);
         var response = mvc.perform(worker("/claim")).andExpect(status().isOk()).andReturn().getResponse();
-        assertThat(response.getContentAsByteArray()).isEqualTo(jpeg);
-        assertThat(response.getHeader("X-Target-Bytes")).isEqualTo("10485760");
+        assertThat(response.getContentAsByteArray()).isEqualTo(largeJpeg);
+        assertThat(response.getHeader("X-Target-Bytes")).isEqualTo(String.valueOf(TARGET_BYTES));
         assertThat(photos.nextPhoto()).isEqualTo(95310L);
-        assertThat(photos.nextEciPhoto()).isEqualTo(95311L);
-        assertThat(photos.countEciPhotos()).isOne();
+        assertThat(photos.nextEciPhoto(TARGET_BYTES)).isEqualTo(95311L);
+        assertThat(photos.countEciPhotos(TARGET_BYTES)).isOne();
         assertThat(processing.isInFlight(95312L)).isTrue();
         String path = "/jobs/" + response.getHeader("X-Job-Id");
         mvc.perform(worker(path + "/result").contentType("image/jpeg").content(jpeg)).andExpect(status().isNoContent());
         mvc.perform(worker(path + "/fail")).andExpect(status().isConflict());
         mvc.perform(worker(path + "/result").contentType("image/jpeg").content(jpeg)).andExpect(status().isConflict());
         available(95312);
+        assertThat(session.lastResult()).isNotNull();
         assertThat(read("photos/eci/95312.jpg")).isEqualTo(jpeg);
     }
 
     @Test
     void failedAndInvalidResultsFallBackToLocalWithoutLosingTheOriginal() throws Exception {
         enqueue(95320, ImageUploadPolicy.RAW, raw(), false);
-        enqueue(95321, "image/jpeg", jpeg, false);
+        enqueue(95321, "image/jpeg", largeJpeg, false);
         String first = mvc.perform(worker("/claim")).andReturn().getResponse().getHeader("X-Job-Id");
         String second = mvc.perform(worker("/claim")).andReturn().getResponse().getHeader("X-Job-Id");
         mvc.perform(worker("/jobs/" + first + "/fail")).andExpect(status().isNoContent());
@@ -149,9 +181,10 @@ class EciPhotoHttpTests {
                 .content(new byte[]{1, 2, 3})).andExpect(status().isNoContent());
         available(95320);
         available(95321);
+        assertThat(session.lastResult()).isNull();
         assertThat(photos.selectById(95320L).getContentType()).isEqualTo("image/jpeg");
         assertThat(read("temporary/photos/eci/95320")).isEqualTo(raw());
-        assertThat(read("photos/eci/95321.jpg")).isEqualTo(jpeg);
+        assertThat(read("photos/eci/95321.jpg").length).isBetween(1, TARGET_BYTES);
     }
 
     private void available(long id) {
@@ -179,7 +212,7 @@ class EciPhotoHttpTests {
     @EnabledIfSystemProperty(named = "photolib.test-worker", matches = ".+")
     void liveGoWorkerReturnsRawAndJpegOverPrivateHttp() throws Exception {
         enqueue(95330, ImageUploadPolicy.RAW, raw(), false);
-        enqueue(95331, "image/jpeg", jpeg, false);
+        enqueue(95331, "image/jpeg", largeJpeg, false);
         String platform = System.getProperty("os.name").startsWith("Mac") ? "darwin-aarch64" : "linux-x86_64";
         var builder = new ProcessBuilder(System.getProperty("photolib.test-worker"))
                 .directory(Path.of("target/classes/native", platform).toFile()).redirectError(ProcessBuilder.Redirect.INHERIT);
@@ -193,7 +226,7 @@ class EciPhotoHttpTests {
             verify(processing, times(2)).finishRemote(any(), notNull());
             assertThat(photos.selectById(95330L).getWidth()).isEqualTo(64);
             assertThat(photos.selectById(95330L).getHeight()).isEqualTo(96);
-            assertThat(read("photos/eci/95331.jpg")).isEqualTo(jpeg);
+            assertThat(read("photos/eci/95331.jpg").length).isBetween(1, TARGET_BYTES);
         } finally {
             worker.destroyForcibly().waitFor();
         }

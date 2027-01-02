@@ -2438,6 +2438,22 @@ operatorId? action? resourceType? keyword? from? to? page=1 pageSize=20
 - 请求里的每张图都必须仍是占位学号，否则整批 `409`（不覆盖别人刚改过的图）；不存在或已删除的图片 `404`。
 - 走与 `POST /photos/batch-metadata` 相同的逻辑（乐观锁、上传 / 处理中的图片不能改），并**总是同步这些图片未撤销的被引记录**上的拍摄者快照——工资计算按被引记录算。已生成的工资计算是快照，不会自动变化，需要重新计算。
 - 返回 `{ photoCount, changedCount, adoptionsUpdated, studentId, photographerName, source }`（`source`：`CONTACT` / `MANUAL`）。写审计日志（资源类型 `OSS-CONSISTENCY`），详情里记录新学号、来源和每张图改之前的拍摄者姓名与学号。
+
+### 16.8 ECI 调度
+
+仅系统管理员可访问，按账号配置复核两步验证。写操作记入审计日志。所有接口都返回主站当前调度快照。查看状态不会触发云端调用。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/admin/eci` | 查询队列和实例状态 |
+| POST | `/admin/eci/pause` | 暂停新申请和领取，等待在途任务回传后释放 |
+| POST | `/admin/eci/resume` | 恢复按积压量调度，仍遵守创建保护期 |
+| POST | `/admin/eci/release` | 请求体 `{"instanceId":"eci-…"}` 必填。核对当前实例，暂停调度并撤销租约，安排强制释放。实例已变更时返回 409 |
+
+快照包含 `enabled`、`paused`、`state`、待领取数 `waiting`、`instanceId`、并发数 `workers`、待回传数 `inFlight`、`startedAt`、`lastContact`、最近一次成品通过校验的时间 `lastResult`、`retryAt`、`error` 及 JPEG 目标字节数 `targetBytes`。时间使用 ISO 8601。未取得的计数、时间、实例 ID 及无错误时的错误消息可为 `null`。
+
+`state` 可为 `DISABLED`、`IDLE`、`PREPARING`、`STARTING`、`RUNNING`、`DRAINING`、`RELEASING`、`UNKNOWN`、`COOLDOWN` 或 `PAUSED`。服务端未启用 ECI 时所有写操作返回 409。释放是异步操作，`RELEASING` 表示正在处理。创建结果未知时，`UNKNOWN` 表示主站正在核对旧实例且不会重复申请。
+
 ## 17. 好图精选
 
 部长发布征集要求，被指派的校区负责人从图库选图并补充拍摄思路与地点；到达截止时间（或部长手动截止）后，服务端生成一份按校区分章的 Word 文档。

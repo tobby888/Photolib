@@ -1668,6 +1668,23 @@ export interface SalaryCalculationDetail {
   members: SalaryMemberTotal[]
 }
 
+export interface EciStatus {
+  enabled: boolean
+  paused: boolean
+  state: 'DISABLED' | 'IDLE' | 'PREPARING' | 'STARTING' | 'RUNNING' | 'DRAINING' | 'RELEASING'
+    | 'UNKNOWN' | 'COOLDOWN' | 'PAUSED'
+  waiting: number | null
+  instanceId: string | null
+  workers: number
+  inFlight: number
+  startedAt: string | null
+  lastContact: string | null
+  lastResult: string | null
+  retryAt: string | null
+  error: string | null
+  targetBytes: number
+}
+
 /** 管理员面板 · OSS 文件核对（后端 `cn.photolib.storage.consistency`）。时长一律按分钟。 */
 export type OssCheckResult = 'EXISTS' | 'MISSING' | 'ERROR'
 export type OssConsistencyRunMode = 'INCREMENTAL' | 'FORCE'

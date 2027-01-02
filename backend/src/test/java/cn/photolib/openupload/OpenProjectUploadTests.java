@@ -156,6 +156,8 @@ class OpenProjectUploadTests {
     @Test
     void ordinaryWebUploadKeepsItsInteractiveProcessingPath() {
         Long id = handIn(member, "a", List.of());
+        var photo = photoMapper.selectById(id);
+        assertThat(photo.getSize()).isEqualTo(storage.stat(photo.getOriginalObjectKey()).size());
         assertThat(events.stream(PhotoProcessingService.PhotoProcessRequested.class))
                 .containsExactly(new PhotoProcessingService.PhotoProcessRequested(id));
         assertThat(jdbc.sql("SELECT interactive FROM photo_processing_queue WHERE photo_id=:id")

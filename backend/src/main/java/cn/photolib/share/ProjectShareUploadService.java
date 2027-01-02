@@ -267,6 +267,7 @@ public class ProjectShareUploadService {
         photo.setTitle(trimmedOrNull(command.title(), 200));
         photo.setDescription(trimmedOrNull(command.description(), 500));
         if (!tags.isEmpty()) photo.setTagsJson(PhotoTags.toJson(tags));
+        photo.setSize(info.size());
         photo.setStatus(PhotoStatus.PROCESSING);
         photo.setFailureReason(null);
         // 这是一次新的处理，恢复任务的重提交次数从头算（Flyway V53）。

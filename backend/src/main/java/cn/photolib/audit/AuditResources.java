@@ -12,6 +12,7 @@ public final class AuditResources {
 
     /** 模块的中文名。新增模块时在这里补一行，否则界面上显示的是英文代码。 */
     static final Map<String, String> LABELS = Map.ofEntries(
+            Map.entry("ADMIN", "系统管理"),
             Map.entry("ADMIN-ALERTS", "系统告警"),
             Map.entry("ADMIN-DASHBOARD", "管理面板"),
             Map.entry("AUDIT-LOGS", "操作日志"),
